@@ -1,0 +1,113 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "my agent",
+      "intents": [
+        {
+          "name": "AskAgentIntent",
+          "slots": [
+            {
+              "name": "agent",
+              "type": "AGENT_NAME",
+              "samples": ["{agent}"]
+            },
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery",
+              "samples": ["{query}"]
+            }
+          ],
+          "samples": [
+            "ask {agent} {query}",
+            "ask {agent} to {query}",
+            "tell {agent} to {query}",
+            "tell {agent} {query}",
+            "ask {query}",
+            "tell it to {query}"
+          ]
+        },
+        {
+          "name": "SwitchContextIntent",
+          "slots": [
+            {
+              "name": "agent",
+              "type": "AGENT_NAME",
+              "samples": ["{agent}"]
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME",
+              "samples": ["{project}"]
+            }
+          ],
+          "samples": [
+            "switch to {agent}",
+            "use the {project} project",
+            "switch to {agent} in {project}",
+            "work on {project}"
+          ]
+        },
+        {
+          "name": "StatusIntent",
+          "samples": ["how is it going", "what is the status", "is it done", "task status"]
+        },
+        {
+          "name": "ResultIntent",
+          "samples": ["read me the result", "what did it say", "give me the result"]
+        },
+        {
+          "name": "CancelIntent",
+          "samples": ["cancel the task", "stop the task", "cancel the work"]
+        },
+        {
+          "name": "ConfirmPinIntent",
+          "slots": [
+            {
+              "name": "pin",
+              "type": "AMAZON.FOUR_DIGIT_NUMBER",
+              "samples": ["{pin}"]
+            }
+          ],
+          "samples": ["confirm with pin {pin}", "pin {pin}", "confirm pin {pin}"]
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": [
+        {
+          "name": "AGENT_NAME",
+          "values": [
+            { "name": { "value": "claude" } },
+            { "name": { "value": "opencode" } },
+            { "name": { "value": "acp" } },
+            { "name": { "value": "hermes" } },
+            { "name": { "value": "agent" } }
+          ]
+        },
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            { "name": { "value": "backend" } },
+            { "name": { "value": "frontend" } },
+            { "name": { "value": "api" } },
+            { "name": { "value": "project" } }
+          ]
+        }
+      ]
+    }
+  }
+}

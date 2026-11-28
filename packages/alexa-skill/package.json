@@ -1,0 +1,25 @@
+{
+  "name": "@any-agent-alexa/alexa-skill",
+  "version": "0.1.0",
+  "description": "Alexa Skill handlers and verification for any-agent-to-alexa",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skill-package"
+  ],
+  "dependencies": {
+    "@any-agent-alexa/core": "workspace:*",
+    "ask-sdk-core": "^2.14.0",
+    "ask-sdk-express-adapter": "^2.13.0",
+    "ask-sdk-model": "^1.43.0"
+  }
+}
