@@ -43,6 +43,21 @@ async function waitFor(
   throw new Error("Timed out waiting for event");
 }
 
+async function receivedArgs(
+  driver: AgentDriver,
+  runInput: RunInput,
+  config: Record<string, unknown> = {}
+): Promise<string[]> {
+  const { events } = await collect(driver, {
+    ...config,
+    command: fixture,
+    env: { ...(config["env"] as Record<string, string> | undefined), MOCK_CLAUDE_ECHO_ARGS: "1" },
+  }, runInput);
+  await waitFor(() => events.some((event) => event.type === "completed"));
+  const completed = events.find((event) => event.type === "completed");
+  return JSON.parse((completed as { rawText: string }).rawText) as string[];
+}
+
 describe("ClaudeCodeDriver", () => {
   it("parses NDJSON session, progress and completed events", async () => {
     const driver = new ClaudeCodeDriver();
@@ -57,8 +72,46 @@ describe("ClaudeCodeDriver", () => {
     expect(completed).toEqual({ type: "completed", rawText: "All good." });
   });
 
-  it("reports Claude result errors", async () => {
+  it("passes read-only flags, resume, model and extra args as argv", async () => {
     const driver = new ClaudeCodeDriver();
+    const args = await receivedArgs(
+      driver,
+      input({
+        prompt: "review the code",
+        securityMode: "read-only",
+        externalSessionId: "session-abc",
+      }),
+      { model: "sonnet", extraArgs: ["--foo", "bar"] }
+    );
+    expect(args).toEqual([
+      "-p",
+      "review the code",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--resume",
+      "session-abc",
+      "--permission-mode",
+      "plan",
+      "--model",
+      "sonnet",
+      "--foo",
+      "bar",
+    ]);
+  });
+
+  it("passes auto permission mode from driver config", async () => {
+    const driver = new ClaudeCodeDriver();
+    const args = await receivedArgs(
+      driver,
+      input({ prompt: "apply the fix", securityMode: "auto" }),
+      { autoPermissionMode: "acceptEdits" }
+    );
+    expect(args).toContain("--permission-mode");
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+  });
+
+  it("reports Claude result errors", async () => {    const driver = new ClaudeCodeDriver();
     const { events } = await collect(
       driver,
       { command: fixture, env: { MOCK_CLAUDE_MODE: "error" } },

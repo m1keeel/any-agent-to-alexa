@@ -10,6 +10,11 @@ if (args.includes("--version")) {
 
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
+if (process.env.MOCK_CLAUDE_ECHO_ARGS === "1") {
+  send({ type: "result", result: JSON.stringify(args) });
+  process.exit(0);
+}
+
 if (mode === "hang") {
   const timer = setInterval(() => {}, 1000);
   process.on("SIGTERM", () => {
