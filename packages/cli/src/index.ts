@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { runInit } from "./commands/init.js";
@@ -105,11 +106,19 @@ export async function main(argv: readonly string[] = process.argv): Promise<numb
   return typeof process.exitCode === "number" ? process.exitCode : 0;
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+function invokedDirectly(): boolean {
+  const scriptPath = process.argv[1];
+  if (scriptPath === undefined) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(scriptPath)).href;
+  } catch {
+    return false;
+  }
+}
 
-if (invokedDirectly) {
+if (invokedDirectly()) {
   void main().catch((error: unknown) => {
     console.error((error as Error).message);
     process.exitCode = 1;
