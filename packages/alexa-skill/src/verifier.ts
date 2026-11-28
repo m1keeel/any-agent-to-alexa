@@ -88,7 +88,12 @@ export class AskSdkAlexaVerifier implements AlexaRequestVerifier {
 
     if (!bypass) {
       const certChainUrl = headerValue(input.headers, "signaturecertchainurl");
-      const signature = headerValue(input.headers, "signature");
+      // Alexa now signs with Signature-256 (RSA-SHA256). Keep the legacy
+      // `Signature` header as a compatibility fallback, but never rewrite the
+      // headers: the ASK verifier must see exactly what Alexa sent.
+      const signature =
+        headerValue(input.headers, "signature-256") ??
+        headerValue(input.headers, "signature");
       if (certChainUrl === undefined || signature === undefined) {
         return {
           ok: false,

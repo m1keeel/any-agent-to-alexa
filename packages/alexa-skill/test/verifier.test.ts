@@ -22,6 +22,13 @@ function headers(): Record<string, string> {
   };
 }
 
+function headers256(): Record<string, string> {
+  return {
+    signaturecertchainurl: "https://speechlet.abslb-a-tf.example/cert.pem",
+    "signature-256": "mock-signature-256",
+  };
+}
+
 function verifier(
   overrides: Partial<ConstructorParameters<typeof AskSdkAlexaVerifier>[0]> = {},
   mocks?: {
@@ -52,6 +59,33 @@ describe("AskSdkAlexaVerifier", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.statusCode).toBe(401);
+  });
+
+  it("accepts the modern Signature-256 header and forwards headers unchanged", async () => {
+    const envelope = fixture();
+    const signature = { verify: vi.fn(async () => undefined) };
+    const timestamp = { verify: vi.fn(async () => undefined) };
+    const sentHeaders = headers256();
+    const result = await verifier(undefined, { signature, timestamp }).verify({
+      rawBody: bodyOf(envelope),
+      headers: sentHeaders,
+      envelope,
+    });
+    expect(result).toEqual({ ok: true, userId: USER_ID, applicationId: APP_ID });
+    expect(signature.verify).toHaveBeenCalledTimes(1);
+    expect(signature.verify.mock.calls[0]?.[1]).toEqual(sentHeaders);
+  });
+
+  it("rejects a request with only the cert chain URL (no signature)", async () => {
+    const envelope = fixture();
+    const result = await verifier().verify({
+      rawBody: bodyOf(envelope),
+      headers: {
+        signaturecertchainurl: "https://speechlet.abslb-a-tf.example/cert.pem",
+      },
+      envelope,
+    });
+    expect(result).toMatchObject({ ok: false, statusCode: 401 });
   });
 
   it("rejects invalid signatures/timestamps with 401", async () => {
