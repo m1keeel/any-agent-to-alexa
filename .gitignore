@@ -28,3 +28,8 @@ pnpm-debug.log*
 .DS_Store
 .vscode/
 .idea/
+
+# Local agent skills (installed via `pnpm dlx skills add`)
+.agents/
+.claude/skills/
+skills-lock.json
