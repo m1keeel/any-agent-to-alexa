@@ -86,8 +86,6 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
 `;
 
-const ACTIVE_STATUSES: readonly JobStatus[] = ["queued", "running", "needs_approval"];
-
 export interface ListJobsOptions {
   limit?: number;
   status?: JobStatus;
@@ -102,6 +100,11 @@ export interface UserContextPatch {
 export interface StoreOptions {
   /** Override clock for deterministic tests. */
   now?: () => string;
+  /**
+   * Marks interrupted queued/running jobs as failed on startup. Defaults to
+   * true for the daemon; diagnostic callers can disable it to stay read-only.
+   */
+  recoverInterrupted?: boolean;
 }
 
 function text(value: unknown): string | null {
@@ -153,7 +156,9 @@ export class SqliteStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.migrate();
-    this.recoverInterruptedJobs();
+    if (options.recoverInterrupted !== false) {
+      this.recoverInterruptedJobs();
+    }
   }
 
   private migrate(): void {

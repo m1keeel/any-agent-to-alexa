@@ -148,9 +148,21 @@ function checkSecurity(config: BridgeConfig): DoctorCheck[] {
 }
 
 async function checkDatabase(config: BridgeConfig): Promise<DoctorCheck> {
+  const dbPath = config.storage.dbPath;
+
+  // Diagnostics must never create a database or recover live jobs. If the file
+  // does not exist yet, that is normal before the first daemon start.
+  if (dbPath !== ":memory:" && !existsSync(dbPath)) {
+    return {
+      name: "sqlite",
+      status: "pass",
+      detail: `Database does not exist yet at ${dbPath}; it will be created on first start`,
+    };
+  }
+
   let store: SqliteStore | undefined;
   try {
-    store = new SqliteStore(config.storage.dbPath);
+    store = new SqliteStore(dbPath, { recoverInterrupted: false });
     if (!store.ping()) {
       return {
         name: "sqlite",
@@ -161,7 +173,7 @@ async function checkDatabase(config: BridgeConfig): Promise<DoctorCheck> {
     return {
       name: "sqlite",
       status: "pass",
-      detail: `Database is writable at ${config.storage.dbPath}`,
+      detail: `Database is writable at ${dbPath}`,
     };
   } catch (error) {
     return {
