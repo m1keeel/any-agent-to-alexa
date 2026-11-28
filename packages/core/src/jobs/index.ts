@@ -601,7 +601,10 @@ export class JobManager implements BridgeGateway {
         break;
       }
       case "failed": {
-        result.speechText = message(locale, "failed");
+        result.speechText =
+          job.errorCode !== null
+            ? errorSpeech(locale, job.errorCode)
+            : message(locale, "failed");
         break;
       }
       case "cancelled": {
