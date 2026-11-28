@@ -1,0 +1,160 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BridgeConfigSchema,
+  ConfigError,
+  expandHome,
+  loadConfig,
+  parseConfig,
+  resolveConfigPath,
+} from "../src/index.js";
+import { baseConfigInput } from "./helpers.js";
+
+const tempDirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "aaa-config-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function writeConfig(input: unknown): string {
+  const path = join(tempDir(), "config.json");
+  writeFileSync(path, JSON.stringify(input));
+  return path;
+}
+
+describe("BridgeConfigSchema", () => {
+  it("applies documented defaults", () => {
+    const config = parseConfig(baseConfigInput(), {});
+    expect(config.server).toEqual({ host: "127.0.0.1", port: 3456 });
+    expect(config.localApi.enabled).toBe(true);
+    expect(config.alexa.defaultLocale).toBe("es-ES");
+    expect(config.alexa.syncBudgetMs).toBe(5000);
+    expect(config.alexa.devBypassSignature).toBe(false);
+    expect(config.defaults.securityMode).toBe("read-only");
+    expect(config.defaults.jobTimeoutMs).toBe(300000);
+    expect(config.voice.maxSpokenChars).toBe(600);
+    expect(config.voice.maxSentences).toBe(3);
+  });
+
+  it("rejects an empty allowedUserIds list (fail-closed)", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["allowedUserIds"] = [];
+    const result = BridgeConfigSchema.safeParse(input);
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an empty applicationId (fail-closed)", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["applicationId"] = "   ";
+    const result = BridgeConfigSchema.safeParse(input);
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects non-loopback localApi.host", () => {
+    const input = baseConfigInput();
+    (input["localApi"] as Record<string, unknown>)["host"] = "0.0.0.0";
+    const result = BridgeConfigSchema.safeParse(input);
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects localApi.port equal to server.port", () => {
+    const input = baseConfigInput();
+    (input["localApi"] as Record<string, unknown>)["port"] = 3456;
+    const result = BridgeConfigSchema.safeParse(input);
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects unknown default agent/workspace references", () => {
+    const badAgent = baseConfigInput();
+    (badAgent["defaults"] as Record<string, unknown>) = { agentId: "missing" };
+    expect(BridgeConfigSchema.safeParse(badAgent).success).toBe(false);
+
+    const badWorkspace = baseConfigInput();
+    (badWorkspace["defaults"] as Record<string, unknown>) = { workspaceId: "missing" };
+    expect(BridgeConfigSchema.safeParse(badWorkspace).success).toBe(false);
+  });
+
+  it("rejects workspace references to unknown agents", () => {
+    const input = baseConfigInput();
+    (input["workspaces"] as Record<string, unknown>) = {
+      repo: {
+        path: "/tmp/repo",
+        displayName: "Repo",
+        defaultAgentId: "missing",
+        securityModeOverrides: { ghost: "auto" },
+      },
+    };
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
+  });
+
+  it("rejects syncBudgetMs outside 1000..6500", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["syncBudgetMs"] = 8000;
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe("loadConfig", () => {
+  it("loads a valid file and expands the DB home path", () => {
+    const path = writeConfig(baseConfigInput());
+    const config = loadConfig({ path, env: {} });
+    expect(config.storage.dbPath.startsWith("~")).toBe(false);
+    expect(config.storage.dbPath.endsWith(".any-agent-alexa/bridge.db")).toBe(true);
+  });
+
+  it("fails closed when the file is missing", () => {
+    expect(() => loadConfig({ path: join(tempDir(), "missing.json"), env: {} })).toThrowError(
+      ConfigError
+    );
+    try {
+      loadConfig({ path: join(tempDir(), "missing.json"), env: {} });
+    } catch (error) {
+      expect((error as ConfigError).code).toBe("CONFIG_NOT_FOUND");
+    }
+  });
+
+  it("rejects devBypassSignature in production", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["devBypassSignature"] = true;
+    const path = writeConfig(input);
+    try {
+      loadConfig({ path, env: { NODE_ENV: "production" } });
+      expect.unreachable("expected production bypass to fail");
+    } catch (error) {
+      expect((error as ConfigError).code).toBe("CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD");
+    }
+  });
+
+  it("allows devBypassSignature only outside production", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["devBypassSignature"] = true;
+    const path = writeConfig(input);
+    const config = loadConfig({ path, env: {} });
+    expect(config.alexa.devBypassSignature).toBe(true);
+  });
+});
+
+describe("config paths", () => {
+  it("resolves explicit > env > default", () => {
+    expect(resolveConfigPath("/tmp/explicit.json", {})).toBe("/tmp/explicit.json");
+    expect(
+      resolveConfigPath(undefined, { ANY_AGENT_ALEXA_CONFIG: "/tmp/from-env.json" })
+    ).toBe("/tmp/from-env.json");
+    expect(resolveConfigPath(undefined, {})).toBe(expandHome("~/.any-agent-alexa/config.json"));
+  });
+
+  it("expands ~", () => {
+    expect(expandHome("~")).not.toBe("~");
+    expect(expandHome("~/foo")).not.toContain("~");
+  });
+});
