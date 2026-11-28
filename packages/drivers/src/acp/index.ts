@@ -1,0 +1,524 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { resolve } from "node:path";
+import { z } from "zod";
+import {
+  DriverError,
+  type AgentCapabilities,
+  type AgentDriver,
+  type HealthcheckResult,
+  type NormalizedEvent,
+  type RunHandle,
+  type RunInput,
+} from "@any-agent-alexa/core";
+import {
+  buildSpawnEnv,
+  ensureWorkspaceDirectory,
+  isExecutableAvailable,
+  tail,
+  terminateChild,
+} from "../shared/index.js";
+
+export const AcpMcpServerSchema = z.object({
+  name: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        value: z.string(),
+      })
+    )
+    .optional(),
+});
+
+export const AcpConfigSchema = z.object({
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: z.record(z.string()).optional(),
+  mcpServers: z.array(AcpMcpServerSchema).default([]),
+  initTimeoutMs: z.number().int().positive().default(10000),
+  healthcheckArgs: z.array(z.string()).optional(),
+});
+
+export type AcpConfig = z.infer<typeof AcpConfigSchema>;
+
+type JsonRpcRecord = Record<string, unknown>;
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer?: NodeJS.Timeout;
+}
+
+function asRecord(value: unknown): JsonRpcRecord | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonRpcRecord)
+    : null;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+/**
+ * Agent Client Protocol v1 client over newline-delimited JSON-RPC 2.0 stdio.
+ *
+ * `startRun` returns as soon as the process is spawned; initialize/session/
+ * prompt run in the background so the Alexa Wait-with-Budget window is not
+ * blocked by protocol handshakes.
+ */
+export class AcpDriver implements AgentDriver {
+  readonly kind = "acp";
+  readonly capabilities: AgentCapabilities = {
+    streaming: true,
+    resumeSession: true,
+    cancel: true,
+    readOnlyFlag: false,
+    approvalGate: true,
+  };
+
+  async healthcheck(config: Record<string, unknown>): Promise<HealthcheckResult> {
+    const parsed = AcpConfigSchema.safeParse(config);
+    if (!parsed.success) {
+      return { ok: false, detail: parsed.error.issues.map((i) => i.message).join("; ") };
+    }
+    const { command, healthcheckArgs } = parsed.data;
+
+    if (healthcheckArgs === undefined) {
+      return isExecutableAvailable(command)
+        ? { ok: true, detail: `Found executable: ${command}` }
+        : { ok: false, detail: `Executable not found or not executable: ${command}` };
+    }
+
+    return await new Promise<HealthcheckResult>((resolveResult) => {
+      let settled = false;
+      let stderr = "";
+      let child;
+      try {
+        child = spawn(command, healthcheckArgs, {
+          shell: false,
+          env: buildSpawnEnv(parsed.data.env),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (error) {
+        resolveResult({ ok: false, detail: (error as Error).message });
+        return;
+      }
+
+      const finish = (result: HealthcheckResult): void => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolveResult(result);
+        }
+      };
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish({ ok: false, detail: "ACP healthcheck timed out (3000 ms)" });
+      }, 3000);
+      timer.unref?.();
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", (error) => {
+        finish({ ok: false, detail: error.message });
+      });
+      child.on("close", (code) => {
+        finish(
+          code === 0
+            ? { ok: true, detail: `${command} healthcheck exited 0` }
+            : { ok: false, detail: tail(stderr, 500) || `Exited with code ${String(code)}` }
+        );
+      });
+    });
+  }
+
+  async startRun(
+    input: RunInput,
+    rawConfig: Record<string, unknown>,
+    emit: (event: NormalizedEvent) => void
+  ): Promise<RunHandle> {
+    const config = AcpConfigSchema.parse(rawConfig);
+    ensureWorkspaceDirectory(input.cwd);
+    const absoluteCwd = resolve(input.cwd ?? process.cwd());
+
+    let child;
+    try {
+      child = spawn(config.command, config.args, {
+        cwd: input.cwd,
+        shell: false,
+        env: buildSpawnEnv(config.env),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      throw new DriverError(
+        "ACP_START_FAILED",
+        `Failed to spawn "${config.command}": ${(error as Error).message}`
+      );
+    }
+
+    let settled = false;
+    let cancelled = false;
+    let stderr = "";
+    let sessionId: string | undefined;
+    let accumulatedText = "";
+    let nextRequestId = 2;
+    const pending = new Map<number, PendingRequest>();
+    let cancelPromise: Promise<void> | null = null;
+
+    const emitOnce = (event: NormalizedEvent): void => {
+      if (!settled && !cancelled) {
+        emit(event);
+      }
+    };
+
+    const fail = (code: string, message: string): void => {
+      if (settled) {
+        return;
+      }
+      emitOnce({ type: "error", code, message, recoverable: false });
+      settled = true;
+    };
+
+    const write = (message: JsonRpcRecord): void => {
+      if (child.stdin === null || child.stdin.destroyed) {
+        return;
+      }
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+    };
+
+    const respondResult = (id: unknown, result: unknown): void => {
+      write({ jsonrpc: "2.0", id, result });
+    };
+
+    const respondError = (id: unknown, code: number, message: string): void => {
+      write({ jsonrpc: "2.0", id, error: { code, message } });
+    };
+
+    const request = (method: string, params: unknown, timeoutMs?: number): Promise<unknown> => {
+      const id = nextRequestId;
+      nextRequestId += 1;
+      return new Promise<unknown>((resolveRequest, rejectRequest) => {
+        const entry: PendingRequest = {
+          resolve: (value) => {
+            if (entry.timer !== undefined) {
+              clearTimeout(entry.timer);
+            }
+            resolveRequest(value);
+          },
+          reject: (error) => {
+            if (entry.timer !== undefined) {
+              clearTimeout(entry.timer);
+            }
+            rejectRequest(error);
+          },
+        };
+        if (timeoutMs !== undefined) {
+          entry.timer = setTimeout(() => {
+            pending.delete(id);
+            rejectRequest(
+              new DriverError(
+                "ACP_REQUEST_TIMEOUT",
+                `ACP request "${method}" timed out after ${timeoutMs} ms`
+              )
+            );
+          }, timeoutMs);
+          entry.timer.unref?.();
+        }
+        pending.set(id, entry);
+        write({ jsonrpc: "2.0", id, method, params });
+      });
+    };
+
+    const rejectAllPending = (reason: string): void => {
+      for (const [id, entry] of pending) {
+        pending.delete(id);
+        entry.reject(new DriverError("ACP_PROCESS_EXITED", reason));
+      }
+    };
+
+    const handlePermissionRequest = (id: unknown, params: JsonRpcRecord): void => {
+      const toolCall = asRecord(params["toolCall"]);
+      const toolKind = typeof toolCall?.["kind"] === "string" ? toolCall["kind"] : undefined;
+      const title =
+        typeof toolCall?.["title"] === "string"
+          ? toolCall["title"]
+          : "Write/execute permission requested";
+      const rawOptions = Array.isArray(params["options"]) ? params["options"] : [];
+      const options = rawOptions
+        .map((option) => asRecord(option))
+        .filter((option): option is JsonRpcRecord => option !== null);
+      const allowOption = options.find(
+        (option) => option["kind"] === "allow_once" || option["kind"] === "allow_always"
+      );
+      const rejectOption = options.find(
+        (option) => option["kind"] === "reject_once" || option["kind"] === "reject_always"
+      );
+
+      const selectOption = (option: JsonRpcRecord | undefined): void => {
+        const optionId = option?.["optionId"];
+        if (typeof optionId === "string") {
+          respondResult(id, { outcome: { outcome: "selected", optionId } });
+        } else {
+          respondResult(id, { outcome: { outcome: "cancelled" } });
+        }
+      };
+
+      if (input.securityMode === "auto") {
+        selectOption(allowOption);
+        return;
+      }
+
+      const readOnlyKind =
+        toolKind === "read" || toolKind === "search" || toolKind === "think";
+      if (input.securityMode === "read-only" && readOnlyKind && allowOption !== undefined) {
+        selectOption(allowOption);
+        return;
+      }
+
+      selectOption(rejectOption);
+      if (input.securityMode === "read-only") {
+        emitOnce({
+          type: "needs_approval",
+          approvalId: String(id),
+          summary: title,
+        });
+      }
+    };
+
+    const handleSessionUpdate = (update: JsonRpcRecord): void => {
+      const updateType = update["sessionUpdate"];
+      if (updateType === "agent_message_chunk" || updateType === "agent_message") {
+        const content = asRecord(update["content"]);
+        if (content?.["type"] === "text" && typeof content["text"] === "string") {
+          accumulatedText += content["text"];
+        } else if (typeof update["text"] === "string") {
+          accumulatedText += update["text"];
+        }
+        return;
+      }
+      if (updateType === "tool_call" || updateType === "tool_call_update") {
+        const title = typeof update["title"] === "string" ? update["title"] : undefined;
+        const kind = typeof update["kind"] === "string" ? update["kind"] : undefined;
+        const toolName = title ?? kind;
+        emitOnce({
+          type: "progress",
+          ...(toolName !== undefined ? { toolName } : {}),
+          summary: title ?? "Running tool",
+        });
+      }
+    };
+
+    const handleMessage = (message: JsonRpcRecord): void => {
+      const method = message["method"];
+      if (typeof method === "string") {
+        const params = asRecord(message["params"]) ?? {};
+        const id = message["id"];
+        if (id !== undefined && id !== null) {
+          if (method === "session/request_permission") {
+            handlePermissionRequest(id, params);
+          } else {
+            respondError(id, -32601, `Method not found: ${method}`);
+          }
+        } else if (method === "session/update") {
+          const update = asRecord(params["update"]);
+          if (update !== null) {
+            handleSessionUpdate(update);
+          }
+        }
+        return;
+      }
+
+      const id = message["id"];
+      if (typeof id === "number") {
+        const entry = pending.get(id);
+        if (entry !== undefined) {
+          pending.delete(id);
+          if (message["error"] !== undefined) {
+            const error = asRecord(message["error"]);
+            const text =
+              typeof error?.["message"] === "string"
+                ? error["message"]
+                : "Unknown JSON-RPC error";
+            entry.reject(new DriverError("ACP_RPC_ERROR", text));
+          } else {
+            entry.resolve(message["result"]);
+          }
+        }
+      }
+    };
+
+    if (child.stdout !== null) {
+      const lines = createInterface({ input: child.stdout });
+      lines.on("line", (line) => {
+        const trimmed = line.trim();
+        if (trimmed === "") {
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        const message = asRecord(parsed);
+        if (message !== null) {
+          handleMessage(message);
+        }
+      });
+    }
+
+    if (child.stderr !== null) {
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr = tail(stderr + chunk.toString("utf8"), 500);
+      });
+    }
+
+    child.stdin?.on("error", () => {
+      // The process may disappear mid-write; the close handler reports it.
+    });
+
+    child.on("error", (error) => {
+      fail("ACP_SPAWN_ERROR", `Failed to start "${config.command}": ${error.message}`);
+      rejectAllPending(error.message);
+    });
+
+    child.on("close", (code) => {
+      if (!settled && !cancelled) {
+        fail(
+          `ACP_EXIT_${String(code)}`,
+          `ACP process exited with code ${String(code)}. ${stderr}`.trim()
+        );
+      }
+      rejectAllPending(`ACP process exited with code ${String(code)}`);
+    });
+
+    const runProtocol = async (): Promise<void> => {
+      try {
+        const initResult = asRecord(
+          await request(
+            "initialize",
+            {
+              protocolVersion: 1,
+              clientCapabilities: {},
+              clientInfo: { name: "any-agent-to-alexa", version: "0.1.0" },
+            },
+            config.initTimeoutMs
+          )
+        );
+        const capabilities = asRecord(initResult?.["agentCapabilities"]);
+        const sessionCapabilities = asRecord(capabilities?.["sessionCapabilities"]);
+
+        if (input.externalSessionId !== undefined && sessionCapabilities?.["resume"] === true) {
+          await request("session/resume", {
+            sessionId: input.externalSessionId,
+            cwd: absoluteCwd,
+          });
+          sessionId = input.externalSessionId;
+        } else if (
+          input.externalSessionId !== undefined &&
+          capabilities?.["loadSession"] === true
+        ) {
+          await request("session/load", {
+            sessionId: input.externalSessionId,
+            cwd: absoluteCwd,
+            mcpServers: config.mcpServers,
+          });
+          sessionId = input.externalSessionId;
+        } else {
+          const created = asRecord(
+            await request("session/new", {
+              cwd: absoluteCwd,
+              mcpServers: config.mcpServers,
+            })
+          );
+          const createdId = created?.["sessionId"] ?? created?.["session_id"];
+          if (typeof createdId !== "string" || createdId === "") {
+            throw new DriverError(
+              "ACP_SESSION_ID_MISSING",
+              "ACP session/new response did not include a sessionId"
+            );
+          }
+          sessionId = createdId;
+          emitOnce({ type: "session_bound", externalSessionId: createdId });
+        }
+
+        if (settled || cancelled || sessionId === undefined) {
+          return;
+        }
+
+        const promptResult = asRecord(
+          await request("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: input.prompt }],
+          })
+        );
+        const stopReason =
+          typeof promptResult?.["stopReason"] === "string"
+            ? promptResult["stopReason"]
+            : "end_turn";
+
+        if (settled || cancelled) {
+          return;
+        }
+        if (stopReason === "cancelled") {
+          emitOnce({
+            type: "error",
+            code: "ACP_CANCELLED",
+            message: "Turn cancelled",
+            recoverable: true,
+          });
+          settled = true;
+        } else if (stopReason === "end_turn") {
+          emitOnce({ type: "completed", rawText: accumulatedText });
+          settled = true;
+        } else {
+          emitOnce({
+            type: "completed",
+            rawText: accumulatedText !== "" ? accumulatedText : `Stopped: ${stopReason}`,
+          });
+          settled = true;
+        }
+      } catch (error) {
+        if (!settled && !cancelled) {
+          fail(
+            error instanceof DriverError ? error.code : "ACP_PROTOCOL_ERROR",
+            (error as Error).message
+          );
+        }
+      }
+    };
+
+    void runProtocol();
+
+    const handle: RunHandle = {
+      cancel: async (): Promise<void> => {
+        if (cancelPromise !== null) {
+          return cancelPromise;
+        }
+        cancelled = true;
+        cancelPromise = (async () => {
+          if (sessionId !== undefined) {
+            write({
+              jsonrpc: "2.0",
+              method: "session/cancel",
+              params: { sessionId },
+            });
+          }
+          if (child.exitCode === null && child.signalCode === null) {
+            await delay(1500);
+          }
+          if (child.exitCode === null && child.signalCode === null) {
+            await terminateChild(child);
+          }
+          settled = true;
+        })();
+        return cancelPromise;
+      },
+    };
+
+    return handle;
+  }
+}

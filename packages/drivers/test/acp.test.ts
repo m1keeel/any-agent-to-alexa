@@ -1,0 +1,151 @@
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import type { AgentDriver, NormalizedEvent, RunInput } from "@any-agent-alexa/core";
+import { AcpDriver } from "../src/index.js";
+
+const fixture = fileURLToPath(new URL("./fixtures/acp-mock.mjs", import.meta.url));
+
+function input(prompt: string, overrides: Partial<RunInput> = {}): RunInput {
+  return {
+    runId: "acp-run-1",
+    prompt,
+    securityMode: "read-only",
+    ...overrides,
+  };
+}
+
+async function collect(
+  driver: AgentDriver,
+  prompt: string,
+  overrides: Partial<RunInput> = {}
+): Promise<{ events: NormalizedEvent[]; cancel: () => Promise<void> }> {
+  const events: NormalizedEvent[] = [];
+  const handle = await driver.startRun(
+    input(prompt, overrides),
+    { command: fixture, initTimeoutMs: 3000 },
+    (event) => events.push(event)
+  );
+  return { events, cancel: () => handle.cancel() };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for ACP event");
+}
+
+const settled = (event: NormalizedEvent): boolean =>
+  event.type === "completed" || event.type === "error";
+
+describe("AcpDriver", () => {
+  it("initializes, creates a session, streams updates and completes", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "hello");
+    await waitFor(() => events.some(settled));
+
+    expect(events.find((event) => event.type === "session_bound")).toEqual({
+      type: "session_bound",
+      externalSessionId: "session-1",
+    });
+    expect(events.find((event) => event.type === "progress")).toMatchObject({
+      toolName: "Searching",
+    });
+    expect(events.find((event) => event.type === "completed")).toEqual({
+      type: "completed",
+      rawText: "Hello from ACP",
+    });
+  });
+
+  it("allows read tool permissions in read-only mode", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "please read the file");
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "needs_approval")).toBe(false);
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Read decision allow-once",
+    });
+  });
+
+  it("rejects write permissions in read-only mode and emits needs_approval", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "please write the file");
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+    expect(events.find((event) => event.type === "needs_approval")).toEqual({
+      type: "needs_approval",
+      approvalId: "900",
+      summary: "Edit file",
+    });
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Decision reject-once",
+    });
+  });
+
+  it("allows write permissions automatically in auto mode", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "please write the file", {
+      securityMode: "auto",
+    });
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "needs_approval")).toBe(false);
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Decision allow-once",
+    });
+  });
+
+  it("resumes an existing session without emitting a new session binding", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "resume please", {
+      externalSessionId: "existing-session",
+    });
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "session_bound")).toBe(false);
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Resumed session",
+    });
+  });
+
+  it("maps max_tokens stop reasons to a completed event", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "maxtokens");
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toEqual({
+      type: "completed",
+      rawText: "Stopped: max_tokens",
+    });
+  });
+
+  it("reports JSON-RPC prompt errors", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "error");
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "error")).toMatchObject({
+      code: "ACP_RPC_ERROR",
+      recoverable: false,
+    });
+  });
+
+  it("cancels via session/cancel and terminates the process", async () => {
+    const driver = new AcpDriver();
+    const { events, cancel } = await collect(driver, "hang");
+    await waitFor(() => events.some((event) => event.type === "session_bound"));
+    const started = Date.now();
+    await cancel();
+    await cancel();
+    expect(Date.now() - started).toBeLessThan(4000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(events.some(settled)).toBe(false);
+  });
+
+  it("healthchecks executables and reports missing binaries", async () => {
+    const driver = new AcpDriver();
+    expect((await driver.healthcheck({ command: fixture })).ok).toBe(true);
+    expect((await driver.healthcheck({ command: "/missing/acp-binary" })).ok).toBe(false);
+    expect((await driver.healthcheck({})).ok).toBe(false);
+  });
+});
