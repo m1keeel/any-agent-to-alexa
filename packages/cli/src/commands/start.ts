@@ -4,13 +4,27 @@ import {
   SqliteStore,
   type BridgeConfig,
 } from "@any-agent-alexa/core";
-import { createBridgeRuntime, createBridgeServers } from "@any-agent-alexa/bridge-server";
+import {
+  createBridgeRuntime,
+  createBridgeServers,
+  type BridgeRuntime,
+  type BridgeServers,
+} from "@any-agent-alexa/bridge-server";
 
 export interface StartOptions {
   configPath?: string;
   port?: number;
   localPort?: number;
   log?: (line: string) => void;
+  /** Disable SIGINT/SIGTERM registration (tests/embedding). */
+  manageSignals?: boolean;
+  /** Fastify/Pino logger toggle; production defaults to true. */
+  logger?: boolean;
+  /** Test/embedding hook invoked after both listeners are up. */
+  onStarted?: (started: {
+    runtime: BridgeRuntime;
+    servers: BridgeServers;
+  }) => void | Promise<void>;
 }
 
 function applyOverrides(config: BridgeConfig, options: StartOptions): BridgeConfig {
@@ -61,7 +75,7 @@ export async function runStart(options: StartOptions = {}): Promise<number> {
       registry: runtime.registry,
       skill: runtime.skill,
       alexaVerifier: runtime.verifier,
-      logger: true,
+      logger: options.logger ?? true,
     });
 
     let shuttingDown = false;
@@ -76,12 +90,14 @@ export async function runStart(options: StartOptions = {}): Promise<number> {
       runtime.store.close();
       process.exit(0);
     };
-    process.once("SIGINT", () => {
-      void shutdown("SIGINT");
-    });
-    process.once("SIGTERM", () => {
-      void shutdown("SIGTERM");
-    });
+    if (options.manageSignals !== false) {
+      process.once("SIGINT", () => {
+        void shutdown("SIGINT");
+      });
+      process.once("SIGTERM", () => {
+        void shutdown("SIGTERM");
+      });
+    }
 
     await servers.start();
     log(`Alexa webhook listening on http://${config.server.host}:${config.server.port}/alexa`);
@@ -91,6 +107,7 @@ export async function runStart(options: StartOptions = {}): Promise<number> {
       );
     }
     log("Expose the webhook with Cloudflare Tunnel or Tailscale Funnel; keep /api private.");
+    await options.onStarted?.({ runtime, servers });
     return 0;
   } catch (error) {
     log(`Failed to start bridge: ${(error as Error).message}`);
