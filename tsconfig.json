@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/core" },
+    { "path": "./packages/drivers" },
+    { "path": "./packages/alexa-skill" },
+    { "path": "./packages/bridge-server" },
+    { "path": "./packages/cli" }
+  ]
+}
