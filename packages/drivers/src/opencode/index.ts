@@ -50,6 +50,9 @@ function truncate(input: string, max = 500): string {
   return input.length <= max ? input : input.slice(input.length - max);
 }
 
+const MAX_SSE_BUFFER_CHARS = 2 * 1024 * 1024;
+const MAX_TEXT_CHARS = 2 * 1024 * 1024;
+
 /**
  * OpenCode HTTP + SSE driver. All network I/O goes through an injectable
  * `fetch`, so the full protocol is unit-testable against an ephemeral server.
@@ -203,7 +206,17 @@ export class OpenCodeDriver implements AgentDriver {
     }
 
     const textByPart = new Map<string, string>();
+    const roleByMessageId = new Map<string, string>();
+    let textChars = 0;
     const assembledText = (): string => [...textByPart.values()].join("\n").trim();
+
+    const storeText = (partId: string, value: string): void => {
+      const previous = textByPart.get(partId) ?? "";
+      const room = Math.max(0, MAX_TEXT_CHARS - (textChars - previous.length));
+      const next = value.length > room ? value.slice(0, room) : value;
+      textByPart.set(partId, next);
+      textChars += next.length - previous.length;
+    };
 
     const postPermission = async (permissionId: string, allow: boolean): Promise<void> => {
       try {
@@ -247,24 +260,42 @@ export class OpenCodeDriver implements AgentDriver {
       const type = asString(payload["type"]);
       const properties = asRecord(payload["properties"]) ?? {};
       const part = asRecord(properties["part"]);
+      const info = asRecord(properties["info"]);
       const eventSessionId =
         asString(properties["sessionID"]) ??
         asString(properties["sessionId"]) ??
-        asString(part?.["sessionID"]);
+        asString(part?.["sessionID"]) ??
+        asString(info?.["sessionID"]);
       if (eventSessionId !== undefined && eventSessionId !== activeSessionId) {
+        return;
+      }
+
+      if (type === "message.updated") {
+        const messageId = asString(info?.["id"]) ?? asString(properties["messageID"]);
+        const role = asString(info?.["role"]) ?? asString(properties["role"]);
+        if (messageId !== undefined && role !== undefined) {
+          roleByMessageId.set(messageId, role);
+        }
         return;
       }
 
       if (type === "message.part.updated" && part !== null) {
         const partType = asString(part["type"]);
-        const role = asString(part["role"]);
-        if (role !== undefined && role !== "assistant") {
-          return;
-        }
         if (partType === "text") {
-          const partId = asString(part["id"]) ?? asString(part["messageID"]) ?? "text";
+          const messageId =
+            asString(part["messageID"]) ?? asString(part["messageId"]);
+          const role =
+            asString(part["role"]) ??
+            (messageId !== undefined ? roleByMessageId.get(messageId) : undefined);
+          // Only assistant text is spoken. Unknown roles are skipped
+          // (fail-closed) to avoid concatenating the user's prompt back into
+          // the answer when OpenCode omits `role` on a part.
+          if (role !== "assistant") {
+            return;
+          }
+          const partId = asString(part["id"]) ?? messageId ?? "text";
           if (typeof part["text"] === "string") {
-            textByPart.set(partId, part["text"]);
+            storeText(partId, part["text"]);
           }
           return;
         }
@@ -317,6 +348,11 @@ export class OpenCodeDriver implements AgentDriver {
             break;
           }
           buffer += decoder.decode(value, { stream: true });
+          if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+            fail("OPENCODE_STREAM_OVERFLOW", "OpenCode SSE buffer exceeded 2 MiB");
+            sseAbort.abort();
+            return;
+          }
           buffer = buffer.replace(/\r\n/g, "\n");
           let frameEnd = buffer.indexOf("\n\n");
           while (frameEnd >= 0) {
@@ -382,6 +418,7 @@ export class OpenCodeDriver implements AgentDriver {
         }
       );
     } catch (error) {
+      settled = true;
       sseAbort.abort();
       throw new DriverError(
         "OPENCODE_PROMPT_FAILED",
@@ -390,6 +427,7 @@ export class OpenCodeDriver implements AgentDriver {
     }
 
     if (!promptResponse.ok) {
+      settled = true;
       sseAbort.abort();
       const body = await promptResponse.text().catch(() => "");
       throw new DriverError(

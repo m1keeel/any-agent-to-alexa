@@ -33,7 +33,9 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function createOpenCodeServer(): Promise<TestServer> {
+async function createOpenCodeServer(
+  options: { failPrompt?: boolean } = {}
+): Promise<TestServer> {
   const state: TestState = {
     sessionsCreated: 0,
     prompts: [],
@@ -114,6 +116,11 @@ async function createOpenCodeServer(): Promise<TestServer> {
         const rawBody = await readBody(request);
         const body = JSON.parse(rawBody || "{}") as Record<string, unknown>;
         const sessionId = decodeURIComponent(promptMatch[1] ?? "");
+        if (options.failPrompt === true) {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "prompt rejected" }));
+          return;
+        }
         state.prompts.push({
           sessionId,
           body,
@@ -159,6 +166,57 @@ async function createOpenCodeServer(): Promise<TestServer> {
             });
             sendEvent({ type: "session.idle", properties: { sessionID: sessionId } });
           }, 60);
+          return;
+        }
+
+        if (text.includes("roles")) {
+          schedule(() => {
+            sendEvent({
+              type: "message.updated",
+              properties: {
+                sessionID: sessionId,
+                info: { id: "msg-user", sessionID: sessionId, role: "user" },
+              },
+            });
+          }, 5);
+          schedule(() => {
+            sendEvent({
+              type: "message.part.updated",
+              properties: {
+                sessionID: sessionId,
+                part: {
+                  id: "part-user",
+                  type: "text",
+                  messageID: "msg-user",
+                  text: "USER PROMPT LEAK",
+                },
+              },
+            });
+          }, 10);
+          schedule(() => {
+            sendEvent({
+              type: "message.updated",
+              properties: {
+                sessionID: sessionId,
+                info: { id: "msg-assistant", sessionID: sessionId, role: "assistant" },
+              },
+            });
+          }, 15);
+          schedule(() => {
+            sendEvent({
+              type: "message.part.updated",
+              properties: {
+                sessionID: sessionId,
+                part: {
+                  id: "part-assistant",
+                  type: "text",
+                  messageID: "msg-assistant",
+                  text: "Assistant answer",
+                },
+              },
+            });
+            sendEvent({ type: "session.idle", properties: { sessionID: sessionId } });
+          }, 20);
           return;
         }
 
@@ -355,6 +413,33 @@ describe("OpenCodeDriver", () => {
       },
     });
     expect((await missing.healthcheck({ baseUrl: "http://127.0.0.1:1" })).ok).toBe(false);
+  });
+
+  it("does not concatenate user message text when parts omit role", async () => {
+    const server = await createOpenCodeServer();
+    servers.push(server);
+    const driver = new OpenCodeDriver();
+    const { events } = await collect(
+      driver,
+      server.baseUrl,
+      input({ prompt: "roles please" })
+    );
+    await waitFor(() => events.some(settled));
+    const completed = events.find((event) => event.type === "completed");
+    expect(completed).toEqual({ type: "completed", rawText: "Assistant answer" });
+    expect((completed as { rawText: string }).rawText).not.toContain("USER PROMPT LEAK");
+  });
+
+  it("does not emit a spurious stream-closed error when prompt_async fails", async () => {
+    const server = await createOpenCodeServer({ failPrompt: true });
+    servers.push(server);
+    const driver = new OpenCodeDriver();
+    const events: NormalizedEvent[] = [];
+    await expect(
+      driver.startRun(input(), { baseUrl: server.baseUrl }, (event) => events.push(event))
+    ).rejects.toMatchObject({ code: "OPENCODE_PROMPT_FAILED" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.filter((event) => event.type === "error")).toHaveLength(0);
   });
 
   it("rejects invalid config before network calls", async () => {
