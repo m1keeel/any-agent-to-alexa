@@ -10,8 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { SqliteStore, type JobRecord } from "@any-agent-alexa/core";
 import { runInit } from "../src/commands/init.js";
+import { runStart } from "../src/commands/start.js";
 import { diagnose, runDoctor } from "../src/commands/doctor.js";
 
 const dirs: string[] = [];
@@ -38,15 +42,31 @@ function makeExecutable(path: string, body: string): string {
   return path;
 }
 
+async function freePort(): Promise<number> {
+  return await new Promise((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as AddressInfo).port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 function writeCliConfig(
   dir: string,
-  options: { command?: string; devBypassSignature?: boolean; securityMode?: string } = {}
+  options: {
+    command?: string;
+    devBypassSignature?: boolean;
+    securityMode?: string;
+    serverPort?: number;
+    localPort?: number;
+  } = {}
 ): string {
   const dbPath = join(dir, "bridge.db");
   const config = {
     version: 1,
-    server: { host: "127.0.0.1", port: 3456 },
-    localApi: { enabled: true, host: "127.0.0.1", port: 3457 },
+    server: { host: "127.0.0.1", port: options.serverPort ?? 3456 },
+    localApi: { enabled: true, host: "127.0.0.1", port: options.localPort ?? 3457 },
     alexa: {
       applicationId: "amzn1.ask.skill.test",
       allowedUserIds: ["amzn1.ask.account.test"],
@@ -192,7 +212,7 @@ describe("any-agent-alexa doctor", () => {
     expect(report.checks.every((check) => check.status !== "fail")).toBe(true);
   });
 
-  it("passes against an init-generated config", async () => {
+  it("passes against an init-generated config without touching HOME", async () => {
     const dir = tempDir();
     const configPath = join(dir, "config.json");
     const initCode = await runInit({
@@ -204,16 +224,63 @@ describe("any-agent-alexa doctor", () => {
       log: () => undefined,
     });
     expect(initCode).toBe(0);
+
     const initConfig = JSON.parse(readFileSync(configPath, "utf8")) as {
-      storage: Record<string, unknown>;
-      agents: Record<string, { driverConfig: Record<string, unknown> }>;
+      storage: { dbPath: string };
     };
-    initConfig.storage["dbPath"] = join(dir, "bridge.db");
-    initConfig.agents["generic-cli"]!.driverConfig["command"] = process.execPath;
-    writeFileSync(configPath, JSON.stringify(initConfig));
+    expect(initConfig.storage.dbPath).toBe(join(dir, "bridge.db"));
+    expect(initConfig.storage.dbPath).not.toContain("~");
 
     const report = await diagnose({ configPath });
     expect(report.ok).toBe(true);
+    expect(report.checks.find((check) => check.name === "sqlite")?.detail).toContain(
+      "does not exist yet"
+    );
+    expect(existsSync(join(dir, "bridge.db"))).toBe(false);
+  });
+
+  it("does not recover live jobs or create a missing database", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir);
+    const dbPath = join(dir, "bridge.db");
+
+    const now = new Date().toISOString();
+    const liveJob: JobRecord = {
+      id: "live-job",
+      userId: "amzn1.ask.account.test",
+      agentId: "claude",
+      workspaceId: null,
+      externalSessionId: null,
+      prompt: "still running",
+      securityMode: "read-only",
+      status: "running",
+      progressSummary: null,
+      lastToolName: null,
+      rawResult: null,
+      spokenResult: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    const writer = new SqliteStore(dbPath);
+    writer.insertJob(liveJob);
+    writer.close();
+
+    const report = await diagnose({ configPath });
+    expect(report.ok).toBe(true);
+
+    const reader = new SqliteStore(dbPath, { recoverInterrupted: false });
+    expect(reader.getJob("live-job")?.status).toBe("running");
+    reader.close();
+
+    const missingDir = tempDir();
+    const missingConfig = writeCliConfig(missingDir);
+    const missingDb = join(missingDir, "bridge.db");
+    expect(existsSync(missingDb)).toBe(false);
+    expect((await diagnose({ configPath: missingConfig })).ok).toBe(true);
+    expect(existsSync(missingDb)).toBe(false);
   });
 
   it("fails for a missing config and reports skipped checks", async () => {
@@ -264,6 +331,53 @@ describe("any-agent-alexa doctor", () => {
       await runDoctor({
         configPath: join(dir, "missing.json"),
         json: true,
+        log: () => undefined,
+      })
+    ).toBe(1);
+  });
+});
+
+describe("any-agent-alexa start", () => {
+  it("starts both listeners and cleans up through the started hook", async () => {
+    const dir = tempDir();
+    const serverPort = await freePort();
+    let localPort = await freePort();
+    while (localPort === serverPort) {
+      localPort = await freePort();
+    }
+    const configPath = writeCliConfig(dir, { serverPort, localPort });
+    let started = false;
+
+    const code = await runStart({
+      configPath,
+      manageSignals: false,
+      logger: false,
+      log: () => undefined,
+      onStarted: async ({ runtime, servers }) => {
+        started = true;
+        try {
+          expect(servers.publicApp.server.listening).toBe(true);
+          expect(servers.localApp.server.listening).toBe(true);
+          expect(servers.publicApp.server.address()).not.toBeNull();
+        } finally {
+          await runtime.jobManager.shutdown();
+          await servers.close();
+          runtime.store.close();
+        }
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(started).toBe(true);
+  });
+
+  it("returns 1 for a missing config", async () => {
+    const dir = tempDir();
+    expect(
+      await runStart({
+        configPath: join(dir, "missing.json"),
+        manageSignals: false,
+        logger: false,
         log: () => undefined,
       })
     ).toBe(1);
