@@ -204,7 +204,7 @@ export function createSkillHandlers(
       return requestType(input) === "SessionEndedRequest";
     },
     handle(input): Response {
-      return input.responseBuilder.getResponse();
+      return input.responseBuilder.withShouldEndSession(true).getResponse();
     },
   };
 

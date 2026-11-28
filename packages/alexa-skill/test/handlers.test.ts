@@ -118,6 +118,7 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
 
       if (key === "sessionEnded") {
         expect(speech).toBe("");
+        expect(endSession(response)).toBe(true);
         return;
       }
 
@@ -179,6 +180,19 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
     const response = await skill.invoke(envelope);
     const body = response["response"] as Record<string, unknown>;
     expect(spies.ask).not.toHaveBeenCalled();
+    expect(body["reprompt"]).toBeDefined();
+    expect(endSession(response)).toBe(false);
+  });
+
+  it("reprompts when a SwitchContextIntent has no slots", async () => {
+    const spies = createGateway(locale);
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+    const envelope = structuredClone(fixtures["switchContext"]!);
+    const request = envelope["request"] as { intent: { slots?: Record<string, unknown> } };
+    delete request.intent.slots;
+    const response = await skill.invoke(envelope);
+    const body = response["response"] as Record<string, unknown>;
+    expect(spies.switchContext).not.toHaveBeenCalled();
     expect(body["reprompt"]).toBeDefined();
     expect(endSession(response)).toBe(false);
   });
