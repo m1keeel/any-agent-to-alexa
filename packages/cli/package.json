@@ -1,5 +1,5 @@
 {
-  "name": "any-agent-alexa",
+  "name": "@any-agent-alexa/cli",
   "version": "0.1.0",
   "description": "CLI for the any-agent-to-alexa voice bridge",
   "license": "MIT",
