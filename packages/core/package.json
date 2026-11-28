@@ -1,0 +1,21 @@
+{
+  "name": "@any-agent-alexa/core",
+  "version": "0.1.0",
+  "description": "Core contracts, config, storage, router, policy, jobs and voice formatting for any-agent-to-alexa",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "zod": "^3.24.0"
+  }
+}

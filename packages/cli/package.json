@@ -1,0 +1,28 @@
+{
+  "name": "@any-agent-alexa/cli",
+  "version": "0.1.0",
+  "description": "CLI for the any-agent-to-alexa voice bridge",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "any-agent-alexa": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@any-agent-alexa/alexa-skill": "workspace:*",
+    "@any-agent-alexa/bridge-server": "workspace:*",
+    "@any-agent-alexa/core": "workspace:*",
+    "@any-agent-alexa/drivers": "workspace:*",
+    "commander": "^13.1.0"
+  }
+}

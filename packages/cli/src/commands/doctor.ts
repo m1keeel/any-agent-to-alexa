@@ -1,0 +1,307 @@
+import { existsSync } from "node:fs";
+import {
+  BridgeConfigSchema,
+  loadConfig,
+  resolveConfigPath,
+  resolveEffectiveSecurityMode,
+  SqliteStore,
+  type BridgeConfig,
+} from "@any-agent-alexa/core";
+import { createDefaultRegistry } from "@any-agent-alexa/drivers";
+
+export type DoctorStatus = "pass" | "warn" | "fail";
+
+export interface DoctorCheck {
+  name: string;
+  status: DoctorStatus;
+  detail: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checks: DoctorCheck[];
+}
+
+export interface DoctorOptions {
+  configPath?: string;
+  json?: boolean;
+  log?: (line: string) => void;
+}
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
+function versionAtLeast(major: number, minor: number): boolean {
+  const [currentMajor = 0, currentMinor = 0] = process.versions.node
+    .split(".")
+    .map((part) => Number.parseInt(part, 10));
+  return currentMajor > major || (currentMajor === major && currentMinor >= minor);
+}
+
+async function checkNodeRuntime(): Promise<DoctorCheck> {
+  if (!versionAtLeast(22, 13)) {
+    return {
+      name: "node-runtime",
+      status: "fail",
+      detail: `Node.js ${process.versions.node} is below the required 22.13.0`,
+    };
+  }
+  try {
+    const sqlite = await import("node:sqlite");
+    if (typeof sqlite.DatabaseSync !== "function") {
+      return {
+        name: "node-runtime",
+        status: "fail",
+        detail: "node:sqlite is available but DatabaseSync is missing",
+      };
+    }
+  } catch (error) {
+    return {
+      name: "node-runtime",
+      status: "fail",
+      detail: `import("node:sqlite") failed: ${(error as Error).message}`,
+    };
+  }
+  return {
+    name: "node-runtime",
+    status: "pass",
+    detail: `Node.js ${process.versions.node} with node:sqlite`,
+  };
+}
+
+function checkSecurity(config: BridgeConfig): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+
+  if (config.alexa.devBypassSignature) {
+    checks.push({
+      name: "security:signature-bypass",
+      status: "fail",
+      detail: "alexa.devBypassSignature must be false for a real deployment",
+    });
+  } else {
+    checks.push({
+      name: "security:signature-bypass",
+      status: "pass",
+      detail: "Alexa signature verification is enforced",
+    });
+  }
+
+  if (config.alexa.allowedUserIds.length === 0) {
+    checks.push({
+      name: "security:allowlist",
+      status: "fail",
+      detail: "alexa.allowedUserIds is empty (fail-closed)",
+    });
+  } else {
+    checks.push({
+      name: "security:allowlist",
+      status: "pass",
+      detail: `${config.alexa.allowedUserIds.length} allowed Alexa user id(s)`,
+    });
+  }
+
+  if (!LOOPBACK_HOSTS.has(config.localApi.host)) {
+    checks.push({
+      name: "security:local-api-loopback",
+      status: "fail",
+      detail: `localApi.host "${config.localApi.host}" is not a loopback address`,
+    });
+  } else {
+    checks.push({
+      name: "security:local-api-loopback",
+      status: "pass",
+      detail: `Local API bound to loopback (${config.localApi.host}:${config.localApi.port})`,
+    });
+  }
+
+  const confirmWriteAgents = new Set<string>();
+  if (config.defaults.securityMode === "confirm-write") {
+    confirmWriteAgents.add("(defaults)");
+  }
+  for (const [agentId, agent] of Object.entries(config.agents)) {
+    if (!agent.enabled) {
+      continue;
+    }
+    if (resolveEffectiveSecurityMode(config, agentId, null) === "confirm-write") {
+      confirmWriteAgents.add(agentId);
+    }
+    for (const workspaceId of Object.keys(config.workspaces)) {
+      if (resolveEffectiveSecurityMode(config, agentId, workspaceId) === "confirm-write") {
+        confirmWriteAgents.add(`${agentId}@${workspaceId}`);
+      }
+    }
+  }
+  if (confirmWriteAgents.size > 0) {
+    checks.push({
+      name: "security:confirm-write",
+      status: "fail",
+      detail: `confirm-write is blocked in Phase 1: ${[...confirmWriteAgents].join(", ")}`,
+    });
+  } else {
+    checks.push({
+      name: "security:confirm-write",
+      status: "pass",
+      detail: "No enabled agent uses confirm-write",
+    });
+  }
+
+  return checks;
+}
+
+async function checkDatabase(config: BridgeConfig): Promise<DoctorCheck> {
+  const dbPath = config.storage.dbPath;
+
+  // Diagnostics must never create a database or recover live jobs. If the file
+  // does not exist yet, that is normal before the first daemon start.
+  if (dbPath !== ":memory:" && !existsSync(dbPath)) {
+    return {
+      name: "sqlite",
+      status: "pass",
+      detail: `Database does not exist yet at ${dbPath}; it will be created on first start`,
+    };
+  }
+
+  let store: SqliteStore | undefined;
+  try {
+    store = new SqliteStore(dbPath, { recoverInterrupted: false });
+    if (!store.ping()) {
+      return {
+        name: "sqlite",
+        status: "fail",
+        detail: "SELECT 1 returned an unexpected result",
+      };
+    }
+    return {
+      name: "sqlite",
+      status: "pass",
+      detail: `Database is writable at ${dbPath}`,
+    };
+  } catch (error) {
+    return {
+      name: "sqlite",
+      status: "fail",
+      detail: `Cannot open database: ${(error as Error).message}`,
+    };
+  } finally {
+    store?.close();
+  }
+}
+
+async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
+  const registry = createDefaultRegistry();
+  const enabledAgents = Object.entries(config.agents).filter(([, agent]) => agent.enabled);
+  if (enabledAgents.length === 0) {
+    return [
+      {
+        name: "drivers",
+        status: "fail",
+        detail: "No enabled agents configured",
+      },
+    ];
+  }
+
+  const checks: DoctorCheck[] = [];
+  for (const [agentId, agent] of enabledAgents) {
+    const name = `driver:${agentId}`;
+    try {
+      registry.validateDriverConfig(agent.driver, agent.driverConfig);
+      const driver = registry.getDriver(agent.driver, agent.driverConfig);
+      if (driver === undefined) {
+        checks.push({
+          name,
+          status: "fail",
+          detail: `Driver "${agent.driver}" is not registered`,
+        });
+        continue;
+      }
+      const result = await driver.healthcheck(agent.driverConfig);
+      checks.push({
+        name,
+        status: result.ok ? "pass" : "fail",
+        detail: result.detail ?? (result.ok ? "healthy" : "unhealthy"),
+      });
+    } catch (error) {
+      checks.push({
+        name,
+        status: "fail",
+        detail: (error as Error).message,
+      });
+    }
+  }
+  return checks;
+}
+
+export async function diagnose(options: DoctorOptions = {}): Promise<DoctorReport> {
+  const checks: DoctorCheck[] = [];
+  checks.push(await checkNodeRuntime());
+
+  const configPath = resolveConfigPath(options.configPath);
+  let config: BridgeConfig | undefined;
+  if (!existsSync(configPath)) {
+    checks.push({
+      name: "config",
+      status: "fail",
+      detail: `Config file not found at ${configPath}. Run "any-agent-alexa init" first.`,
+    });
+  } else {
+    try {
+      const loaded = loadConfig(
+        options.configPath !== undefined ? { path: options.configPath } : {}
+      );
+      const validated = BridgeConfigSchema.parse(loaded);
+      config = validated;
+      checks.push({
+        name: "config",
+        status: "pass",
+        detail: `Valid config at ${configPath}`,
+      });
+    } catch (error) {
+      checks.push({
+        name: "config",
+        status: "fail",
+        detail: (error as Error).message,
+      });
+    }
+  }
+
+  if (config === undefined) {
+    for (const name of [
+      "security:signature-bypass",
+      "security:allowlist",
+      "security:local-api-loopback",
+      "security:confirm-write",
+      "sqlite",
+      "drivers",
+    ]) {
+      checks.push({
+        name,
+        status: "fail",
+        detail: "Skipped: config is missing or invalid",
+      });
+    }
+  } else {
+    checks.push(...checkSecurity(config));
+    checks.push(await checkDatabase(config));
+    checks.push(...(await checkDrivers(config)));
+  }
+
+  return {
+    ok: checks.every((check) => check.status !== "fail"),
+    checks,
+  };
+}
+
+export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
+  const log = options.log ?? ((line: string) => console.log(line));
+  const report = await diagnose(options);
+
+  if (options.json === true) {
+    log(JSON.stringify(report, null, 2));
+  } else {
+    for (const check of report.checks) {
+      log(`[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`);
+    }
+    log(report.ok ? "Doctor: OK" : "Doctor: FAILED");
+  }
+
+  return report.ok ? 0 : 1;
+}

@@ -1,0 +1,236 @@
+import type { ErrorHandler, HandlerInput, RequestHandler } from "ask-sdk-core";
+import type { Response } from "ask-sdk-model";
+import type { BridgeGateway } from "@any-agent-alexa/core";
+import { stringsForLocale } from "../i18n.js";
+
+function requestType(input: HandlerInput): string {
+  return input.requestEnvelope.request.type;
+}
+
+function intentName(input: HandlerInput): string | undefined {
+  const request = input.requestEnvelope.request;
+  return request.type === "IntentRequest" ? request.intent.name : undefined;
+}
+
+function slotValue(input: HandlerInput, name: string): string | undefined {
+  const request = input.requestEnvelope.request;
+  if (request.type !== "IntentRequest") {
+    return undefined;
+  }
+  const value = request.intent.slots?.[name]?.value?.trim();
+  return value === undefined || value === "" ? undefined : value;
+}
+
+function localeOf(input: HandlerInput, fallback: string): string {
+  return input.requestEnvelope.request.locale || fallback;
+}
+
+function userIdOf(input: HandlerInput): string {
+  return (
+    input.requestEnvelope.context.System.user?.userId ??
+    input.requestEnvelope.session?.user?.userId ??
+    ""
+  );
+}
+
+function respond(
+  input: HandlerInput,
+  speech: string,
+  reprompt?: string,
+  endSession = false
+): Response {
+  let builder = input.responseBuilder.speak(speech);
+  if (reprompt !== undefined) {
+    builder = builder.reprompt(reprompt);
+  }
+  return builder.withShouldEndSession(endSession).getResponse();
+}
+
+async function askAgent(input: HandlerInput, gateway: BridgeGateway, defaultLocale: string): Promise<Response> {
+  const strings = stringsForLocale(localeOf(input, defaultLocale));
+  const query = slotValue(input, "query");
+  if (query === undefined) {
+    return respond(input, strings.askEmpty, strings.askEmptyReprompt);
+  }
+  const agentHint = slotValue(input, "agent");
+  const result = await gateway.ask({
+    userId: userIdOf(input),
+    locale: localeOf(input, defaultLocale),
+    query,
+    ...(agentHint !== undefined ? { agentHint } : {}),
+  });
+  return respond(input, result.speechText);
+}
+
+async function switchContext(
+  input: HandlerInput,
+  gateway: BridgeGateway,
+  defaultLocale: string
+): Promise<Response> {
+  const strings = stringsForLocale(localeOf(input, defaultLocale));
+  const agentHint = slotValue(input, "agent");
+  const workspaceHint = slotValue(input, "project");
+  if (agentHint === undefined && workspaceHint === undefined) {
+    return respond(input, strings.switchEmpty, strings.switchEmptyReprompt);
+  }
+  const result = await gateway.switchContext({
+    userId: userIdOf(input),
+    locale: localeOf(input, defaultLocale),
+    ...(agentHint !== undefined ? { agentHint } : {}),
+    ...(workspaceHint !== undefined ? { workspaceHint } : {}),
+  });
+  return respond(input, result.speechText);
+}
+
+/**
+ * All custom intent handlers. Speech strings come from `i18n.ts`; business
+ * decisions (agent routing, job state, policy) come exclusively from the
+ * injected `BridgeGateway`.
+ */
+export function createSkillHandlers(
+  gateway: BridgeGateway,
+  defaultLocale: string
+): RequestHandler[] {
+  const launchHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return requestType(input) === "LaunchRequest";
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.welcome, strings.welcomeReprompt);
+    },
+  };
+
+  const askHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "AskAgentIntent";
+    },
+    handle(input): Promise<Response> {
+      return askAgent(input, gateway, defaultLocale);
+    },
+  };
+
+  const switchHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "SwitchContextIntent";
+    },
+    handle(input): Promise<Response> {
+      return switchContext(input, gateway, defaultLocale);
+    },
+  };
+
+  const statusHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "StatusIntent";
+    },
+    async handle(input): Promise<Response> {
+      const result = await gateway.getStatus(
+        userIdOf(input),
+        localeOf(input, defaultLocale)
+      );
+      return respond(input, result.speechText);
+    },
+  };
+
+  const resultHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "ResultIntent";
+    },
+    async handle(input): Promise<Response> {
+      const result = await gateway.getResult(
+        userIdOf(input),
+        localeOf(input, defaultLocale)
+      );
+      return respond(input, result.speechText);
+    },
+  };
+
+  const cancelHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "CancelIntent";
+    },
+    async handle(input): Promise<Response> {
+      const result = await gateway.cancel(
+        userIdOf(input),
+        localeOf(input, defaultLocale)
+      );
+      return respond(input, result.speechText);
+    },
+  };
+
+  const confirmPinHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "ConfirmPinIntent";
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.confirmPinStub);
+    },
+  };
+
+  const helpHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "AMAZON.HelpIntent";
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.help, strings.helpReprompt);
+    },
+  };
+
+  const stopHandler: RequestHandler = {
+    canHandle(input): boolean {
+      const name = intentName(input);
+      return name === "AMAZON.StopIntent" || name === "AMAZON.CancelIntent";
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.goodbye, undefined, true);
+    },
+  };
+
+  const fallbackHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "AMAZON.FallbackIntent";
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.fallback, strings.fallbackReprompt);
+    },
+  };
+
+  const sessionEndedHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return requestType(input) === "SessionEndedRequest";
+    },
+    handle(input): Response {
+      return input.responseBuilder.withShouldEndSession(true).getResponse();
+    },
+  };
+
+  return [
+    launchHandler,
+    askHandler,
+    switchHandler,
+    statusHandler,
+    resultHandler,
+    cancelHandler,
+    confirmPinHandler,
+    helpHandler,
+    stopHandler,
+    fallbackHandler,
+    sessionEndedHandler,
+  ];
+}
+
+export function createSkillErrorHandler(defaultLocale: string): ErrorHandler {
+  return {
+    canHandle(): boolean {
+      return true;
+    },
+    handle(input): Response {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      return respond(input, strings.genericError, undefined, true);
+    },
+  };
+}

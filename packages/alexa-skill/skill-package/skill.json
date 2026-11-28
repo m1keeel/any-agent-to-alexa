@@ -1,0 +1,53 @@
+{
+  "manifestVersion": "1.0",
+  "publishingInformation": {
+    "locales": {
+      "es-ES": {
+        "name": "Mi Agente",
+        "summary": "Habla con tus agentes de IA desde cualquier Echo.",
+        "description": "Puente autoalojado que conecta Claude Code, OpenCode, ACP y CLIs genéricos con Alexa. Pregunta por el estado de tus tareas, pide resultados y cambia de agente o proyecto por voz.",
+        "examplePhrases": [
+          "Alexa, abre mi agente",
+          "dile a Claude que revise los tests",
+          "cómo va la tarea"
+        ],
+        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+      },
+      "es-MX": {
+        "name": "Mi Agente",
+        "summary": "Habla con tus agentes de IA desde cualquier Echo.",
+        "description": "Puente autoalojado que conecta Claude Code, OpenCode, ACP y CLIs genéricos con Alexa. Pregunta por el estado de tus tareas, pide resultados y cambia de agente o proyecto por voz.",
+        "examplePhrases": [
+          "Alexa, abre mi agente",
+          "dile a Claude que revise los tests",
+          "cómo va la tarea"
+        ],
+        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+      },
+      "en-US": {
+        "name": "My Agent",
+        "summary": "Talk to your AI agents from any Echo device.",
+        "description": "Self-hosted bridge that connects Claude Code, OpenCode, ACP and generic CLIs to Alexa. Ask for task status, read results, and switch agents or projects by voice.",
+        "examplePhrases": [
+          "Alexa, open my agent",
+          "tell Claude to check the tests",
+          "how is the task going"
+        ],
+        "keywords": ["agents", "coding", "productivity", "claude", "opencode"]
+      }
+    },
+    "isAvailableWorldwide": true,
+    "testingInstructions": "Import this skill package with ask-cli or the Alexa Developer Console, replace the endpoint URI with your tunnel URL, and enable development mode for your Echo devices.",
+    "category": "PRODUCTIVITY",
+    "distributionCountries": []
+  },
+  "apis": {
+    "custom": {
+      "endpoint": {
+        "uri": "https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa",
+        "sslCertificateType": "Wildcard"
+      },
+      "interfaces": []
+    }
+  }
+}

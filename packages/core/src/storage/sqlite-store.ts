@@ -1,0 +1,508 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  AuditLogInput,
+  JobRecord,
+  JobStatus,
+  PendingApprovalRecord,
+  SecurityMode,
+  UserContextRecord,
+} from "../contracts/index.js";
+
+const SCHEMA_V1 = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  workspace_id TEXT,
+  external_session_id TEXT,
+  prompt TEXT NOT NULL,
+  security_mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  progress_summary TEXT,
+  last_tool_name TEXT,
+  raw_result TEXT,
+  spoken_result TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_user_status ON jobs(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_user_agent_status ON jobs(user_id, agent_id, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  external_session_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, agent_id, workspace_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_context (
+  user_id TEXT PRIMARY KEY,
+  active_agent_id TEXT,
+  active_workspace_id TEXT,
+  last_job_id TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  status TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  intent_name TEXT NOT NULL,
+  agent_id TEXT,
+  workspace_id TEXT,
+  job_id TEXT,
+  action TEXT NOT NULL,
+  security_mode TEXT,
+  outcome TEXT NOT NULL,
+  detail TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
+`;
+
+export interface ListJobsOptions {
+  limit?: number;
+  status?: JobStatus;
+}
+
+export interface UserContextPatch {
+  activeAgentId?: string | null;
+  activeWorkspaceId?: string | null;
+  lastJobId?: string | null;
+}
+
+export interface StoreOptions {
+  /** Override clock for deterministic tests. */
+  now?: () => string;
+  /**
+   * Marks interrupted queued/running jobs as failed on startup. Defaults to
+   * true for the daemon; diagnostic callers can disable it to stay read-only.
+   */
+  recoverInterrupted?: boolean;
+}
+
+function text(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function rowToJob(row: Record<string, unknown>): JobRecord {
+  return {
+    id: String(row["id"]),
+    userId: String(row["user_id"]),
+    agentId: String(row["agent_id"]),
+    workspaceId: text(row["workspace_id"]),
+    externalSessionId: text(row["external_session_id"]),
+    prompt: String(row["prompt"]),
+    securityMode: String(row["security_mode"]) as SecurityMode,
+    status: String(row["status"]) as JobStatus,
+    progressSummary: text(row["progress_summary"]),
+    lastToolName: text(row["last_tool_name"]),
+    rawResult: text(row["raw_result"]),
+    spokenResult: text(row["spoken_result"]),
+    errorCode: text(row["error_code"]),
+    errorMessage: text(row["error_message"]),
+    createdAt: String(row["created_at"]),
+    updatedAt: String(row["updated_at"]),
+    completedAt: text(row["completed_at"]),
+  };
+}
+
+/**
+ * SQLite persistence for jobs, sessions, user context, approvals and audit logs.
+ *
+ * Uses the built-in `node:sqlite` `DatabaseSync` driver (zero native addons) in
+ * WAL mode with a busy timeout. All access is synchronous on the daemon thread,
+ * which also makes the "one active job per user+agent" check race-free.
+ */
+export class SqliteStore {
+  private readonly db: DatabaseSync;
+  private readonly now: () => string;
+  private closed = false;
+
+  constructor(dbPath: string, options: StoreOptions = {}) {
+    this.now = options.now ?? (() => new Date().toISOString());
+
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.migrate();
+    if (options.recoverInterrupted !== false) {
+      this.recoverInterruptedJobs();
+    }
+  }
+
+  private migrate(): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec(SCHEMA_V1);
+      const existing = this.db
+        .prepare("SELECT version FROM schema_migrations WHERE version = 1")
+        .get();
+      if (existing === undefined) {
+        this.db
+          .prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+          .run(1, this.now());
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /**
+   * Startup crash recovery: any job left queued/running/needs_approval by a
+   * previous daemon process is marked as failed (`DAEMON_RESTARTED`).
+   */
+  recoverInterruptedJobs(): number {
+    const now = this.now();
+    const result = this.db
+      .prepare(
+        `UPDATE jobs
+            SET status = 'failed',
+                error_code = 'DAEMON_RESTARTED',
+                error_message = 'Job interrupted by bridge daemon restart',
+                updated_at = ?,
+                completed_at = ?
+          WHERE status IN ('queued', 'running', 'needs_approval')`
+      )
+      .run(now, now);
+    return Number(result.changes);
+  }
+
+  ping(): boolean {
+    const row = this.db.prepare("SELECT 1 AS ok").get();
+    return row?.["ok"] === 1;
+  }
+
+  // -------------------------------------------------------------------------
+  // Jobs
+  // -------------------------------------------------------------------------
+
+  insertJob(job: JobRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO jobs (
+           id, user_id, agent_id, workspace_id, external_session_id, prompt,
+           security_mode, status, progress_summary, last_tool_name, raw_result,
+           spoken_result, error_code, error_message, created_at, updated_at, completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        job.id,
+        job.userId,
+        job.agentId,
+        job.workspaceId,
+        job.externalSessionId,
+        job.prompt,
+        job.securityMode,
+        job.status,
+        job.progressSummary,
+        job.lastToolName,
+        job.rawResult,
+        job.spokenResult,
+        job.errorCode,
+        job.errorMessage,
+        job.createdAt,
+        job.updatedAt,
+        job.completedAt
+      );
+  }
+
+  getJob(jobId: string): JobRecord | null {
+    const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId);
+    return row === undefined ? null : rowToJob(row);
+  }
+
+  findActiveJob(userId: string, agentId: string): JobRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM jobs
+          WHERE user_id = ? AND agent_id = ? AND status IN ('queued', 'running', 'needs_approval')
+          ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(userId, agentId);
+    return row === undefined ? null : rowToJob(row);
+  }
+
+  findLatestActiveJob(userId: string): JobRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM jobs
+          WHERE user_id = ? AND status IN ('queued', 'running', 'needs_approval')
+          ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(userId);
+    return row === undefined ? null : rowToJob(row);
+  }
+
+  listJobs(options: ListJobsOptions = {}): JobRecord[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
+    const rows =
+      options.status !== undefined
+        ? this.db
+            .prepare("SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?")
+            .all(options.status, limit)
+        : this.db.prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?").all(limit);
+    return rows.map((row) => rowToJob(row));
+  }
+
+  countActiveJobs(): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('queued', 'running', 'needs_approval')"
+      )
+      .get();
+    return Number(row?.["count"] ?? 0);
+  }
+
+  updateJob(
+    jobId: string,
+    patch: Partial<
+      Pick<
+        JobRecord,
+        | "status"
+        | "externalSessionId"
+        | "progressSummary"
+        | "lastToolName"
+        | "rawResult"
+        | "spokenResult"
+        | "errorCode"
+        | "errorMessage"
+        | "completedAt"
+      >
+    >
+  ): void {
+    const columns: Record<keyof typeof patch, string> = {
+      status: "status",
+      externalSessionId: "external_session_id",
+      progressSummary: "progress_summary",
+      lastToolName: "last_tool_name",
+      rawResult: "raw_result",
+      spokenResult: "spoken_result",
+      errorCode: "error_code",
+      errorMessage: "error_message",
+      completedAt: "completed_at",
+    };
+    const assignments: string[] = [];
+    const values: (string | null)[] = [];
+    for (const [key, column] of Object.entries(columns) as [
+      keyof typeof columns,
+      string,
+    ][]) {
+      const value = patch[key];
+      if (value !== undefined) {
+        assignments.push(`${column} = ?`);
+        values.push(value);
+      }
+    }
+    assignments.push("updated_at = ?");
+    values.push(this.now());
+    this.db.prepare(`UPDATE jobs SET ${assignments.join(", ")} WHERE id = ?`).run(
+      ...values,
+      jobId
+    );
+  }
+
+  updateJobProgress(jobId: string, summary: string, toolName?: string): void {
+    this.db
+      .prepare(
+        `UPDATE jobs
+            SET progress_summary = ?, last_tool_name = ?, updated_at = ?
+          WHERE id = ?`
+      )
+      .run(summary, toolName ?? null, this.now(), jobId);
+  }
+
+  updateJobSessionId(jobId: string, externalSessionId: string): void {
+    this.db
+      .prepare("UPDATE jobs SET external_session_id = ?, updated_at = ? WHERE id = ?")
+      .run(externalSessionId, this.now(), jobId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Sessions
+  // -------------------------------------------------------------------------
+
+  getSession(userId: string, agentId: string, workspaceId: string): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT external_session_id FROM sessions WHERE user_id = ? AND agent_id = ? AND workspace_id = ?"
+      )
+      .get(userId, agentId, workspaceId);
+    return row === undefined ? null : text(row["external_session_id"]);
+  }
+
+  upsertSession(
+    userId: string,
+    agentId: string,
+    workspaceId: string,
+    externalSessionId: string
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO sessions (user_id, agent_id, workspace_id, external_session_id, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, agent_id, workspace_id)
+         DO UPDATE SET external_session_id = excluded.external_session_id,
+                       updated_at = excluded.updated_at`
+      )
+      .run(userId, agentId, workspaceId, externalSessionId, this.now());
+  }
+
+  // -------------------------------------------------------------------------
+  // User context
+  // -------------------------------------------------------------------------
+
+  getUserContext(userId: string): UserContextRecord | null {
+    const row = this.db.prepare("SELECT * FROM user_context WHERE user_id = ?").get(userId);
+    if (row === undefined) {
+      return null;
+    }
+    return {
+      userId: String(row["user_id"]),
+      activeAgentId: text(row["active_agent_id"]),
+      activeWorkspaceId: text(row["active_workspace_id"]),
+      lastJobId: text(row["last_job_id"]),
+      updatedAt: String(row["updated_at"]),
+    };
+  }
+
+  /**
+   * Upserts a user context row. Omitted fields keep their previous value;
+   * `null` explicitly clears them.
+   */
+  upsertUserContext(userId: string, patch: UserContextPatch): void {
+    const current = this.getUserContext(userId);
+    const activeAgentId =
+      patch.activeAgentId !== undefined ? patch.activeAgentId : (current?.activeAgentId ?? null);
+    const activeWorkspaceId =
+      patch.activeWorkspaceId !== undefined
+        ? patch.activeWorkspaceId
+        : (current?.activeWorkspaceId ?? null);
+    const lastJobId =
+      patch.lastJobId !== undefined ? patch.lastJobId : (current?.lastJobId ?? null);
+    this.db
+      .prepare(
+        `INSERT INTO user_context (user_id, active_agent_id, active_workspace_id, last_job_id, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (user_id)
+         DO UPDATE SET active_agent_id = excluded.active_agent_id,
+                       active_workspace_id = excluded.active_workspace_id,
+                       last_job_id = excluded.last_job_id,
+                       updated_at = excluded.updated_at`
+      )
+      .run(userId, activeAgentId, activeWorkspaceId, lastJobId, this.now());
+  }
+
+  // -------------------------------------------------------------------------
+  // Pending approvals (Phase 2 table kept ready; Phase 1 fails closed)
+  // -------------------------------------------------------------------------
+
+  insertPendingApproval(approval: PendingApprovalRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO pending_approvals (id, job_id, user_id, summary, status, expires_at, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        approval.id,
+        approval.jobId,
+        approval.userId,
+        approval.summary,
+        approval.status,
+        approval.expiresAt,
+        approval.createdAt,
+        approval.resolvedAt
+      );
+  }
+
+  getPendingApproval(approvalId: string): PendingApprovalRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM pending_approvals WHERE id = ?")
+      .get(approvalId);
+    if (row === undefined) {
+      return null;
+    }
+    return {
+      id: String(row["id"]),
+      jobId: String(row["job_id"]),
+      userId: String(row["user_id"]),
+      summary: String(row["summary"]),
+      status: String(row["status"]),
+      expiresAt: String(row["expires_at"]),
+      createdAt: String(row["created_at"]),
+      resolvedAt: text(row["resolved_at"]),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Audit log
+  // -------------------------------------------------------------------------
+
+  insertAuditLog(entry: AuditLogInput): void {
+    this.db
+      .prepare(
+        `INSERT INTO audit_logs (
+           timestamp, user_id, intent_name, agent_id, workspace_id, job_id,
+           action, security_mode, outcome, detail
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        this.now(),
+        entry.userId,
+        entry.intentName,
+        entry.agentId ?? null,
+        entry.workspaceId ?? null,
+        entry.jobId ?? null,
+        entry.action,
+        entry.securityMode ?? null,
+        entry.outcome,
+        entry.detail ?? null
+      );
+  }
+
+  listAuditLogs(limit = 20): Array<Record<string, unknown>> {
+    return this.db
+      .prepare("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?")
+      .all(Math.max(1, Math.min(limit, 100)));
+  }
+
+  close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.db.close();
+  }
+}

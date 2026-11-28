@@ -1,0 +1,113 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "mi agente",
+      "intents": [
+        {
+          "name": "AskAgentIntent",
+          "slots": [
+            {
+              "name": "agent",
+              "type": "AGENT_NAME",
+              "samples": ["{agent}"]
+            },
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery",
+              "samples": ["{query}"]
+            }
+          ],
+          "samples": [
+            "dile a {agent} que {query}",
+            "dile a {agent} {query}",
+            "pregunta a {agent} {query}",
+            "pregúntale a {agent} {query}",
+            "dile que {query}",
+            "pregunta {query}"
+          ]
+        },
+        {
+          "name": "SwitchContextIntent",
+          "slots": [
+            {
+              "name": "agent",
+              "type": "AGENT_NAME",
+              "samples": ["{agent}"]
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME",
+              "samples": ["{project}"]
+            }
+          ],
+          "samples": [
+            "cambia a {agent}",
+            "usa el proyecto {project}",
+            "cambia a {agent} en {project}",
+            "trabaja en {project}"
+          ]
+        },
+        {
+          "name": "StatusIntent",
+          "samples": ["cómo va", "cuál es el estado", "ya terminó", "estado de la tarea"]
+        },
+        {
+          "name": "ResultIntent",
+          "samples": ["léeme el resultado", "qué respondió", "dime el resultado"]
+        },
+        {
+          "name": "CancelIntent",
+          "samples": ["cancela la tarea", "detén la tarea", "cancela el trabajo"]
+        },
+        {
+          "name": "ConfirmPinIntent",
+          "slots": [
+            {
+              "name": "pin",
+              "type": "AMAZON.FOUR_DIGIT_NUMBER",
+              "samples": ["{pin}"]
+            }
+          ],
+          "samples": ["confirmo con pin {pin}", "pin {pin}", "confirmo el pin {pin}"]
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": [
+        {
+          "name": "AGENT_NAME",
+          "values": [
+            { "name": { "value": "claude" } },
+            { "name": { "value": "opencode" } },
+            { "name": { "value": "acp" } },
+            { "name": { "value": "hermes" } },
+            { "name": { "value": "agente" } }
+          ]
+        },
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            { "name": { "value": "backend" } },
+            { "name": { "value": "frontend" } },
+            { "name": { "value": "api" } },
+            { "name": { "value": "proyecto" } }
+          ]
+        }
+      ]
+    }
+  }
+}

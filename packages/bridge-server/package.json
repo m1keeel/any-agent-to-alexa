@@ -1,0 +1,24 @@
+{
+  "name": "@any-agent-alexa/bridge-server",
+  "version": "0.1.0",
+  "description": "Fastify bridge server (public Alexa webhook + loopback admin API) for any-agent-to-alexa",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@any-agent-alexa/alexa-skill": "workspace:*",
+    "@any-agent-alexa/core": "workspace:*",
+    "@any-agent-alexa/drivers": "workspace:*",
+    "fastify": "^5.2.0"
+  }
+}

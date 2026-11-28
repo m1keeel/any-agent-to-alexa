@@ -1,0 +1,25 @@
+{
+  "name": "any-agent-to-alexa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted bridge that connects any AI agent to Amazon Alexa / Echo devices",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=9.0.0"
+  },
+  "packageManager": "pnpm@12.6.0",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "pnpm -r exec rm -rf dist *.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  }
+}
