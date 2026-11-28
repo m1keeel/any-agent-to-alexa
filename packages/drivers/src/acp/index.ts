@@ -488,6 +488,11 @@ export class AcpDriver implements AgentDriver {
             (error as Error).message
           );
         }
+      } finally {
+        // The turn is over: close the ACP subprocess instead of leaking it.
+        if (child.exitCode === null && child.signalCode === null) {
+          void terminateChild(child).catch(() => undefined);
+        }
       }
     };
 
