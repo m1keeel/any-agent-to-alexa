@@ -372,4 +372,56 @@ describe("local admin listener", () => {
     });
     expect(ok.statusCode).toBe(200);
   });
+
+  it("starts and closes both listeners on ephemeral ports", async () => {
+    const harness = makeHarness();
+    const config: BridgeConfig = {
+      ...harness.config,
+      server: { host: "127.0.0.1", port: 0 },
+      localApi: { ...harness.config.localApi, port: 0 },
+    };
+    const servers = createBridgeServers({
+      config,
+      store: harness.store,
+      jobManager: harness.manager,
+      registry: { getDriver: () => harness.driver },
+      skill: { invoke: async () => ({ version: "1.0", response: {} }) },
+      alexaVerifier: { verify: async () => ({ ok: true }) },
+    });
+
+    try {
+      await servers.start();
+      expect(servers.publicApp.server.listening).toBe(true);
+      expect(servers.localApp.server.listening).toBe(true);
+      expect(servers.publicApp.server.address()).not.toBeNull();
+      expect(servers.localApp.server.address()).not.toBeNull();
+    } finally {
+      await servers.close();
+    }
+    expect(servers.publicApp.server.listening).toBe(false);
+    expect(servers.localApp.server.listening).toBe(false);
+  });
+
+  it("refuses to start the admin listener on a non-loopback host", async () => {
+    const harness = makeHarness();
+    const config: BridgeConfig = {
+      ...harness.config,
+      server: { host: "127.0.0.1", port: 0 },
+      localApi: { ...harness.config.localApi, host: "0.0.0.0", port: 0 },
+    };
+    const servers = createBridgeServers({
+      config,
+      store: harness.store,
+      jobManager: harness.manager,
+      registry: { getDriver: () => harness.driver },
+      skill: { invoke: async () => ({ version: "1.0", response: {} }) },
+      alexaVerifier: { verify: async () => ({ ok: true }) },
+    });
+    try {
+      await expect(servers.start()).rejects.toThrow(/not loopback/);
+      expect(servers.publicApp.server.listening).toBe(false);
+    } finally {
+      await servers.close();
+    }
+  });
 });

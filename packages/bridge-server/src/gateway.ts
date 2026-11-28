@@ -16,7 +16,7 @@ export interface BridgeRuntime {
 export interface CreateBridgeRuntimeOptions {
   store?: SqliteStore;
   registry?: DriverRegistry;
-  /** Inject Telegram/ACP-style test verifiers if needed. */
+  /** Optional ASK verifier/skill overrides for tests and embedding. */
   verifier?: AskSdkAlexaVerifier;
   skill?: AlexaSkill;
 }
