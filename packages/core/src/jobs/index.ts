@@ -660,7 +660,11 @@ export class JobManager implements BridgeGateway {
       jobId: job.id,
       status: job.status,
       speechText:
-        job.status === "cancelled" ? message(locale, "cancelled") : message(locale, "failed"),
+        job.status === "cancelled"
+          ? message(locale, "cancelled")
+          : job.errorCode !== null
+            ? errorSpeech(locale, job.errorCode)
+            : message(locale, "failed"),
       ...(this.config.agents[job.agentId]?.displayName !== undefined
         ? { agentDisplayName: this.config.agents[job.agentId]!.displayName }
         : {}),
@@ -741,10 +745,10 @@ export class JobManager implements BridgeGateway {
     const entries = [...this.activeRuns.entries()];
     for (const [jobId, entry] of entries) {
       entry.cancelRequested = true;
-      entry.finalize();
-      if (entry.handle !== null) {
-        await entry.handle.cancel().catch(() => undefined);
-      }
+
+      // Persist the cancelled state before resolving the completion waiter or
+      // awaiting driver cancellation: a pending ask() must observe
+      // JOB_CANCELLED, never a stale running/pending state.
       const job = this.store.getJob(jobId);
       if (job !== null && !isTerminal(job.status)) {
         this.store.updateJob(jobId, { status: "cancelled", completedAt: nowIso() });
@@ -759,6 +763,11 @@ export class JobManager implements BridgeGateway {
           outcome: "cancelled",
           detail: null,
         });
+      }
+
+      entry.finalize();
+      if (entry.handle !== null) {
+        await entry.handle.cancel().catch(() => undefined);
       }
     }
     this.activeRuns.clear();
