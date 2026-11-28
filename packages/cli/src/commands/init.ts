@@ -87,6 +87,9 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
   let workspace = options.workspace?.trim() ?? "";
 
   const configPath = resolveConfigPath(options.configPath);
+  const explicitConfigPath =
+    options.configPath !== undefined && options.configPath.trim() !== "";
+  const configDir = dirname(configPath);
 
   if (existsSync(configPath) && options.force !== true) {
     log(`Refusing to overwrite existing config at ${configPath}. Use --force to replace it.`);
@@ -148,7 +151,9 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
       syncBudgetMs: 5000,
       devBypassSignature: false,
     },
-    storage: {},
+    storage: explicitConfigPath
+      ? { dbPath: resolve(configDir, "bridge.db") }
+      : {},
     defaults,
     voice: {},
     agents: {
@@ -183,7 +188,6 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
     return 1;
   }
 
-  const configDir = dirname(configPath);
   const configDirExisted = existsSync(configDir);
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   if (!configDirExisted) {
