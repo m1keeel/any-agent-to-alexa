@@ -54,8 +54,7 @@ describe("GenericCliDriver", () => {
     });
   });
 
-  it("substitutes per array element including session id and cwd", async () => {
-    const driver = new GenericCliDriver();
+  it("substitutes per array element including session id and cwd", async () => {    const driver = new GenericCliDriver();
     const { events } = await collect(
       driver,
       {
@@ -70,6 +69,26 @@ describe("GenericCliDriver", () => {
     expect(completed?.type).toBe("completed");
     const args = JSON.parse((completed as { rawText: string }).rawText) as string[];
     expect(args).toEqual(["--session", "external-123", "resume me"]);
+  });
+
+  it("does not re-expand placeholders contained in the prompt", async () => {
+    const driver = new GenericCliDriver();
+    const prompt = "literal {{cwd}} and {{sessionId}} and {{securityMode}}";
+    const { events } = await collect(
+      driver,
+      { command: fixture, argsTemplate: ["echo", "{{prompt}}"] },
+      input({
+        prompt,
+        cwd: process.cwd(),
+        externalSessionId: "session-should-not-leak",
+        securityMode: "read-only",
+      })
+    );
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toEqual({
+      type: "completed",
+      rawText: prompt,
+    });
   });
 
   it("extracts JSON result and session id paths", async () => {

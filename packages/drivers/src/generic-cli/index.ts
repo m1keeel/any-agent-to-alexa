@@ -52,14 +52,18 @@ function appendCapped(current: string, chunk: Buffer): string {
 }
 
 function substitute(template: string[], input: RunInput): string[] {
-  const cwd = input.cwd ?? process.cwd();
-  const sessionId = input.externalSessionId ?? "";
+  const values: Record<string, string> = {
+    prompt: input.prompt,
+    cwd: input.cwd ?? process.cwd(),
+    sessionId: input.externalSessionId ?? "",
+    securityMode: input.securityMode,
+  };
+  // Single pass: placeholders contained in the user prompt must never be
+  // expanded with internal cwd/session values.
   return template.map((item) =>
-    item
-      .replaceAll("{{prompt}}", input.prompt)
-      .replaceAll("{{cwd}}", cwd)
-      .replaceAll("{{sessionId}}", sessionId)
-      .replaceAll("{{securityMode}}", input.securityMode)
+    item.replace(/\{\{(prompt|cwd|sessionId|securityMode)\}\}/g, (_match, key: string) => {
+      return values[key] ?? "";
+    })
   );
 }
 
