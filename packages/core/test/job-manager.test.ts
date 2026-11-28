@@ -351,6 +351,33 @@ describe("JobManager", () => {
     expect(missing.found).toBe(false);
   });
 
+  it("fails the job when driver.startRun throws", async () => {
+    const driver: AgentDriver = {
+      kind: "generic-cli",
+      capabilities: {
+        streaming: false,
+        resumeSession: false,
+        cancel: true,
+        readOnlyFlag: false,
+        approvalGate: false,
+      },
+      async healthcheck() {
+        return { ok: true };
+      },
+      async startRun() {
+        throw new Error("cannot spawn");
+      },
+    };
+    const { manager, store } = setup({ driver });
+    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "boom" });
+    expect(result.outcome).toBe("error");
+    expect(result.errorCode).toBe("DRIVER_START_FAILED");
+    const job = store.getJob(result.jobId ?? "");
+    expect(job?.status).toBe("failed");
+    expect(job?.errorCode).toBe("DRIVER_START_FAILED");
+    expect(job?.errorMessage).toContain("cannot spawn");
+  });
+
   it("shuts down active runs", async () => {
     let cancelCalls = 0;
     const driver = fakeDriver(async () =>
@@ -362,7 +389,9 @@ describe("JobManager", () => {
     const askPromise = manager.ask({ userId: "u1", locale: "en-US", query: "hang" });
     await sleep(50);
     await manager.shutdown();
-    await askPromise;
+    const result = await askPromise;
+    expect(result.outcome).toBe("error");
+    expect(result.errorCode).toBe("JOB_CANCELLED");
     expect(cancelCalls).toBe(1);
     expect(store.countActiveJobs()).toBe(0);
   });
