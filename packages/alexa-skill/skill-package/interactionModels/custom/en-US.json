@@ -5,40 +5,19 @@
       "intents": [
         {
           "name": "AskAgentIntent",
-          "slots": [
-            {
-              "name": "agent",
-              "type": "AGENT_NAME",
-              "samples": ["{agent}"]
-            },
-            {
-              "name": "query",
-              "type": "AMAZON.SearchQuery",
-              "samples": ["{query}"]
-            }
-          ],
+          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
           "samples": [
-            "ask {agent} {query}",
-            "ask {agent} to {query}",
-            "tell {agent} to {query}",
-            "tell {agent} {query}",
             "ask {query}",
-            "tell it to {query}"
+            "tell it to {query}",
+            "check {query}",
+            "what is {query}"
           ]
         },
         {
           "name": "SwitchContextIntent",
           "slots": [
-            {
-              "name": "agent",
-              "type": "AGENT_NAME",
-              "samples": ["{agent}"]
-            },
-            {
-              "name": "project",
-              "type": "PROJECT_NAME",
-              "samples": ["{project}"]
-            }
+            { "name": "agent", "type": "AGENT_NAME" },
+            { "name": "project", "type": "PROJECT_NAME" }
           ],
           "samples": [
             "switch to {agent}",
@@ -60,14 +39,17 @@
           "samples": ["cancel the task", "stop the task", "cancel the work"]
         },
         {
+          "name": "NewConversationIntent",
+          "samples": [
+            "start a new conversation",
+            "new conversation",
+            "start over",
+            "forget the previous task"
+          ]
+        },
+        {
           "name": "ConfirmPinIntent",
-          "slots": [
-            {
-              "name": "pin",
-              "type": "AMAZON.FOUR_DIGIT_NUMBER",
-              "samples": ["{pin}"]
-            }
-          ],
+          "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
           "samples": ["confirm with pin {pin}", "pin {pin}", "confirm pin {pin}"]
         },
         {

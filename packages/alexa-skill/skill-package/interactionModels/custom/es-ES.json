@@ -5,40 +5,19 @@
       "intents": [
         {
           "name": "AskAgentIntent",
-          "slots": [
-            {
-              "name": "agent",
-              "type": "AGENT_NAME",
-              "samples": ["{agent}"]
-            },
-            {
-              "name": "query",
-              "type": "AMAZON.SearchQuery",
-              "samples": ["{query}"]
-            }
-          ],
+          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
           "samples": [
-            "dile a {agent} que {query}",
-            "dile a {agent} {query}",
-            "pregunta a {agent} {query}",
-            "pregúntale a {agent} {query}",
-            "dile que {query}",
-            "pregunta {query}"
+            "dile a {query}",
+            "pregúntale a {query}",
+            "pregunta {query}",
+            "revisa {query}"
           ]
         },
         {
           "name": "SwitchContextIntent",
           "slots": [
-            {
-              "name": "agent",
-              "type": "AGENT_NAME",
-              "samples": ["{agent}"]
-            },
-            {
-              "name": "project",
-              "type": "PROJECT_NAME",
-              "samples": ["{project}"]
-            }
+            { "name": "agent", "type": "AGENT_NAME" },
+            { "name": "project", "type": "PROJECT_NAME" }
           ],
           "samples": [
             "cambia a {agent}",
@@ -60,14 +39,17 @@
           "samples": ["cancela la tarea", "detén la tarea", "cancela el trabajo"]
         },
         {
+          "name": "NewConversationIntent",
+          "samples": [
+            "nueva conversación",
+            "empieza una conversación nueva",
+            "empezar de cero",
+            "olvida la tarea anterior"
+          ]
+        },
+        {
           "name": "ConfirmPinIntent",
-          "slots": [
-            {
-              "name": "pin",
-              "type": "AMAZON.FOUR_DIGIT_NUMBER",
-              "samples": ["{pin}"]
-            }
-          ],
+          "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
           "samples": ["confirmo con pin {pin}", "pin {pin}", "confirmo el pin {pin}"]
         },
         {

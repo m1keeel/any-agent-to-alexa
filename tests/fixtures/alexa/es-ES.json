@@ -69,14 +69,9 @@
         "name": "AskAgentIntent",
         "confirmationStatus": "NONE",
         "slots": {
-          "agent": {
-            "name": "agent",
-            "value": "claude",
-            "confirmationStatus": "NONE"
-          },
           "query": {
             "name": "query",
-            "value": "revisa los tests",
+            "value": "Claude, revisa los tests",
             "confirmationStatus": "NONE"
           }
         }

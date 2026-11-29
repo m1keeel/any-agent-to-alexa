@@ -7,7 +7,7 @@ interface InteractionModel {
       invocationName: string;
       intents: Array<{
         name: string;
-        slots?: Array<{ name: string; type: string }>;
+        slots?: Array<{ name: string; type: string; samples?: string[] }>;
         samples?: string[];
       }>;
       types: Array<{ name: string; values: Array<{ name: { value: string } }> }>;
@@ -60,6 +60,7 @@ describe.each(["es-ES", "es-MX", "en-US"])("interaction model %s", (locale) => {
     for (const name of [
       "AskAgentIntent",
       "SwitchContextIntent",
+      "NewConversationIntent",
       "StatusIntent",
       "ResultIntent",
       "CancelIntent",
@@ -71,17 +72,46 @@ describe.each(["es-ES", "es-MX", "en-US"])("interaction model %s", (locale) => {
     ]) {
       expect(names.has(name), `missing ${name}`).toBe(true);
     }
+  });
+
+  it("has no slot-level samples anywhere (no dialog model)", () => {
+    for (const intent of model.intents) {
+      for (const slot of intent.slots ?? []) {
+        expect(
+          slot.samples,
+          `${intent.name}.${slot.name} must not declare samples`
+        ).toBeUndefined();
+      }
+    }
+  });
+
+  it("declares a single AMAZON.SearchQuery slot for AskAgentIntent", () => {
     const ask = model.intents.find((intent) => intent.name === "AskAgentIntent");
-    expect(ask?.slots).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "agent", type: "AGENT_NAME" }),
-        expect.objectContaining({ name: "query", type: "AMAZON.SearchQuery" }),
-      ])
-    );
-    const confirm = model.intents.find((intent) => intent.name === "ConfirmPinIntent");
-    expect(confirm?.slots).toEqual([
-      expect.objectContaining({ name: "pin", type: "AMAZON.FOUR_DIGIT_NUMBER" }),
-    ]);
+    expect(ask?.slots).toEqual([{ name: "query", type: "AMAZON.SearchQuery" }]);
+    expect(ask?.samples?.length).toBeGreaterThan(0);
+  });
+
+  it("never combines AMAZON.SearchQuery with another slot in a sample", () => {
+    for (const intent of model.intents) {
+      const phraseSlots = (intent.slots ?? []).filter(
+        (slot) => slot.type === "AMAZON.SearchQuery"
+      );
+      if (phraseSlots.length === 0) {
+        continue;
+      }
+      expect(phraseSlots, `${intent.name} must have exactly one SearchQuery slot`).toHaveLength(1);
+      expect(intent.slots, `${intent.name} must not mix SearchQuery with other slots`).toHaveLength(
+        1
+      );
+
+      for (const sample of intent.samples ?? []) {
+        const slotNames = [...sample.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]);
+        expect(
+          slotNames,
+          `sample "${sample}" in "${intent.name}" mixes SearchQuery with another slot`
+        ).toEqual(["query"]);
+      }
+    }
   });
 
   it("wraps every AMAZON.SearchQuery sample in a carrier phrase", () => {
@@ -106,5 +136,11 @@ describe.each(["es-ES", "es-MX", "en-US"])("interaction model %s", (locale) => {
     for (const sample of switchIntent?.samples ?? []) {
       expect(sample).toMatch(/\{agent\}|\{project\}/);
     }
+  });
+
+  it("declares natural samples for NewConversationIntent", () => {
+    const intent = model.intents.find((entry) => entry.name === "NewConversationIntent");
+    expect(intent?.slots).toBeUndefined();
+    expect(intent?.samples).toHaveLength(4);
   });
 });

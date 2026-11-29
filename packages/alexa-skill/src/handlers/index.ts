@@ -52,12 +52,20 @@ async function askAgent(input: HandlerInput, gateway: BridgeGateway, defaultLoca
   if (query === undefined) {
     return respond(input, strings.askEmpty, strings.askEmptyReprompt);
   }
-  const agentHint = slotValue(input, "agent");
+
+  // `AskAgentIntent` has a single `AMAZON.SearchQuery` slot, so the agent name
+  // is whatever the user says at the start of the transcript. The gateway
+  // parses it with the configured aliases and returns a clean prompt.
+  const parsed = gateway.parseAgentPrompt(query);
+  if (parsed.prompt.trim() === "") {
+    return respond(input, strings.askEmpty, strings.askEmptyReprompt);
+  }
+
   const result = await gateway.ask({
     userId: userIdOf(input),
     locale: localeOf(input, defaultLocale),
-    query,
-    ...(agentHint !== undefined ? { agentHint } : {}),
+    query: parsed.prompt,
+    ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
   });
   return respond(input, result.speechText);
 }

@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import type {
-  AskBridgeInput,
-  AskBridgeResult,
-  BridgeGateway,
-  JobCancelResult,
-  JobStatusResult,
-  SwitchContextInput,
-  SwitchContextResult,
+import {
+  extractAgentHint,
+  type AgentHintParseResult,
+  type AskBridgeInput,
+  type AskBridgeResult,
+  type BridgeGateway,
+  type JobCancelResult,
+  type JobStatusResult,
+  type MatchableEntity,
+  type SwitchContextInput,
+  type SwitchContextResult,
 } from "@any-agent-alexa/core";
 import { createBridgeSkill, type AlexaSkill } from "../src/index.js";
 
@@ -21,11 +24,16 @@ function loadFixtures(locale: string): Envelopes {
 interface GatewaySpies {
   gateway: BridgeGateway;
   ask: ReturnType<typeof vi.fn>;
+  parseAgentPrompt: ReturnType<typeof vi.fn>;
   switchContext: ReturnType<typeof vi.fn>;
   getStatus: ReturnType<typeof vi.fn>;
   getResult: ReturnType<typeof vi.fn>;
   cancel: ReturnType<typeof vi.fn>;
 }
+
+const TEST_AGENTS: MatchableEntity[] = [
+  { id: "claude", displayName: "Claude Code", aliases: ["claude"] },
+];
 
 function createGateway(locale: string): GatewaySpies {
   const spanish = locale.startsWith("es");
@@ -36,6 +44,9 @@ function createGateway(locale: string): GatewaySpies {
       agentId: input.agentHint ?? "claude",
       speechText: spanish ? "Respuesta del agente." : "Agent answer.",
     })
+  );
+  const parseAgentPrompt = vi.fn(
+    (transcript: string): AgentHintParseResult => extractAgentHint(transcript, TEST_AGENTS)
   );
   const switchContext = vi.fn(
     async (_input: SwitchContextInput): Promise<SwitchContextResult> => ({
@@ -69,8 +80,9 @@ function createGateway(locale: string): GatewaySpies {
   );
 
   return {
-    gateway: { ask, switchContext, getStatus, getResult, cancel },
+    gateway: { ask, switchContext, getStatus, getResult, cancel, parseAgentPrompt },
     ask,
+    parseAgentPrompt,
     switchContext,
     getStatus,
     getResult,
@@ -135,22 +147,62 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
     });
   }
 
-  it("routes AskAgentIntent slots to the gateway", async () => {
+  it("parses a leading agent name and sends only the clean prompt", async () => {
     const spies = createGateway(locale);
     const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
     const envelope = fixtures["askAgent"]!;
     const request = envelope["request"] as {
       intent: { slots: Record<string, { value: string }> };
     };
+    const rawQuery = request.intent.slots["query"]!.value;
+
     await skill.invoke(envelope);
+
+    expect(spies.parseAgentPrompt).toHaveBeenCalledWith(rawQuery);
     expect(spies.ask).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: request.intent.slots["query"]!.value,
-        agentHint: request.intent.slots["agent"]!.value,
+        query: locale.startsWith("es") ? "revisa los tests" : "check the tests",
+        agentHint: "claude",
         locale,
       })
     );
+    expect((spies.ask.mock.calls[0]?.[0] as AskBridgeInput).query).not.toContain("Claude");
   });
+
+  it("keeps the active context when the transcript has no agent name", async () => {
+    const spies = createGateway(locale);
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+    const envelope = structuredClone(fixtures["askAgent"]!);
+    const request = envelope["request"] as {
+      intent: { slots: Record<string, { value: string }> };
+    };
+    request.intent.slots["query"]!.value = "check the tests";
+
+    await skill.invoke(envelope);
+
+    const input = spies.ask.mock.calls[0]?.[0] as AskBridgeInput;
+    expect(input.query).toBe("check the tests");
+    expect(input).not.toHaveProperty("agentHint");
+  });
+
+  it("passes a fail-closed agent error through unchanged", async () => {
+    const spies = createGateway(locale);
+    const speech = locale.startsWith("es")
+      ? "Dime qué agente usar, por ejemplo: dile a Claude que revise los tests."
+      : "Tell me which agent to use, for example: tell Claude to check the tests.";
+    spies.ask.mockResolvedValueOnce({
+      outcome: "error",
+      errorCode: "AGENT_NOT_SPECIFIED",
+      speechText: speech,
+    });
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+
+    const response = await skill.invoke(fixtures["askAgent"]!);
+
+    expect(speechOf(response)).toBe(speech);
+    expect(endSession(response)).toBe(false);
+  });
+
 
   it("routes SwitchContextIntent slots to the gateway", async () => {
     const spies = createGateway(locale);
