@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BridgeConfig } from "../config/index.js";
 import type {
   AgentDriver,
+  AgentHintParseResult,
   AskBridgeInput,
   AskBridgeResult,
   BridgeGateway,
@@ -19,6 +20,7 @@ import type {
 } from "../contracts/index.js";
 import { PolicyEngine } from "../policy/index.js";
 import { AgentWorkspaceResolver } from "../router/index.js";
+import { extractAgentHint } from "../router/agent-hint.js";
 import type { SqliteStore } from "../storage/index.js";
 import { VoiceFormatter } from "../voice/index.js";
 import { message } from "../voice/messages.js";
@@ -264,6 +266,23 @@ export class JobManager implements BridgeGateway {
       prompt,
     });
     return result;
+  }
+
+  /**
+   * Parses a raw voice transcript using the enabled agents from config. The
+   * returned prompt never contains the consumed agent name, so drivers never
+   * receive "Claude, ..." as part of the request.
+   */
+  parseAgentPrompt(transcript: string): AgentHintParseResult {
+    // Include disabled agents on purpose: if the user explicitly names one,
+    // the resolver must fail closed with AGENT_NOT_FOUND instead of silently
+    // routing the request to the active/default agent.
+    const entities = Object.entries(this.config.agents).map(([id, agent]) => ({
+      id,
+      displayName: agent.displayName,
+      aliases: agent.aliases,
+    }));
+    return extractAgentHint(transcript, entities);
   }
 
   private async startAndWait(params: {

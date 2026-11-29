@@ -113,12 +113,27 @@ export interface JobCancelResult {
   speechText: string;
 }
 
+/**
+ * Result of extracting an agent name from the start of a voice transcript.
+ * `agentHint` is present only when the leading words confidently match a
+ * configured agent; `prompt` never contains the consumed agent name.
+ */
+export interface AgentHintParseResult {
+  agentHint?: string;
+  prompt: string;
+}
+
 export interface BridgeGateway {
   ask(input: AskBridgeInput): Promise<AskBridgeResult>;
   switchContext(input: SwitchContextInput): Promise<SwitchContextResult>;
   getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;
   getResult(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;
   cancel(userId: string, locale: string, jobId?: string): Promise<JobCancelResult>;
+  /**
+   * Extracts an optional agent name from the beginning of a raw voice
+   * transcript and returns the cleaned prompt for the agent.
+   */
+  parseAgentPrompt(transcript: string): AgentHintParseResult;
 }
 
 export type JobStatus =
