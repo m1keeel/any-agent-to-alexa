@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteStore, type JobRecord } from "@any-agent-alexa/core";
 import { runInit } from "../src/commands/init.js";
@@ -90,6 +91,31 @@ function writeCliConfig(
     workspaces: {},
   };
   const path = join(dir, "config.json");
+  writeFileSync(path, JSON.stringify(config));
+  return path;
+}
+
+function writeOpenCodeConfig(
+  dir: string,
+  binary: string,
+  driverConfig: Record<string, unknown> = {}
+): string {
+  const path = writeCliConfig(dir);
+  const config = JSON.parse(readFileSync(path, "utf8")) as {
+    defaults: Record<string, unknown>;
+    agents: Record<string, unknown>;
+  };
+  config.defaults["agentId"] = "opencode";
+  config.agents = {
+    opencode: {
+      driver: "opencode",
+      displayName: "OpenCode",
+      aliases: ["opencode"],
+      enabled: true,
+      securityMode: "read-only",
+      driverConfig: { opencodeBinary: binary, ...driverConfig },
+    },
+  };
   writeFileSync(path, JSON.stringify(config));
   return path;
 }
@@ -210,6 +236,50 @@ describe("any-agent-alexa doctor", () => {
     expect(report.checks.find((check) => check.name === "sqlite")?.status).toBe("pass");
     expect(report.checks.find((check) => check.name === "driver:claude")?.status).toBe("pass");
     expect(report.checks.every((check) => check.status !== "fail")).toBe(true);
+  });
+
+  it("reports the detected OpenCode version and selected transport", async () => {
+    const dir = tempDir();
+    const opencode = fileURLToPath(
+      new URL("../../drivers/test/fixtures/opencode-acp-mock.mjs", import.meta.url)
+    );
+    const configPath = writeOpenCodeConfig(dir, opencode);
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "driver:opencode");
+
+    expect(check?.status).toBe("pass");
+    expect(check?.detail).toContain("binary=");
+    expect(check?.detail).toContain("version=2.0.14");
+    expect(check?.detail).toContain("transport=acp");
+  });
+
+  it("fails when explicit OpenCode version/transport conflicts with the binary", async () => {
+    const dir = tempDir();
+    const opencode = fileURLToPath(
+      new URL("../../drivers/test/fixtures/opencode-acp-mock.mjs", import.meta.url)
+    );
+    const configPath = writeOpenCodeConfig(dir, opencode, { version: "1" });
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "driver:opencode");
+
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain("OPENCODE_VERSION_MISMATCH");
+    expect(check?.detail).toContain("2.0.14");
+  });
+
+  it("warns when the detected OpenCode version is below its floor", async () => {
+    const dir = tempDir();
+    const opencode = makeExecutable(
+      join(dir, "opencode-old.mjs"),
+      '#!/usr/bin/env node\nif (process.argv.includes("--version")) { console.log("1.18.30"); process.exit(0); }\nprocess.exit(1);\n'
+    );
+    const configPath = writeOpenCodeConfig(dir, opencode);
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "driver:opencode");
+
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toContain("OPENCODE_VERSION_UNSUPPORTED");
+    expect(check?.detail).toContain("1.18.30");
   });
 
   it("passes against an init-generated config without touching HOME", async () => {
