@@ -4,7 +4,7 @@ Open-source, self-hosted **voice-to-agent bridge** that connects AI coding & ass
 
 > **Status:** **Phase 1 (MVP) is implemented and the main flow is verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
 >
-> The native `opencode` HTTP driver currently targets OpenCode 1.x. OpenCode 2.x was verified through the **ACP driver** with `opencode acp`. See the open issues below for known gaps.
+> The interaction models now build in the Alexa Developer Console (issue #2) and session semantics across invocations are defined (issue #4): `LaunchRequest` starts a fresh agent conversation while keeping the last result available, and `NewConversationIntent` clears both. The native `opencode` HTTP driver still targets OpenCode 1.x; OpenCode 2.x was verified through the **ACP driver** with `opencode acp` (issue #3).
 
 ---
 
@@ -36,6 +36,23 @@ Talk to your local or remote AI agents naturally through any Echo device:
 - Live tool-progress narration and LLM-backed voice summaries.
 - Outbound notifications (Telegram / ntfy) and reverse `alexa-mcp`.
 - Optional Relay + OAuth 2.0 universal Alexa Skill.
+
+### Voice Phrases and Session Behavior
+
+`AskAgentIntent` has a **single `AMAZON.SearchQuery` slot**. The bridge parses a configured agent name at the start of the transcript; the name is optional and is never sent to the driver:
+
+| You say | Agent used | Prompt sent to the agent |
+|---|---|---|
+| *"dile a Claude que revise los tests"* / *"ask Claude to check the tests"* | Claude (parsed from the query) | `revise los tests` / `check the tests` |
+| *"pregunta qué hora es"* / *"check the time"* | Active context, workspace default, config default, or the only enabled agent | Full transcript |
+
+- Supported ES carriers: `dile a …`, `pregúntale a …`, `pregunta …`, `revisa …`.
+- Supported EN carriers: `ask …`, `tell it to …`, `check …`, `what is …`.
+- The parser tolerates leading connectors/noise (`a`, `al`, `con`, `para`, `que`, `to`, `for`, `the`), commas and quotes. It never treats common words (`about`, `que`, `the`, `esto`, `eso`) as agents, and an explicitly named but unknown/disabled agent **fails closed** instead of silently using another one.
+- *"cambia a Claude"* / *"switch to Claude"* changes the active agent without asking it anything.
+- *"nueva conversación"* / *"start a new conversation"* clears the stored agent session **and** the last-job pointer, then keeps the Alexa session open for a fresh ask.
+
+**What survives closing the skill:** jobs and their full/spoken results are never deleted, so `StatusIntent` and `ResultIntent` keep working. The active agent/workspace context also survives. Agent sessions survive by default across short Alexa turns, but `sessions.resetOnLaunch` (default `true`) clears them on every `LaunchRequest`, while `user_context.last_job_id` is preserved so *"léeme el resultado"* still returns the previous answer after re-opening the skill. An optional `sessions.ttlMs` lazily expires idle agent sessions.
 
 ---
 
@@ -78,7 +95,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 | Agent session | The agent's own session (`session_id`, ACP `sessionId`, OpenCode session) | SQLite `sessions`, per `(userId, agentId, workspaceId)` |
 | Job | Prompt, status, full result, spoken result | SQLite `jobs` |
 
-`LaunchRequest` currently does **not** reset the bridge context or the agent session. That is useful for follow-ups and “read me the result”, but it can leak context between unrelated asks. See issue #4 for the design decision.
+`LaunchRequest` starts a new conversation: with `sessions.resetOnLaunch: true` (default) it deletes the user's `sessions` rows but **keeps `last_job_id`**, so unrelated asks get a fresh agent session while *"read me the result"* still works after re-opening. `NewConversationIntent` additionally clears `last_job_id`. Jobs and stored results are never deleted. If `sessions.ttlMs > 0`, a stored agent session older than that is ignored and deleted at ask time (lazy check, no timers).
 
 ### Wait-with-Budget
 
@@ -157,7 +174,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Current suite: **18 test files, 214 tests**, all offline (no Echo, no live agent calls).
+Current suite: **19 test files, 262 tests**, all offline (no Echo, no live agent calls).
 
 ### Create a config
 
@@ -210,29 +227,18 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX`).
 2. Choose **Provision your own** hosting.
-3. Paste an interaction model and build it.
-   - **Important:** the current `skill-package/` models are not directly buildable because `AMAZON.SearchQuery` cannot share an utterance with another slot and slot-level `samples` require a dialog model. See issue **#2**. For the verified test, `AskAgentIntent` used only `query: AMAZON.SearchQuery` and the agent was selected from `defaults.agentId` or `SwitchContextIntent`.
-
-   Minimal corrected `AskAgentIntent`:
-
-   ```json
-   {
-     "name": "AskAgentIntent",
-     "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
-     "samples": ["ask {query}", "tell it to {query}", "check {query}", "what is {query}"]
-   }
-   ```
-
-   Remove the slot-level `samples` from the other intents as well.
+3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, and `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot. The agent is parsed from the start of the transcript.
 4. Set **Endpoint → HTTPS** to `https://<your-tailnet-host>/alexa` and choose a trusted-CA certificate.
 5. Enable **Development** testing for your account.
 6. Invoke the skill: *“Alexa, open my agent.”*
 7. The first request will return `403` until your real `userId` is in `allowedUserIds`. Capture it from the request/logs, add it to the config, and restart the bridge. This is intentional fail-closed behavior.
 8. Test:
-   - *“what is two plus two”*
-   - *“how is it going”*
-   - *“read me the result”*
-   - *“cancel the task”*
+   - *“dile a Claude que revise los tests”* / *“ask Claude to check the tests”* (agent parsed from the query)
+   - *“pregunta qué hora es”* / *“check the time”* (agent from active/default context)
+   - *“cómo va”* / *“how is it going”*
+   - *“léeme el resultado”* / *“read me the result”*
+   - *“nueva conversación”* / *“start a new conversation”*
+   - *“cancela la tarea”* / *“cancel the task”*
 
 ---
 
@@ -240,7 +246,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 | Check | Evidence |
 |---|---|
-| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 18 files, 214 tests passing |
+| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 19 files, 262 tests passing |
 | Local synthetic Alexa request | `POST /alexa` → `200`, job `completed`, `StatusIntent` / `ResultIntent` read the stored answer |
 | Real Alexa skill (Echo device or simulator) | LaunchRequest, AskAgentIntent, signature/`applicationId`/`userId` checks, HTTPS through Tailscale Funnel |
 | Fail-closed allowlist | First real request returned `403 userId is not allowed`; after adding the real `userId`, the same launch succeeded |
@@ -319,9 +325,9 @@ pnpm test            # full offline suite
 pnpm test:watch      # watch mode
 ```
 
-- `core`: config fail-closed cases, SQLite migrations/crash recovery, router matching/ambiguity, policy, JobManager sync/async/timeout/cancel, VoiceFormatter.
+- `core`: config fail-closed cases, SQLite migrations/crash recovery/session isolation, router matching/ambiguity, leading-agent parsing (ES/EN, connectors, common-word negatives), policy, JobManager sync/async/timeout/cancel, launch/new-conversation reset, lazy session TTL, VoiceFormatter.
 - `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio, OpenCode SSE test server, generic-cli shell-injection checks.
-- `alexa-skill`: verifier (401/403, `Signature-256`), all 11 request/intent types in ES/EN, skill-package structural checks.
+- `alexa-skill`: verifier (401/403, `Signature-256`), every request/intent fixture (Launch, 11 intents, SessionEnded) in ES-MX/ES-ES/EN-US, agent-parsing handler behavior, skill-package structural checks (no slot samples, SearchQuery alone, NewConversationIntent).
 - `bridge-server`: Fastify `inject()` tests for `/healthz`, `/alexa`, `/api/*`, bearer auth, listener lifecycle.
 - `cli`: `init` permissions/config, `doctor` read-only behavior, `start` wiring, `main`/commander parsing.
 
@@ -331,9 +337,9 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 
 ## Known Issues / Limitations
 
-- **#2 — Alexa interaction model is not directly buildable.** `AMAZON.SearchQuery` is combined with the `agent` slot, and slots contain `samples` without a dialog model. The repo's structural test currently asserts the invalid combination. The verified test used a corrected query-only model.
-- **#3 — OpenCode 1.x vs 2.x.** The native `opencode` driver targets 1.x. OpenCode 2.x uses `/api/*` with auth and a different ACP dialect. The verified 2.x path is `acp` + `opencode acp`. Orca's approach (separate `opencode`/`opencode2` launch specs, version floors, ACP dialect, config-dir instructions) is summarized in the issue.
-- **#4 — Session semantics across Alexa invocations.** `LaunchRequest` does not reset the agent session or `lastJobId`; unrelated asks can inherit prior context (observed: a Node.js answer starting with “Four.” from a previous 2+2 turn). A reset mechanism or “new conversation” intent is needed.
+- **#3 — OpenCode 1.x vs 2.x.** The native `opencode` driver targets 1.x. OpenCode 2.x uses `/api/*` with auth and a different ACP dialect. The verified 2.x path is `acp` + `opencode acp`. Orca's approach (separate `opencode`/`opencode2` launch specs, version floors, ACP dialect, config-dir instructions) is summarized in the issue. This is still open.
+- **#2 — fixed.** All three interaction models now build without slot-level samples and keep `AMAZON.SearchQuery` alone; the structural test enforces it.
+- **#4 — fixed.** `LaunchRequest` resets agent sessions while keeping the last result available, `NewConversationIntent` clears session and last-job state, and `sessions.ttlMs` provides lazy expiry.
 - Phase 1 intentionally does **not** implement: codex/hermes drivers, verbal PIN, Level-1 LLM summaries, progressive responses, outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair`.
 - `skill.json` still contains the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder; `init` copies it but does not replace the endpoint.
 - No CI, ESLint, or Prettier configuration yet.
@@ -374,4 +380,4 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - [docs/reviews/](./docs/reviews/) — code review reports.
 - [alexa-agentes-guia.md](./alexa-agentes-guia.md) — initial research notes and Alexa limits.
 - [`stablyai/orca`](https://github.com/stablyai/orca) — multi-agent orchestration and ACP/OpenCode reference.
-- Open issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4).
+- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics). Open: [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x).
