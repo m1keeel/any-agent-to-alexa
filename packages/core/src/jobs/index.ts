@@ -19,6 +19,7 @@ import type {
   SwitchContextInput,
   SwitchContextResult,
 } from "../contracts/index.js";
+import { DriverError } from "../errors.js";
 import { PolicyEngine } from "../policy/index.js";
 import { AgentWorkspaceResolver } from "../router/index.js";
 import { extractAgentHint } from "../router/agent-hint.js";
@@ -67,6 +68,20 @@ function errorSpeech(locale: string, code: string): string {
       return message(locale, "jobTimeout");
     case "APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1":
       return message(locale, "approvalUnsupported");
+    case "OPENCODE_VERSION_UNSUPPORTED":
+      return message(locale, "opencodeVersionUnsupported");
+    case "OPENCODE_VERSION_MISMATCH":
+      return message(locale, "opencodeVersionMismatch");
+    case "OPENCODE_TRANSPORT_MISMATCH":
+      return message(locale, "opencodeTransportMismatch");
+    case "OPENCODE_BINARY_NOT_FOUND":
+      return message(locale, "opencodeBinaryNotFound");
+    case "OPENCODE_HTTP_AUTH_FAILED":
+      return message(locale, "opencodeHttpAuthFailed");
+    case "OPENCODE_PROVIDER_LIMIT":
+      return message(locale, "opencodeProviderLimit");
+    case "OPENCODE_FREE_MODEL_REFUSED":
+      return message(locale, "opencodeFreeModelRefused");
     default:
       return message(locale, "genericError");
   }
@@ -492,7 +507,13 @@ export class JobManager implements BridgeGateway {
           await handle.cancel().catch(() => undefined);
         }
       } catch (error) {
-        failJob("DRIVER_START_FAILED", (error as Error).message);
+        // Preserve typed driver errors (OpenCode version/transport/config) so
+        // the job stores a stable code and Alexa can speak a localized,
+        // actionable message instead of a generic start failure.
+        failJob(
+          error instanceof DriverError ? error.code : "DRIVER_START_FAILED",
+          (error as Error).message
+        );
       }
     })();
 

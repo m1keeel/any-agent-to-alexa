@@ -1,6 +1,7 @@
 import { describe, expect, it, afterEach } from "vitest";
 import {
   AgentWorkspaceResolver,
+  DriverError,
   JobManager,
   SqliteStore,
   type AgentDriver,
@@ -543,6 +544,35 @@ describe("JobManager", () => {
     expect(job?.status).toBe("failed");
     expect(job?.errorCode).toBe("DRIVER_START_FAILED");
     expect(job?.errorMessage).toContain("cannot spawn");
+  });
+
+  it("preserves typed driver error codes and speaks a localized action", async () => {
+    const driver: AgentDriver = {
+      kind: "opencode",
+      capabilities: {
+        streaming: false,
+        resumeSession: false,
+        cancel: true,
+        readOnlyFlag: false,
+        approvalGate: false,
+      },
+      async healthcheck() {
+        return { ok: true };
+      },
+      async startRun() {
+        throw new DriverError(
+          "OPENCODE_TRANSPORT_MISMATCH",
+          "transport=http requires OpenCode 1.x"
+        );
+      },
+    };
+    const { manager, store } = setup({ driver });
+    const result = await manager.ask({ userId: "u1", locale: "es-ES", query: "hola" });
+
+    expect(result.outcome).toBe("error");
+    expect(result.errorCode).toBe("OPENCODE_TRANSPORT_MISMATCH");
+    expect(result.speechText).toContain("ACP");
+    expect(store.getJob(result.jobId ?? "")?.errorCode).toBe("OPENCODE_TRANSPORT_MISMATCH");
   });
 
   it("shuts down active runs", async () => {
