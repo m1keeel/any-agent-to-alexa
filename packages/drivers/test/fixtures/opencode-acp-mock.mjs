@@ -152,6 +152,11 @@ lines.on("line", async (line) => {
       pendingPromptId = null;
       return;
     }
+    if (text.includes("ratelimit")) {
+      respond(message.id, { stopReason: "rate_limit" });
+      pendingPromptId = null;
+      return;
+    }
     if (text.includes("retry")) {
       notification("session/update", {
         sessionId: activeSessionId,

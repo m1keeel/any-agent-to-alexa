@@ -566,7 +566,18 @@ export class AcpDriver implements AgentDriver {
           return;
         }
 
-        if (stopReason === "error" || stopReason === "rate_limit") {
+        if (stopReason === "rate_limit") {
+          emitOnce({
+            type: "error",
+            code: "OPENCODE_PROVIDER_LIMIT",
+            message:
+              "OpenCode reached a provider rate limit. Retry later and check your plan or provider credits.",
+            recoverable: true,
+          });
+          settled = true;
+          return;
+        }
+        if (stopReason === "error") {
           const providerFailure = classifyOpenCodeProviderFailure(
             new Error(JSON.stringify(promptResult ?? {}))
           );

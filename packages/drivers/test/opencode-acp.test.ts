@@ -119,6 +119,15 @@ describe("OpenCode 2.x over ACP", () => {
     expect((error as { message: string }).message).toContain("plan or provider credits");
   });
 
+  it("maps a rate_limit stop reason to a recoverable provider error", async () => {
+    const { events } = await collect("ratelimit please");
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "error")).toMatchObject({
+      code: "OPENCODE_PROVIDER_LIMIT",
+      recoverable: true,
+    });
+  });
+
   it("maps free-model refusals to an actionable paid-model error", async () => {
     const { events } = await collect("free model please");
     await waitFor(() => events.some(settled));
