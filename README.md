@@ -4,7 +4,7 @@ Open-source, self-hosted **voice-to-agent bridge** that connects AI coding & ass
 
 > **Status:** **Phase 1 (MVP) is implemented and the main flow is verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
 >
-> The interaction models now build in the Alexa Developer Console (issue #2) and session semantics across invocations are defined (issue #4): `LaunchRequest` starts a fresh agent conversation while keeping the last result available, and `NewConversationIntent` clears both. The native `opencode` HTTP driver still targets OpenCode 1.x; OpenCode 2.x was verified through the **ACP driver** with `opencode acp` (issue #3).
+> The interaction models now build in the Alexa Developer Console (issue #2) and session semantics across invocations are defined (issue #4): `LaunchRequest` starts a fresh agent conversation while keeping the last result available, and `NewConversationIntent` clears both. The `opencode` driver now detects installed OpenCode versions: 1.x uses HTTP+SSE, 2.x uses ACP (`opencode acp`), with version floors, transport conflicts and `doctor` reporting (issue #3).
 
 ---
 
@@ -23,6 +23,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 - **No AWS Lambda required:** the Bridge Daemon itself serves the Alexa Skill HTTPS endpoint, with cryptographic signature/timestamp verification, `applicationId` validation, and a strict `userId` allowlist.
 - **Wait-with-Budget execution:** fast answers are spoken in the same Alexa turn; longer jobs continue in the background and can be retrieved with `StatusIntent` / `ResultIntent`.
 - **Multi-agent core:** normalized `AgentDriver` contract with `acp`, `claude-code`, `opencode`, and `generic-cli` drivers.
+- **Version-aware OpenCode:** detects `opencode`/`opencode2` with `--version`, enforces floors (1.x >= 1.18.31, 2.x >= 2.0.14), keeps HTTP+SSE for 1.x, and delegates 2.x to the ACP driver (`opencode acp`). `doctor` reports binary, version, transport and conflicts.
 - **Routing by voice:** configurable agent/workspace aliases with exact, compact, and fuzzy matching for speech-to-text noise.
 - **Persistent jobs and sessions:** SQLite (`node:sqlite`) stores jobs, agent sessions, active context, and audit logs across short-lived Alexa turns.
 - **Voice-first output:** deterministic Level-0 `VoiceFormatter` strips markdown, code, URLs, and long paths and clamps answers to short spoken summaries.
@@ -151,7 +152,7 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 - **Alexa:** `ask-sdk-core` + `ask-sdk-express-adapter` signature/timestamp verifier; ASK CLI v2 `skill-package/`.
 - **Validation:** Zod for the bridge config and every driver config.
 - **Persistence:** built-in `node:sqlite` (`DatabaseSync`, WAL, prepared statements).
-- **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, OpenCode ACP / v1 HTTP+SSE, declarative `generic-cli`.
+- **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, OpenCode 1.x HTTP+SSE / 2.x ACP with version detection, declarative `generic-cli`.
 - **Deployment:** local CLI + Tailscale Funnel / Cloudflare Tunnel / VPS reverse proxy. Docker is planned, not implemented in Phase 1.
 
 ---
@@ -174,7 +175,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Current suite: **19 test files, 262 tests**, all offline (no Echo, no live agent calls).
+Current suite: **21 test files, 291 tests**, all offline (no Echo, no live agent calls).
 
 ### Create a config
 
@@ -246,7 +247,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 | Check | Evidence |
 |---|---|
-| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 19 files, 262 tests passing |
+| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 21 files, 291 tests passing |
 | Local synthetic Alexa request | `POST /alexa` → `200`, job `completed`, `StatusIntent` / `ResultIntent` read the stored answer |
 | Real Alexa skill (Echo device or simulator) | LaunchRequest, AskAgentIntent, signature/`applicationId`/`userId` checks, HTTPS through Tailscale Funnel |
 | Fail-closed allowlist | First real request returned `403 userId is not allowed`; after adding the real `userId`, the same launch succeeded |
@@ -254,55 +255,72 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 | OpenCode 2.x via ACP | `opencode acp` produced `session_bound` + `completed` for a real prompt; the bridge used the ACP driver, not the v1 HTTP driver |
 | Local admin API | `GET /api/status` returned `401` without the bearer token and `200` with it |
 
-### OpenCode notes from the verified run
+### OpenCode 1.x and 2.x
 
-- The native `opencode` driver expects the **OpenCode 1.x HTTP + SSE API** (`/session`, `/event`, `/prompt_async`, `/global/health`). OpenCode **2.x** returns the web UI HTML on `/global/health` and `/session`, and its v2 API under `/api/*` requires authentication (401 without it). See issue **#3**.
-- The verified 2.x path is the **ACP driver** with `opencode acp`.
-- A project-local `opencode.json` selected a paid model; the default free model failed with a “free endpoints may train on request data” privacy error:
-  ```json
-  {
-    "$schema": "https://opencode.ai/config.json",
-    "model": "opencode-go/deepseek-v4.1-flash",
-    "instructions": ["AGENTS.md"]
-  }
-  ```
-- Bridge config for the verified ACP path (partial config; merge into `config.json`):
+The native `opencode` driver now supports both generations from one agent entry:
 
-  ```json
-  {
-    "agents": {
-      "opencode": {
-        "driver": "acp",
-        "displayName": "OpenCode",
-        "aliases": ["opencode", "open code"],
-        "enabled": true,
-        "securityMode": "read-only",
-        "driverConfig": {
-          "command": "opencode",
-          "args": ["acp"],
-          "initTimeoutMs": 20000,
-          "healthcheckArgs": ["--version"]
-        }
-      }
-    },
-    "workspaces": {
-      "test": {
-        "path": "/path/to/workspace",
-        "displayName": "Test Workspace",
-        "aliases": ["test"],
-        "defaultAgentId": "opencode"
-      }
-    },
-    "defaults": {
-      "agentId": "opencode",
-      "workspaceId": "test",
+- It runs `<opencodeBinary> --version` (no shell, short timeout) and enforces **OpenCode 1.x >= `1.18.31`** or **2.x >= `2.0.14`**.
+- **1.x** keeps the HTTP + SSE flow (`/session`, `/event`, `/prompt_async`, `/global/health`).
+- **2.x** is delegated to the existing ACP driver as `<binary> acp`, with `OPENCODE_CLIENT=acp` and `OPENCODE_ENABLE_QUESTION_TOOL=false`.
+- `version: "auto"` follows the detected major; explicit `version`/`transport` conflicts fail closed (`OPENCODE_VERSION_MISMATCH` / `OPENCODE_TRANSPORT_MISMATCH`).
+- `opencode2` is supported as an `opencodeBinary` alias, without duplicating the driver.
+- Detection runs on the bridge host, so the selected `opencodeBinary` must be installed locally (even when `baseUrl` points at a remote OpenCode 1.x server). For a remote-only setup, point `opencodeBinary` at a local binary matching the server version or use the dedicated `acp` agent config instead.
+
+Example for OpenCode 1.x (HTTP):
+
+```json
+{
+  "agents": {
+    "opencode": {
+      "driver": "opencode",
+      "displayName": "OpenCode",
+      "aliases": ["opencode", "open code"],
+      "enabled": true,
       "securityMode": "read-only",
-      "jobTimeoutMs": 120000
+      "driverConfig": {
+        "opencodeBinary": "opencode",
+        "version": "auto",
+        "transport": "auto",
+        "baseUrl": "http://127.0.0.1:4096"
+      }
     }
   }
-  ```
+}
+```
 
-- A workspace `AGENTS.md` with “do not greet or introduce yourself” removed the model's repetitive “Hello! I’m here…” preamble. The generic fix belongs in `VoiceFormatter` and is tracked separately.
+Example for OpenCode 2.x (ACP, installed through the `opencode2` alias):
+
+```json
+{
+  "driverConfig": {
+    "opencodeBinary": "opencode2",
+    "version": "auto",
+    "transport": "auto",
+    "env": {},
+    "acpInitTimeoutMs": 20000
+  }
+}
+```
+
+`doctor` prints the resolved decision, for example:
+
+```text
+[PASS] driver:opencode: binary=opencode2, version=2.0.14, transport=acp; OpenCode 2.0.14 selected ACP (auto for OpenCode 2.x); ACP initialize handshake succeeded
+```
+
+**Model selection:** ACP does not accept model/agent flags from the bridge. OpenCode reads them from the project or global `opencode.json`. Use a paid model to avoid the free-model privacy refusal:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "instructions": ["AGENTS.md"]
+}
+```
+
+If the free model is used, OpenCode returns *“Free models may train on request data”*. The bridge maps this to `OPENCODE_FREE_MODEL_REFUSED`, speaks a localized explanation, and the technical message tells you to configure a paid model in `opencode.json`. Other provider rate limits, quotas and budgets map to `OPENCODE_PROVIDER_LIMIT` and ask you to retry later and check your plan/credits.
+
+The v2 ACP dialect is intentionally minimal for voice: it handles the `session/load` other-folder refusal, retry metadata, provider quota/rate-limit errors and unknown notifications. Child sessions, compaction, per-config-dir instructions and model discovery are out of scope: they are chat/UI features without value for headless voice turns. Their notifications are ignored safely.
 
 ---
 
@@ -313,7 +331,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 - **Local admin API:** optional bearer token using `timingSafeEqual`; without a token, any local process can read job prompts/results.
 - **No shell injection:** every subprocess driver uses `spawn(command, args, { shell: false })` with explicit argument arrays. Voice transcripts are never interpolated into a shell string.
 - **Phase 1 policy:** `read-only` and `auto` execute; `confirm-write` is blocked with `POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1`. Driver `needs_approval` events fail closed and cancel the job.
-- **Read-only caveat:** enforcement is per driver. `claude-code` uses `--permission-mode plan`; `acp` allows read/search/think and rejects writes with `needs_approval`; `opencode` rejects permission requests; `generic-cli` does not enforce read-only by itself and must be configured with an appropriate command/template.
+- **Read-only caveat:** enforcement is per driver. `claude-code` uses `--permission-mode plan`; `acp` allows read/search/think and rejects writes with `needs_approval`; `opencode` 1.x rejects permission requests and 2.x uses the ACP permission path; `generic-cli` does not enforce read-only by itself and must be configured with an appropriate command/template.
 - **Never expose agent ports or `/api/*`:** only the public webhook sits behind the tunnel.
 
 ---
@@ -326,7 +344,7 @@ pnpm test:watch      # watch mode
 ```
 
 - `core`: config fail-closed cases, SQLite migrations/crash recovery/session isolation, router matching/ambiguity, leading-agent parsing (ES/EN, connectors, common-word negatives), policy, JobManager sync/async/timeout/cancel, launch/new-conversation reset, lazy session TTL, VoiceFormatter.
-- `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio, OpenCode SSE test server, generic-cli shell-injection checks.
+- `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio (including `session/load` fallback, retry metadata, unknown notifications and provider quota/free-model errors), OpenCode 1.x SSE test server + 2.x fake ACP process + version/transport matrix, generic-cli shell-injection checks.
 - `alexa-skill`: verifier (401/403, `Signature-256`), every request/intent fixture (Launch, 11 intents, SessionEnded) in ES-MX/ES-ES/EN-US, agent-parsing handler behavior, skill-package structural checks (no slot samples, SearchQuery alone, NewConversationIntent).
 - `bridge-server`: Fastify `inject()` tests for `/healthz`, `/alexa`, `/api/*`, bearer auth, listener lifecycle.
 - `cli`: `init` permissions/config, `doctor` read-only behavior, `start` wiring, `main`/commander parsing.
@@ -337,8 +355,8 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 
 ## Known Issues / Limitations
 
-- **#3 — OpenCode 1.x vs 2.x.** The native `opencode` driver targets 1.x. OpenCode 2.x uses `/api/*` with auth and a different ACP dialect. The verified 2.x path is `acp` + `opencode acp`. Orca's approach (separate `opencode`/`opencode2` launch specs, version floors, ACP dialect, config-dir instructions) is summarized in the issue. This is still open.
 - **#2 — fixed.** All three interaction models now build without slot-level samples and keep `AMAZON.SearchQuery` alone; the structural test enforces it.
+- **#3 — fixed.** The native `opencode` driver detects 1.x/2.x, keeps HTTP+SSE for 1.x, delegates 2.x to ACP, and `doctor` reports binary/version/transport conflicts. The v2 dialect is limited to `session/load` fallback, retries and quota/rate-limit errors; child sessions, compaction, config-dir instructions and model discovery are intentionally out of scope.
 - **#4 — fixed.** `LaunchRequest` resets agent sessions while keeping the last result available, `NewConversationIntent` clears session and last-job state, and `sessions.ttlMs` provides lazy expiry.
 - Phase 1 intentionally does **not** implement: codex/hermes drivers, verbal PIN, Level-1 LLM summaries, progressive responses, outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair`.
 - `skill.json` still contains the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder; `init` copies it but does not replace the endpoint.
@@ -354,7 +372,7 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - Alexa HTTPS endpoint with signature/`applicationId`/`userId` verification.
 - Wait-with-Budget + `StatusIntent` / `ResultIntent` / `CancelIntent`.
 - Router with aliases and active context.
-- `acp`, `claude-code`, `opencode` (1.x HTTP), `generic-cli` drivers.
+- `acp`, `claude-code`, `opencode` (1.x HTTP / 2.x ACP auto-detected), `generic-cli` drivers.
 - Deterministic `VoiceFormatter`.
 - `skill-package/` templates, `init`, `start`, `doctor`.
 
@@ -380,4 +398,4 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - [docs/reviews/](./docs/reviews/) — code review reports.
 - [alexa-agentes-guia.md](./alexa-agentes-guia.md) — initial research notes and Alexa limits.
 - [`stablyai/orca`](https://github.com/stablyai/orca) — multi-agent orchestration and ACP/OpenCode reference.
-- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics). Open: [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x).
+- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics).

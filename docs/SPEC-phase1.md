@@ -624,6 +624,7 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
   3. Inspect `result.agentCapabilities`:
      - If `input.externalSessionId` and `agentCapabilities?.sessionCapabilities?.resume`: call `session/resume` `{ sessionId: input.externalSessionId, cwd }`.
      - Else if `input.externalSessionId` and `agentCapabilities?.loadSession`: call `session/load` `{ sessionId: input.externalSessionId, cwd, mcpServers }`.
+       - If the agent answers `-32602` with `error.data === { sessionId, cwd }` (OpenCode 2.x refuses a session from another folder), the session is not resumable here: fall through to `session/new` without emitting an error or a binding for the old session.
      - Else: call `session/new` `{ cwd: resolvedAbsoluteCwd, mcpServers }` -> emit `{ type: "session_bound", externalSessionId: res.sessionId }`.
      - Note: All paths sent in ACP params MUST be absolute (`path.resolve(input.cwd ?? process.cwd())`).
   4. Send `session/prompt` request: `{ sessionId, prompt: [{ type: "text", text: input.prompt }] }`.
@@ -631,6 +632,8 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
      - `session/update`:
        - `update.sessionUpdate === "agent_message_chunk"` (or text content chunk): append text to output buffer.
        - `update.sessionUpdate === "tool_call"` or `"tool_call_update"`: emit `{ type: "progress", toolName: update.title ?? update.kind, summary: update.title ?? "Running tool" }`.
+       - `update.sessionUpdate === "session_info_update"` with `_meta["opencode/retry"]` (non-null): emit a short retry `progress` event. Other OpenCode metadata is ignored.
+     - Unknown notification methods and unknown `sessionUpdate` values are ignored safely (no `error` event, no process failure).
   6. Handle server-to-client **requests** (`id !== undefined`):
      - `session/request_permission`:
        - If `input.securityMode === "auto"`: respond choosing the first `allow_once` or `allow_always` option (`{ outcome: { outcome: "selected", optionId } }`).
@@ -641,34 +644,52 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
   7. On `session/prompt` response:
      - `stopReason === "end_turn"` -> emit `{ type: "completed", rawText: accumulatedText }`.
      - `stopReason === "cancelled"` -> emit `{ type: "error", code: "ACP_CANCELLED", message: "Turn cancelled", recoverable: true }`.
+     - Provider limit failures (`provider.rate-limit`, `provider.quota`, `provider.free-limit`, `provider.budget-limit`, `provider.model-budget-limit`, `provider.chatgpt-limit`, `provider.go-limit`) -> emit `{ type: "error", code: "OPENCODE_PROVIDER_LIMIT" | "OPENCODE_FREE_MODEL_REFUSED", recoverable: true, message }` with an actionable retry/plan/credits hint. Free-model training refusals use `OPENCODE_FREE_MODEL_REFUSED` and point at a paid model in `opencode.json`.
      - Other `stopReason` (`max_tokens`, `refusal`, etc.) -> emit `{ type: "completed", rawText: accumulatedText || ("Stopped: " + stopReason) }`.
-  8. On `handle.cancel()`: send JSON-RPC notification `{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }`, wait `1500 ms`, then `SIGTERM` -> `SIGKILL`. Close child process after turn ends.
-- **`healthcheck`:** Verify `command` binary is executable / resolvable (e.g., `command -v` / `fs.access` or quick `initialize` + immediate exit if `--version` isn't standard across ACP binaries; let's specify configurable `healthcheckArgs?: string[]`, defaulting to checking binary exists in `PATH` or filesystem + executable bit).
+  8. **OpenCode 2.x dialect scope (minimal):** `session/load` other-folder refusal, retry metadata and provider quota/rate-limit errors are supported. Child sessions (`opencode/session/child_update`), compaction (`opencode/compaction`), config-dir instruction delivery and model discovery are explicitly **out of scope**: they are chat/UI features with no value for headless voice turns. Unknown metadata/notifications from those features must be ignored safely.
+  9. On `handle.cancel()`: send JSON-RPC notification `{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }`, wait `1500 ms`, then `SIGTERM` -> `SIGKILL`. Close child process after turn ends.
+- **`healthcheck`:** Verify `command` binary is executable / resolvable (e.g., `command -v` / `fs.access` or quick `initialize` + immediate exit if `--version` isn't standard across ACP binaries; let's specify configurable `healthcheckArgs?: string[]`, defaulting to checking binary exists in `PATH` or filesystem + executable bit). The reusable `initializeAcp()` helper performs a bounded `initialize` handshake and always terminates the child; OpenCode 2.x uses it for its healthcheck.
 
 ### 4.5 `opencode` Driver (`src/opencode/`)
 
-HTTP + SSE client for `opencode serve` (local or remote over HTTPS/Tailscale) implemented via injectable `fetch` (defaulting to global `fetch`) for 100% unit-testability without live OpenCode processes.
+One driver, two transports: **HTTP + SSE for OpenCode 1.x** and the existing **ACP driver for OpenCode 2.x** (`<binary> acp`). The driver detects the installed version and selects the transport before touching the network, so 2.x is never silently called through the obsolete 1.x HTTP API.
 
 - **Config Schema (`OpenCodeConfigSchema`):**
-  - `baseUrl`: `string` URL (default `"http://127.0.0.1:4096"`)
-  - `directory`: `string` optional (passed as `?directory=...` query param or `x-opencode-directory` header)
-  - `auth`: `{ username?: string; password?: string; bearerToken?: string }` optional
-  - `agent`: `string` optional
-  - `model`: `{ providerID: string; modelID: string }` optional
-- **Capabilities:** `{ streaming: true, resumeSession: true, cancel: true, readOnlyFlag: false, approvalGate: true }`.
+  - `baseUrl`: `string` URL (default `"http://127.0.0.1:4096"`, HTTP transport only)
+  - `directory`: `string` optional (HTTP `x-opencode-directory` header; ACP uses the workspace `cwd`)
+  - `auth`: `{ username?: string; password?: string; bearerToken?: string }` optional (HTTP only)
+  - `agent`: `string` optional (HTTP only)
+  - `model`: `{ providerID: string; modelID: string }` optional (HTTP only)
+  - `opencodeBinary`: `string` default `"opencode"`; accepts the installer's `opencode2` 2.x alias.
+  - `version`: `"auto" | "1" | "2"` default `"auto"`.
+  - `transport`: `"auto" | "http" | "acp"` default `"auto"`.
+  - `env`: `Record<string, string>` optional extra env for the ACP subprocess.
+  - `acpInitTimeoutMs`: `number` int positive default `10000` for ACP launch/healthcheck.
+- **Version detection (`src/opencode/version.ts`):** run `<opencodeBinary> --version` (`shell: false`, 3000 ms timeout), parse local semver including `v` prefixes and prereleases, and compare without an external dependency. Floors: **1.x >= `1.18.31`**, **2.x >= `2.0.14`**. Missing/unknown/below-floor versions fail closed.
+- **Transport matrix (implemented in `selection.ts`):**
+
+  | `version` | Installed | `transport` | Result |
+  |---|---|---|---|
+  | `auto` | 1.x | `auto` | HTTP+SSE |
+  | `auto` | 2.x | `auto` | ACP |
+  | `1` | 1.x | `auto` / `http` | HTTP+SSE |
+  | `1` | 1.x | `acp` | ACP |
+  | `1` | 2.x | any | `OPENCODE_VERSION_MISMATCH` |
+  | `2` | 1.x | any | `OPENCODE_VERSION_MISMATCH` |
+  | any | 2.x | `http` | `OPENCODE_TRANSPORT_MISMATCH` |
+  | any | any supported | `acp` | ACP |
+
+  The selection result is `{ binary, version, major, transport, reason }` and is reused by `doctor` and logs.
 - **Execution Flow:**
-  1. If no `input.externalSessionId`: `POST {baseUrl}/session` -> parse `{ id }` -> emit `{ type: "session_bound", externalSessionId: id }`.
-  2. Connect SSE stream `GET {baseUrl}/event` with `AbortController` BEFORE dispatching the prompt. Wait until SSE response headers (`200 text/event-stream`) are established (up to `5000 ms`).
-  3. Dispatch prompt asynchronously: `POST {baseUrl}/session/{sessionId}/prompt_async` with body `{ parts: [{ type: "text", text: input.prompt }], ...(model ? { model } : {}), ...(agent ? { agent } : {}) }` (fallback to `/message` if server returns `404` for `/prompt_async`? No — keep explicit and clean: use `/prompt_async` as primary, or document exact OpenCode v1 endpoints `/session/:id/prompt_async` & `/session/:id/abort` & `/session/:id/permissions/:permId`).
-  4. Consume SSE `data:` JSON frames filtered by matching `sessionID`:
-     - `message.part.updated`: if `part.type === "text"`, track latest text by `part.id` (filtering assistant role where available); if `part.type === "tool"`, emit `{ type: "progress", toolName: part.tool, summary: "Tool: " + part.tool }`.
-     - `permission.updated` (or `permission.asked`):
-       - If `input.securityMode === "auto"`: `POST {baseUrl}/session/{sessionId}/permissions/{permissionId}` with `{ response: "once" }`.
-       - If `input.securityMode === "read-only"`: `POST .../permissions/{permissionId}` with `{ response: "reject" }` and emit `{ type: "needs_approval", approvalId: permissionId, summary: permission.title ?? "Permission requested" }`.
-     - `session.idle`: emit `{ type: "completed", rawText: assembledText }`, close SSE `AbortController`.
-     - `session.error`: emit `{ type: "error", code: "OPENCODE_SESSION_ERROR", message: errorMessage, recoverable: false }`, close SSE `AbortController`.
-  5. `handle.cancel()`: abort SSE `AbortController` and `POST {baseUrl}/session/{sessionId}/abort`.
-- **`healthcheck`:** `GET {baseUrl}/global/health` (fallback `GET {baseUrl}/session`) with `3000 ms` timeout + auth headers.
+  1. Parse config and run version detection; reject unsupported versions/conflicts with a stable code.
+  2. **HTTP (1.x):** existing flow: `POST /session` -> bind; `GET /event` with `AbortController` and `text/event-stream` validation; `POST /session/{id}/prompt_async`; SSE `message.part.updated` text/tool handling, `permission.updated`/`permission.asked`, `session.idle`, `session.error`; cancel via SSE abort + `POST /session/{id}/abort`. A `200 text/html` response or a `401/403` is reported as `OPENCODE_TRANSPORT_MISMATCH` / `OPENCODE_HTTP_AUTH_FAILED`, never treated as success.
+  3. **ACP (2.x or `transport: "acp"`):** delegate to the existing `AcpDriver` with `command = opencodeBinary`, `args = ["acp"]`, and mandatory env `OPENCODE_CLIENT=acp`, `OPENCODE_ENABLE_QUESTION_TOOL=false` (user `env` cannot override those). No model/agent flags are passed: OpenCode ACP reads the model from the project/global `opencode.json`. Cancel, permissions, process termination and the v2 dialect behavior are exactly the ACP driver's.
+- **`healthcheck`:**
+  - 1.x: `GET {baseUrl}/global/health` (fallback `GET {baseUrl}/session`) with `3000 ms` timeout, auth headers and content-type validation.
+  - 2.x: bounded ACP `initialize` handshake (max 5000 ms) with clean child termination. Missing binaries return an actionable detail.
+- **Stable error codes:** `OPENCODE_VERSION_UNSUPPORTED`, `OPENCODE_VERSION_MISMATCH`, `OPENCODE_TRANSPORT_MISMATCH`, `OPENCODE_BINARY_NOT_FOUND`, `OPENCODE_HTTP_AUTH_FAILED`, `OPENCODE_PROVIDER_LIMIT`, `OPENCODE_FREE_MODEL_REFUSED`. Alexa speech is localized (ES/EN) by the core; logs keep the technical English message.
+- **Out of scope for the v2 dialect:** child sessions, compaction, per-config-dir instruction files and model discovery. They are chat/UI concepts with no value for headless voice turns; their notifications are ignored safely.
+- **Capabilities:** `{ streaming: true, resumeSession: true, cancel: true, readOnlyFlag: false, approvalGate: true }`.
 
 ### 4.6 `generic-cli` Driver (`src/generic-cli/`)
 
@@ -823,7 +844,7 @@ Checks in order and reports pass/warn/fail per check:
 2. Config file exists and passes `BridgeConfigSchema`.
 3. Security checks: `devBypassSignature === false`, `allowedUserIds.length > 0`, `localApi.host` is loopback, no enabled agent uses `confirm-write` (warn/fail for Phase 1).
 4. SQLite DB opens, is writable, and passes `SELECT 1`.
-5. Each enabled agent's `driver.healthcheck()` result.
+5. Each enabled agent's `driver.healthcheck()` result. For OpenCode, additionally print the detected binary, version, selected transport and any `version`/`transport` conflict; a version below the floor is a warning, not a hard failure. Disabled OpenCode agents are not probed.
 Exits `0` if all required checks pass, `1` if any check fails.
 
 ---
@@ -835,7 +856,7 @@ Every package MUST include Vitest tests runnable offline with `pnpm test` (no Ec
 | Package | Required Test Coverage |
 |---|---|
 | `core` | Config Zod validation (fail-closed empty allowlist, `devBypassSignature` in prod, non-loopback `localApi.host`, `sessions.ttlMs` bounds/defaults); `SqliteStore` migrations + crash recovery + session uniqueness + per-user session clearing isolation + `clearLastJob` leaving jobs intact; `AgentWorkspaceResolver` exact/alias/fuzzy STT matching + ambiguity + context fallback; `extractAgentHint` ES/EN connectors, commas, multi-word aliases, common-word negatives, clean prompt and untouched fallback; `PolicyEngine` `read-only`/`auto`/`confirm-write` fail-closed; `JobManager` sync `<5s`, async `>5s`, concurrent job rejection, `needs_approval` fail-closed cancel, `cancel()`, timeout, launch/new-conversation reset, `ResultIntent` after launch, lazy session TTL; `VoiceFormatter` markdown/code/URL/path stripping + truncation. |
-| `drivers` | `claude-code` with mock Node fixture script emitting NDJSON (`session_bound`, tool `progress`, `result`, error exit, `cancel` SIGTERM); `acp` with mock Node stdio JSON-RPC fixture (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/request_permission` under `read-only` vs `auto`, `session/cancel`); `opencode` against an ephemeral `http.createServer` SSE test server (`session` create, SSE stream, `permission.updated`, `session.idle`, `abort`); `generic-cli` text & JSON extraction + verification that shell metacharacters like `$(whoami); rm -rf` in `prompt` are passed literally (`shell: false`) without shell execution. |
+| `drivers` | `claude-code` with mock Node fixture script emitting NDJSON (`session_bound`, tool `progress`, `result`, error exit, `cancel` SIGTERM); `acp` with mock Node stdio JSON-RPC fixture (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/request_permission` under `read-only` vs `auto`, `session/cancel`, `session/load` fallback, retry metadata, unknown notifications, provider quota/free-model errors); `opencode` version detection + transport matrix (1.x/2.x/unknown/missing/`opencode2`) plus an ephemeral `http.createServer` SSE test server for 1.x and a fake ACP process for 2.x (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission`); `generic-cli` text & JSON extraction + verification that shell metacharacters like `$(whoami); rm -rf` in `prompt` are passed literally (`shell: false`) without shell execution. |
 | `alexa-skill` | `AskSdkAlexaVerifier` unit tests (missing headers `401`, wrong `applicationId` `403`, unlisted `userId` `403`, `devBypassSignature` blocked in `NODE_ENV=production`, valid verified path via mocked verifier); handler tests for every request/intent type (including `NewConversationIntent`) using ASK `RequestEnvelope` JSON fixtures in `es-ES`, `es-MX` and `en-US`; leading-agent parsing leaves only the clean prompt; `LaunchRequest` calls the session reset; `skill-package/*.json` structural validation across the three locales (no slot-level samples, `AMAZON.SearchQuery` always alone, carrier phrases, `NewConversationIntent` present). |
 | `bridge-server` | Fastify `inject()` tests on `publicApp` (`GET /healthz`, `POST /alexa` rawBody preservation, `401`/`403`/`200` full round-trip with fake driver) and `localApp` (`GET /api/status`, `GET /api/jobs`, `GET /api/jobs/:id`, `POST /api/jobs/:id/cancel`, `GET /api/drivers/health`, optional bearer token check). |
 | `cli` | `init --non-interactive` creating config with `0600` perms and `skill-package/`; `doctor` passing against valid temp config + fake `generic-cli` binary and failing on missing/invalid config. |
