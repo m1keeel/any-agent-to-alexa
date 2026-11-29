@@ -2,7 +2,7 @@
 
 This document defines the architecture, locked-in design decisions, interfaces, and engineering conventions for **`any-agent-to-alexa`**. Any coding agent (Claude Code, Codex, OpenCode, Hermes, Antigravity, etc.) working on this repository should treat this file as the primary architectural source of truth.
 
-> **Current Repository State:** Bootstrap / specification stage. No application code has been written yet. [alexa-agentes-guia.md](./alexa-agentes-guia.md) holds the initial background research (in Spanish); this file and [README.md](./README.md) hold the finalized target architecture.
+> **Current Repository State:** **Phase 1 (MVP) is implemented** in `packages/` and the main flow has been verified end-to-end with a real Alexa skill (signature/`applicationId`/`userId` verification, Wait-with-Budget, SQLite job/session persistence, and OpenCode 2.x via the ACP driver). Phase 2–4 are not implemented. See [README.md](./README.md) for verified flows and the open issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (Alexa interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), and [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics). [alexa-agentes-guia.md](./alexa-agentes-guia.md) holds the initial background research (in Spanish); this file and [README.md](./README.md) hold the architecture and current status.
 
 ---
 
@@ -166,7 +166,9 @@ export interface AgentDriver {
 
 ## 7. Phased Delivery Plan
 
-- **Phase 1 (MVP):** Monorepo scaffold, `core` (Router, JobManager, Wait-with-Budget, SQLite, Level-0 `VoiceFormatter`), `drivers` (`acp`, `claude-code`, `opencode`, `generic-cli`), `alexa-skill` (direct HTTPS endpoint + `skill-package/`), `bridge-server`, `cli` (`init`, `start`, `doctor`).
+- **Phase 1 (MVP) — implemented:** Monorepo scaffold, `core` (Router, JobManager, Wait-with-Budget, SQLite, Level-0 `VoiceFormatter`), `drivers` (`acp`, `claude-code`, `opencode`, `generic-cli`), `alexa-skill` (direct HTTPS endpoint + `skill-package/`), `bridge-server`, `cli` (`init`, `start`, `doctor`).
+  - **Verified E2E:** build/typecheck/214 tests, local synthetic Alexa request, real Alexa skill through Tailscale Funnel, `403` fail-closed allowlist then successful launch, Wait-with-Budget pending + `ResultIntent`, and OpenCode 2.x through `opencode acp`.
+  - **Known gaps:** the current interaction models are not directly buildable in the Alexa console ([#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2)); the native `opencode` HTTP driver targets 1.x, while 2.x works via ACP ([#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3)); `LaunchRequest` does not reset the agent session, so unrelated asks can inherit context ([#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4)).
 - **Phase 2:** `codex` + `hermes`/`http-agent` drivers, verbal PIN confirmation gate + per-agent/project policy enforcement, live tool-progress narration, optional Level-1 LLM `VoiceFormatter`.
 - **Phase 3:** Outbound notifications (Telegram / ntfy) + `alexa-mcp` server for reverse `Agent → Alexa` control.
 - **Phase 4:** Optional Relay server + OAuth 2.0 Account Linking for a universal published Alexa Skill.
