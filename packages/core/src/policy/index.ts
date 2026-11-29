@@ -27,10 +27,6 @@ export function resolveEffectiveSecurityMode(
   return config.defaults.securityMode ?? "read-only";
 }
 
-/**
- * Phase 1 fails closed for `confirm-write`: the verbal PIN gate arrives in
- * Phase 2, so no write-capable target may execute without approval support.
- */
 export function assertPhase1PolicyAllowed(mode: SecurityMode): void {
   if (mode === "confirm-write") {
     throw new PolicyError(

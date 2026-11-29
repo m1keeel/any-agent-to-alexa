@@ -1,8 +1,5 @@
 /**
  * Normalized domain and driver contracts shared across the bridge.
- *
- * These types mirror `docs/SPEC-phase1.md` §3.1 exactly and are the only
- * coupling point between `core`, `drivers` and `alexa-skill`.
  */
 
 export type SecurityMode = "read-only" | "confirm-write" | "auto";
