@@ -123,6 +123,12 @@ export interface AgentHintParseResult {
   prompt: string;
 }
 
+/** Outcome of clearing conversation state for one Alexa user. */
+export interface ConversationResetResult {
+  sessionsCleared: number;
+  lastJobCleared: boolean;
+}
+
 export interface BridgeGateway {
   ask(input: AskBridgeInput): Promise<AskBridgeResult>;
   switchContext(input: SwitchContextInput): Promise<SwitchContextResult>;
@@ -134,6 +140,16 @@ export interface BridgeGateway {
    * transcript and returns the cleaned prompt for the agent.
    */
   parseAgentPrompt(transcript: string): AgentHintParseResult;
+  /**
+   * Called on `LaunchRequest`. Clears the user's agent sessions when
+   * `sessions.resetOnLaunch` is enabled, preserving `lastJobId`.
+   */
+  startConversation(userId: string): Promise<ConversationResetResult>;
+  /**
+   * Called on `NewConversationIntent`. Clears the user's agent sessions and
+   * `lastJobId` without deleting jobs or stored results.
+   */
+  newConversation(userId: string): Promise<ConversationResetResult>;
 }
 
 export type JobStatus =
@@ -169,6 +185,14 @@ export interface UserContextRecord {
   activeAgentId: string | null;
   activeWorkspaceId: string | null;
   lastJobId: string | null;
+  updatedAt: string;
+}
+
+export interface SessionRecord {
+  userId: string;
+  agentId: string;
+  workspaceId: string;
+  externalSessionId: string;
   updatedAt: string;
 }
 

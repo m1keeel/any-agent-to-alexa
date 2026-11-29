@@ -103,8 +103,12 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return requestType(input) === "LaunchRequest";
     },
-    handle(input): Response {
+    async handle(input): Promise<Response> {
       const strings = stringsForLocale(localeOf(input, defaultLocale));
+      // LaunchRequest starts a new Alexa conversation. Depending on config,
+      // the gateway clears stored agent sessions but keeps the last job so
+      // "read me the result" still works after re-opening the skill.
+      await gateway.startConversation(userIdOf(input));
       return respond(input, strings.welcome, strings.welcomeReprompt);
     },
   };
@@ -124,6 +128,18 @@ export function createSkillHandlers(
     },
     handle(input): Promise<Response> {
       return switchContext(input, gateway, defaultLocale);
+    },
+  };
+
+  const newConversationHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "NewConversationIntent";
+    },
+    async handle(input): Promise<Response> {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      // Explicit reset: forget the agent session and the last-job pointer.
+      await gateway.newConversation(userIdOf(input));
+      return respond(input, strings.newConversation);
     },
   };
 
@@ -220,6 +236,7 @@ export function createSkillHandlers(
     launchHandler,
     askHandler,
     switchHandler,
+    newConversationHandler,
     statusHandler,
     resultHandler,
     cancelHandler,

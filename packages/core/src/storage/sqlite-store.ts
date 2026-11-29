@@ -7,6 +7,7 @@ import type {
   JobStatus,
   PendingApprovalRecord,
   SecurityMode,
+  SessionRecord,
   UserContextRecord,
 } from "../contracts/index.js";
 
@@ -355,12 +356,34 @@ export class SqliteStore {
   // -------------------------------------------------------------------------
 
   getSession(userId: string, agentId: string, workspaceId: string): string | null {
+    return this.getSessionRecord(userId, agentId, workspaceId)?.externalSessionId ?? null;
+  }
+
+  /**
+   * Returns the stored agent session together with its last activity time so
+   * callers can apply a lazy TTL without a background timer.
+   */
+  getSessionRecord(
+    userId: string,
+    agentId: string,
+    workspaceId: string
+  ): SessionRecord | null {
     const row = this.db
       .prepare(
-        "SELECT external_session_id FROM sessions WHERE user_id = ? AND agent_id = ? AND workspace_id = ?"
+        `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
+           FROM sessions
+          WHERE user_id = ? AND agent_id = ? AND workspace_id = ?`
       )
       .get(userId, agentId, workspaceId);
-    return row === undefined ? null : text(row["external_session_id"]);
+    return row === undefined
+      ? null
+      : {
+          userId: String(row["user_id"]),
+          agentId: String(row["agent_id"]),
+          workspaceId: String(row["workspace_id"]),
+          externalSessionId: String(row["external_session_id"]),
+          updatedAt: String(row["updated_at"]),
+        };
   }
 
   upsertSession(
@@ -378,6 +401,20 @@ export class SqliteStore {
                        updated_at = excluded.updated_at`
       )
       .run(userId, agentId, workspaceId, externalSessionId, this.now());
+  }
+
+  /** Deletes every stored agent session belonging to one Alexa user. */
+  clearSessionsForUser(userId: string): number {
+    const result = this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+    return Number(result.changes);
+  }
+
+  /** Deletes one concrete agent session mapping. */
+  clearUserSession(userId: string, agentId: string, workspaceId: string): boolean {
+    const result = this.db
+      .prepare("DELETE FROM sessions WHERE user_id = ? AND agent_id = ? AND workspace_id = ?")
+      .run(userId, agentId, workspaceId);
+    return Number(result.changes) > 0;
   }
 
   // -------------------------------------------------------------------------
@@ -423,6 +460,21 @@ export class SqliteStore {
                        updated_at = excluded.updated_at`
       )
       .run(userId, activeAgentId, activeWorkspaceId, lastJobId, this.now());
+  }
+
+  /**
+   * Clears the pointer to the last job without deleting the job row or its
+   * stored result. Returns `true` when a non-null pointer was cleared.
+   */
+  clearLastJob(userId: string): boolean {
+    const context = this.getUserContext(userId);
+    if (context === null || context.lastJobId === null) {
+      return false;
+    }
+    this.db
+      .prepare("UPDATE user_context SET last_job_id = NULL, updated_at = ? WHERE user_id = ?")
+      .run(this.now(), userId);
+    return true;
   }
 
   // -------------------------------------------------------------------------

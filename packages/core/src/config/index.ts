@@ -85,6 +85,22 @@ const VoiceConfigSchema = z.object({
   includePromptHint: z.boolean().default(true),
 });
 
+/** 30 days, in milliseconds. Long-lived agent sessions may be resumed until then. */
+export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const SessionsConfigSchema = z.object({
+  /**
+   * Clears the user's stored agent sessions on every `LaunchRequest`.
+   * `lastJobId` is intentionally preserved so `ResultIntent` keeps working.
+   */
+  resetOnLaunch: z.boolean().default(true),
+  /**
+   * Maximum inactivity for a stored agent session, in milliseconds.
+   * `0` disables expiry. Checked lazily when a job resolves its session.
+   */
+  ttlMs: z.number().int().min(0).max(SESSIONS_TTL_MAX_MS).default(0),
+});
+
 export const BridgeConfigSchema = z
   .object({
     version: z.literal(1),
@@ -94,6 +110,7 @@ export const BridgeConfigSchema = z
     storage: StorageConfigSchema.default({}),
     defaults: DefaultsConfigSchema.default({}),
     voice: VoiceConfigSchema.default({}),
+    sessions: SessionsConfigSchema.default({}),
     agents: z.record(AgentConfigSchema),
     workspaces: z.record(WorkspaceConfigSchema).default({}),
   })
@@ -152,6 +169,7 @@ export type BridgeConfig = z.infer<typeof BridgeConfigSchema>;
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
 export type AlexaConfig = z.infer<typeof AlexaConfigSchema>;
+export type SessionsConfig = z.infer<typeof SessionsConfigSchema>;
 
 export const DEFAULT_CONFIG_PATH = "~/.any-agent-alexa/config.json";
 

@@ -18,6 +18,8 @@ function setup(options: {
   driver: AgentDriver;
   syncBudgetMs?: number;
   jobTimeoutMs?: number;
+  sessions?: { resetOnLaunch?: boolean; ttlMs?: number };
+  storeNow?: () => string;
   configure?: (input: Record<string, unknown>) => void;
 }): { manager: JobManager; store: SqliteStore; config: BridgeConfig } {
   const config = makeConfig((input) => {
@@ -27,9 +29,15 @@ function setup(options: {
       securityMode: "read-only",
       jobTimeoutMs: options.jobTimeoutMs ?? 5000,
     };
+    if (options.sessions !== undefined) {
+      input["sessions"] = options.sessions;
+    }
     options.configure?.(input);
   });
-  const store = new SqliteStore(":memory:");
+  const store = new SqliteStore(
+    ":memory:",
+    options.storeNow !== undefined ? { now: options.storeNow } : {}
+  );
   const resolver = new AgentWorkspaceResolver(config, store);
   const manager = new JobManager({
     config,
@@ -205,6 +213,41 @@ describe("JobManager", () => {
     expect(cancelCalls).toBeGreaterThan(0);
   });
 
+  it("fails closed when the transcript names a disabled agent", async () => {
+    let startCalls = 0;
+    const driver = fakeDriver(async (_input, emit) => {
+      startCalls += 1;
+      emit({ type: "completed", rawText: "should not run" });
+      return handle();
+    });
+    const { manager } = setup({
+      driver,
+      configure: (input) => {
+        const agents = input["agents"] as Record<string, Record<string, unknown>>;
+        agents["offline"] = {
+          driver: "generic-cli",
+          displayName: "Offline Agent",
+          aliases: ["offline"],
+          enabled: false,
+          driverConfig: {},
+        };
+      },
+    });
+
+    const parsed = manager.parseAgentPrompt("Offline Agent, check the tests");
+    expect(parsed).toEqual({ agentHint: "offline", prompt: "check the tests" });
+
+    const result = await manager.ask({
+      userId: "u1",
+      locale: "en-US",
+      query: parsed.prompt,
+      ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
+    });
+    expect(result.outcome).toBe("error");
+    expect(result.errorCode).toBe("AGENT_NOT_FOUND");
+    expect(startCalls).toBe(0);
+  });
+
   it("rejects confirm-write before creating a job", async () => {
     let startCalls = 0;
     const driver = fakeDriver(async () => {
@@ -336,6 +379,130 @@ describe("JobManager", () => {
     expect(result.agentId).toBe("opencode");
     expect(result.speechText).toContain("OpenCode");
     expect(store.getUserContext("u1")?.activeAgentId).toBe("opencode");
+  });
+
+  it("does not reuse the agent session across a LaunchRequest reset", async () => {
+    let runs = 0;
+    const seenSessions: Array<string | undefined> = [];
+    const driver = fakeDriver(async (input, emit) => {
+      runs += 1;
+      seenSessions.push(input.externalSessionId);
+      emit({ type: "session_bound", externalSessionId: `session-${runs}` });
+      emit({ type: "completed", rawText: `answer ${runs}` });
+      return handle();
+    });
+    const { manager, store } = setup({ driver });
+
+    const first = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
+    expect(first.outcome).toBe("completed");
+    expect(store.getSession("u1", "claude", "")).toBe("session-1");
+
+    await manager.startConversation("u1");
+    expect(store.getSession("u1", "claude", "")).toBeNull();
+
+    const second = await manager.ask({ userId: "u1", locale: "en-US", query: "second" });
+    expect(second.outcome).toBe("completed");
+    expect(seenSessions).toEqual([undefined, undefined]);
+    expect(store.getSession("u1", "claude", "")).toBe("session-2");
+  });
+
+  it("keeps ResultIntent working after a LaunchRequest reset", async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: "session_bound", externalSessionId: "session-1" });
+      emit({ type: "completed", rawText: "Previous answer." });
+      return handle();
+    });
+    const { manager, store } = setup({ driver });
+
+    const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
+    expect(ask.outcome).toBe("completed");
+
+    await manager.startConversation("u1");
+    expect(store.getSession("u1", "claude", "")).toBeNull();
+    expect(store.getUserContext("u1")?.lastJobId).toBe(ask.jobId);
+
+    const result = await manager.getResult("u1", "en-US");
+    expect(result.found).toBe(true);
+    expect(result.speechText).toBe("Previous answer.");
+  });
+
+  it("NewConversationIntent clears the session and the last-job pointer", async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: "session_bound", externalSessionId: "session-1" });
+      emit({ type: "completed", rawText: "Stored answer." });
+      return handle();
+    });
+    const { manager, store } = setup({ driver });
+
+    const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
+    expect(ask.outcome).toBe("completed");
+
+    const reset = await manager.newConversation("u1");
+    expect(reset).toEqual({ sessionsCleared: 1, lastJobCleared: true });
+    expect(store.getSession("u1", "claude", "")).toBeNull();
+    expect(store.getUserContext("u1")?.lastJobId).toBeNull();
+
+    const result = await manager.getResult("u1", "en-US");
+    expect(result.found).toBe(false);
+    // The job and its stored result survive; only the pointer is cleared.
+    expect(store.listJobs()).toHaveLength(1);
+    expect(store.getJob(ask.jobId ?? "")?.rawResult).toBe("Stored answer.");
+  });
+
+  it("honors sessions.resetOnLaunch=false", async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: "completed", rawText: "ok" });
+      return handle();
+    });
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: false },
+    });
+    store.upsertSession("u1", "claude", "", "kept-session");
+
+    const reset = await manager.startConversation("u1");
+    expect(reset.sessionsCleared).toBe(0);
+    expect(store.getSession("u1", "claude", "")).toBe("kept-session");
+  });
+
+  it("ignores and deletes an expired agent session when ttlMs is set", async () => {
+    let seenSession: string | undefined;
+    const driver = fakeDriver(async (input, emit) => {
+      seenSession = input.externalSessionId;
+      emit({ type: "session_bound", externalSessionId: "fresh-session" });
+      emit({ type: "completed", rawText: "fresh" });
+      return handle();
+    });
+    const { manager, store } = setup({
+      driver,
+      sessions: { ttlMs: 1000 },
+      storeNow: () => "2020-01-01T00:00:00.000Z",
+    });
+    store.upsertSession("u1", "claude", "", "stale-session");
+
+    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "new topic" });
+    expect(result.outcome).toBe("completed");
+    expect(seenSession).toBeUndefined();
+    expect(store.getSession("u1", "claude", "")).toBe("fresh-session");
+  });
+
+  it("never expires sessions when ttlMs is 0", async () => {
+    let seenSession: string | undefined;
+    const driver = fakeDriver(async (input, emit) => {
+      seenSession = input.externalSessionId;
+      emit({ type: "completed", rawText: "ok" });
+      return handle();
+    });
+    const { manager, store } = setup({
+      driver,
+      sessions: { ttlMs: 0 },
+      storeNow: () => "2020-01-01T00:00:00.000Z",
+    });
+    store.upsertSession("u1", "claude", "", "old-but-valid");
+
+    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "follow up" });
+    expect(result.outcome).toBe("completed");
+    expect(seenSession).toBe("old-but-valid");
   });
 
   it("only exposes status for the owning user", async () => {

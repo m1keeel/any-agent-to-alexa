@@ -105,6 +105,68 @@ describe("SqliteStore", () => {
     store.close();
   });
 
+  it("clears only one user's sessions and leaves other users and jobs intact", () => {
+    const store = new SqliteStore(":memory:");
+    store.insertJob(makeJob({ id: "job-u1", userId: "u1", status: "completed" }));
+    store.insertJob(makeJob({ id: "job-u2", userId: "u2", status: "completed" }));
+    store.upsertSession("u1", "claude", "", "session-u1");
+    store.upsertSession("u1", "opencode", "repo", "session-u1b");
+    store.upsertSession("u2", "claude", "", "session-u2");
+    store.upsertUserContext("u1", { lastJobId: "job-u1" });
+
+    expect(store.clearSessionsForUser("u1")).toBe(2);
+    expect(store.getSession("u1", "claude", "")).toBeNull();
+    expect(store.getSession("u1", "opencode", "repo")).toBeNull();
+    expect(store.getSession("u2", "claude", "")).toBe("session-u2");
+    expect(store.getUserContext("u1")?.lastJobId).toBe("job-u1");
+    expect(store.getJob("job-u1")?.status).toBe("completed");
+    expect(store.getJob("job-u2")?.status).toBe("completed");
+    store.close();
+  });
+
+  it("clears a single session row without touching the others", () => {
+    const store = new SqliteStore(":memory:");
+    store.upsertSession("u1", "claude", "", "session-1");
+    store.upsertSession("u1", "claude", "repo", "session-2");
+    store.upsertSession("u2", "claude", "", "session-3");
+
+    expect(store.clearUserSession("u1", "claude", "")).toBe(true);
+    expect(store.clearUserSession("u1", "claude", "")).toBe(false);
+    expect(store.getSession("u1", "claude", "")).toBeNull();
+    expect(store.getSession("u1", "claude", "repo")).toBe("session-2");
+    expect(store.getSession("u2", "claude", "")).toBe("session-3");
+    store.close();
+  });
+
+  it("clears lastJobId without deleting jobs or stored results", () => {
+    const store = new SqliteStore(":memory:");
+    store.insertJob(makeJob({ id: "job-a", status: "completed", spokenResult: "kept" }));
+    store.upsertUserContext("u1", { activeAgentId: "claude", lastJobId: "job-a" });
+
+    expect(store.clearLastJob("u1")).toBe(true);
+    expect(store.clearLastJob("u1")).toBe(false);
+    const context = store.getUserContext("u1");
+    expect(context?.lastJobId).toBeNull();
+    expect(context?.activeAgentId).toBe("claude");
+    expect(store.getJob("job-a")?.spokenResult).toBe("kept");
+    expect(store.listJobs()).toHaveLength(1);
+    store.close();
+  });
+
+  it("returns session timestamps for lazy TTL checks", () => {
+    const store = new SqliteStore(":memory:", { now: () => "2026-01-01T00:00:00.000Z" });
+    store.upsertSession("u1", "claude", "", "session-1");
+    expect(store.getSessionRecord("u1", "claude", "")).toMatchObject({
+      userId: "u1",
+      agentId: "claude",
+      workspaceId: "",
+      externalSessionId: "session-1",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(store.getSessionRecord("u2", "claude", "")).toBeNull();
+    store.close();
+  });
+
   it("merges user context patches without clobbering other fields", () => {
     const store = new SqliteStore(":memory:");
     store.upsertUserContext("u1", { activeAgentId: "claude", activeWorkspaceId: "repo" });

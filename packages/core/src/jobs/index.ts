@@ -6,6 +6,7 @@ import type {
   AskBridgeInput,
   AskBridgeResult,
   BridgeGateway,
+  ConversationResetResult,
   DriverRegistryPort,
   JobCancelResult,
   JobRecord,
@@ -183,7 +184,11 @@ export class JobManager implements BridgeGateway {
 
     const jobId = randomUUID();
     const createdAt = nowIso();
-    const externalSessionId = this.store.getSession(input.userId, agentId, workspaceId ?? "");
+    const externalSessionId = this.resolveExternalSessionId(
+      input.userId,
+      agentId,
+      workspaceId ?? ""
+    );
     const prompt = this.config.voice.includePromptHint
       ? this.voice.buildPrompt(query, locale)
       : query;
@@ -283,6 +288,32 @@ export class JobManager implements BridgeGateway {
       aliases: agent.aliases,
     }));
     return extractAgentHint(transcript, entities);
+  }
+
+  /**
+   * Starts a fresh Alexa conversation. Agent sessions are cleared only when
+   * `sessions.resetOnLaunch` is enabled; `lastJobId` is always preserved so
+   * `ResultIntent` can still read the previous answer after re-opening.
+   */
+  async startConversation(userId: string): Promise<ConversationResetResult> {
+    if (!this.config.sessions.resetOnLaunch) {
+      return { sessionsCleared: 0, lastJobCleared: false };
+    }
+    return {
+      sessionsCleared: this.store.clearSessionsForUser(userId),
+      lastJobCleared: false,
+    };
+  }
+
+  /**
+   * Explicitly forgets the current agent conversation and the pointer to the
+   * last job. Jobs and their stored results are intentionally preserved.
+   */
+  async newConversation(userId: string): Promise<ConversationResetResult> {
+    return {
+      sessionsCleared: this.store.clearSessionsForUser(userId),
+      lastJobCleared: this.store.clearLastJob(userId),
+    };
   }
 
   private async startAndWait(params: {
@@ -794,6 +825,40 @@ export class JobManager implements BridgeGateway {
 
   countActiveJobs(): number {
     return this.store.countActiveJobs();
+  }
+
+  /**
+   * Loads the stored agent session and applies the optional lazy TTL. An
+   * expired (or unparsable) timestamp is treated as stale, deleted, and the
+   * next ask creates a new agent session. No background timers are involved.
+   */
+  private resolveExternalSessionId(
+    userId: string,
+    agentId: string,
+    workspaceId: string
+  ): string | null {
+    const session = this.store.getSessionRecord(userId, agentId, workspaceId);
+    if (session === null) {
+      return null;
+    }
+
+    const ttlMs = this.config.sessions.ttlMs;
+    if (ttlMs > 0) {
+      const updatedAt = Date.parse(session.updatedAt);
+      if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > ttlMs) {
+        this.store.clearUserSession(userId, agentId, workspaceId);
+        return null;
+      }
+      // Using a session counts as activity: refresh the TTL timestamp.
+      this.store.upsertSession(
+        userId,
+        agentId,
+        workspaceId,
+        session.externalSessionId
+      );
+    }
+
+    return session.externalSessionId;
   }
 
   private resolveJob(userId: string, jobId?: string): JobRecord | null {

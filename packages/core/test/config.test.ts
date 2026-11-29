@@ -9,6 +9,7 @@ import {
   loadConfig,
   parseConfig,
   resolveConfigPath,
+  SESSIONS_TTL_MAX_MS,
 } from "../src/index.js";
 import { baseConfigInput } from "./helpers.js";
 
@@ -44,6 +45,27 @@ describe("BridgeConfigSchema", () => {
     expect(config.defaults.jobTimeoutMs).toBe(300000);
     expect(config.voice.maxSpokenChars).toBe(600);
     expect(config.voice.maxSentences).toBe(3);
+    expect(config.sessions.resetOnLaunch).toBe(true);
+    expect(config.sessions.ttlMs).toBe(0);
+  });
+
+  it("validates session TTL bounds and defaults fail-safe", () => {
+    const negative = baseConfigInput();
+    negative["sessions"] = { ttlMs: -1 };
+    expect(BridgeConfigSchema.safeParse(negative).success).toBe(false);
+
+    const tooLong = baseConfigInput();
+    tooLong["sessions"] = { ttlMs: SESSIONS_TTL_MAX_MS + 1 };
+    expect(BridgeConfigSchema.safeParse(tooLong).success).toBe(false);
+
+    const fractional = baseConfigInput();
+    fractional["sessions"] = { ttlMs: 1.5 };
+    expect(BridgeConfigSchema.safeParse(fractional).success).toBe(false);
+
+    const custom = baseConfigInput();
+    custom["sessions"] = { resetOnLaunch: false, ttlMs: 60_000 };
+    const parsed = parseConfig(custom, {});
+    expect(parsed.sessions).toEqual({ resetOnLaunch: false, ttlMs: 60_000 });
   });
 
   it("rejects an empty allowedUserIds list (fail-closed)", () => {
