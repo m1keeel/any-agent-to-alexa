@@ -5,6 +5,7 @@ export interface SpeechStrings {
   askEmptyReprompt: string;
   switchEmpty: string;
   switchEmptyReprompt: string;
+  newConversation: string;
   help: string;
   helpReprompt: string;
   goodbye: string;
@@ -24,8 +25,10 @@ const ES: SpeechStrings = {
   askEmptyReprompt: "Por ejemplo: dile a Claude que cuáles son las pull requests abiertas.",
   switchEmpty: "Dime a qué agente o proyecto quieres cambiar.",
   switchEmptyReprompt: "Por ejemplo: cambia a Claude, o usa el proyecto backend.",
+  newConversation:
+    "He empezado una conversación nueva y he olvidado la tarea anterior. ¿Qué quieres preguntar?",
   help:
-    "Puedes decir: dile a Claude que revise los tests, pregunta a OpenCode cómo van las tareas, cambia a Claude, cómo va, léeme el resultado, o cancela la tarea.",
+    "Puedes decir: dile a Claude que revise los tests, pregunta a OpenCode cómo van las tareas, cambia a Claude, nueva conversación, cómo va, léeme el resultado, o cancela la tarea.",
   helpReprompt: "Prueba con: dile a Claude que revise los tests.",
   goodbye: "Hasta luego.",
   fallback:
@@ -46,8 +49,10 @@ const EN: SpeechStrings = {
   askEmptyReprompt: "For example: ask Claude to list the open pull requests.",
   switchEmpty: "Tell me which agent or project to switch to.",
   switchEmptyReprompt: "For example: switch to Claude, or use the backend project.",
+  newConversation:
+    "I started a new conversation and forgot the previous task. What would you like to ask?",
   help:
-    "You can say: tell Claude to check the tests, ask OpenCode how it is going, switch to Claude, what is the status, read me the result, or cancel the task.",
+    "You can say: tell Claude to check the tests, ask OpenCode how it is going, switch to Claude, start a new conversation, what is the status, read me the result, or cancel the task.",
   helpReprompt: "Try: tell Claude to check the tests.",
   goodbye: "Goodbye.",
   fallback: "I did not understand. Start with phrases like: tell Claude to, or ask OpenCode.",

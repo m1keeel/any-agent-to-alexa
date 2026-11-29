@@ -7,7 +7,7 @@ import {
   SqliteStore,
   type BridgeConfig,
 } from "@any-agent-alexa/core";
-import { createDefaultRegistry } from "@any-agent-alexa/drivers";
+import { createDefaultRegistry, inspectOpenCodeConfig } from "@any-agent-alexa/drivers";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 
@@ -213,11 +213,31 @@ async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
         });
         continue;
       }
+
+      const inspection =
+        agent.driver === "opencode" ? await inspectOpenCodeConfig(agent.driverConfig) : null;
+      if (inspection !== null && !inspection.ok) {
+        checks.push({
+          name,
+          status:
+            inspection.code === "OPENCODE_VERSION_UNSUPPORTED" &&
+            inspection.detected !== undefined
+              ? "warn"
+              : "fail",
+          detail: `${inspection.code}: ${inspection.message}`,
+        });
+        continue;
+      }
+
       const result = await driver.healthcheck(agent.driverConfig);
+      const selectionDetail =
+        inspection !== null && inspection.ok
+          ? `binary=${inspection.binary}, version=${inspection.version}, transport=${inspection.transport}; ${inspection.reason}; `
+          : "";
       checks.push({
         name,
         status: result.ok ? "pass" : "fail",
-        detail: result.detail ?? (result.ok ? "healthy" : "unhealthy"),
+        detail: `${selectionDetail}${result.detail ?? (result.ok ? "healthy" : "unhealthy")}`,
       });
     } catch (error) {
       checks.push({

@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { BridgeConfig } from "../config/index.js";
 import type {
   AgentDriver,
+  AgentHintParseResult,
   AskBridgeInput,
   AskBridgeResult,
   BridgeGateway,
+  ConversationResetResult,
   DriverRegistryPort,
   JobCancelResult,
   JobRecord,
@@ -17,8 +19,10 @@ import type {
   SwitchContextInput,
   SwitchContextResult,
 } from "../contracts/index.js";
+import { DriverError } from "../errors.js";
 import { PolicyEngine } from "../policy/index.js";
 import { AgentWorkspaceResolver } from "../router/index.js";
+import { extractAgentHint } from "../router/agent-hint.js";
 import type { SqliteStore } from "../storage/index.js";
 import { VoiceFormatter } from "../voice/index.js";
 import { message } from "../voice/messages.js";
@@ -64,6 +68,20 @@ function errorSpeech(locale: string, code: string): string {
       return message(locale, "jobTimeout");
     case "APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1":
       return message(locale, "approvalUnsupported");
+    case "OPENCODE_VERSION_UNSUPPORTED":
+      return message(locale, "opencodeVersionUnsupported");
+    case "OPENCODE_VERSION_MISMATCH":
+      return message(locale, "opencodeVersionMismatch");
+    case "OPENCODE_TRANSPORT_MISMATCH":
+      return message(locale, "opencodeTransportMismatch");
+    case "OPENCODE_BINARY_NOT_FOUND":
+      return message(locale, "opencodeBinaryNotFound");
+    case "OPENCODE_HTTP_AUTH_FAILED":
+      return message(locale, "opencodeHttpAuthFailed");
+    case "OPENCODE_PROVIDER_LIMIT":
+      return message(locale, "opencodeProviderLimit");
+    case "OPENCODE_FREE_MODEL_REFUSED":
+      return message(locale, "opencodeFreeModelRefused");
     default:
       return message(locale, "genericError");
   }
@@ -181,7 +199,11 @@ export class JobManager implements BridgeGateway {
 
     const jobId = randomUUID();
     const createdAt = nowIso();
-    const externalSessionId = this.store.getSession(input.userId, agentId, workspaceId ?? "");
+    const externalSessionId = this.resolveExternalSessionId(
+      input.userId,
+      agentId,
+      workspaceId ?? ""
+    );
     const prompt = this.config.voice.includePromptHint
       ? this.voice.buildPrompt(query, locale)
       : query;
@@ -264,6 +286,49 @@ export class JobManager implements BridgeGateway {
       prompt,
     });
     return result;
+  }
+
+  /**
+   * Parses a raw voice transcript using the enabled agents from config. The
+   * returned prompt never contains the consumed agent name, so drivers never
+   * receive "Claude, ..." as part of the request.
+   */
+  parseAgentPrompt(transcript: string): AgentHintParseResult {
+    // Include disabled agents on purpose: if the user explicitly names one,
+    // the resolver must fail closed with AGENT_NOT_FOUND instead of silently
+    // routing the request to the active/default agent.
+    const entities = Object.entries(this.config.agents).map(([id, agent]) => ({
+      id,
+      displayName: agent.displayName,
+      aliases: agent.aliases,
+    }));
+    return extractAgentHint(transcript, entities);
+  }
+
+  /**
+   * Starts a fresh Alexa conversation. Agent sessions are cleared only when
+   * `sessions.resetOnLaunch` is enabled; `lastJobId` is always preserved so
+   * `ResultIntent` can still read the previous answer after re-opening.
+   */
+  async startConversation(userId: string): Promise<ConversationResetResult> {
+    if (!this.config.sessions.resetOnLaunch) {
+      return { sessionsCleared: 0, lastJobCleared: false };
+    }
+    return {
+      sessionsCleared: this.store.clearSessionsForUser(userId),
+      lastJobCleared: false,
+    };
+  }
+
+  /**
+   * Explicitly forgets the current agent conversation and the pointer to the
+   * last job. Jobs and their stored results are intentionally preserved.
+   */
+  async newConversation(userId: string): Promise<ConversationResetResult> {
+    return {
+      sessionsCleared: this.store.clearSessionsForUser(userId),
+      lastJobCleared: this.store.clearLastJob(userId),
+    };
   }
 
   private async startAndWait(params: {
@@ -442,7 +507,13 @@ export class JobManager implements BridgeGateway {
           await handle.cancel().catch(() => undefined);
         }
       } catch (error) {
-        failJob("DRIVER_START_FAILED", (error as Error).message);
+        // Preserve typed driver errors (OpenCode version/transport/config) so
+        // the job stores a stable code and Alexa can speak a localized,
+        // actionable message instead of a generic start failure.
+        failJob(
+          error instanceof DriverError ? error.code : "DRIVER_START_FAILED",
+          (error as Error).message
+        );
       }
     })();
 
@@ -775,6 +846,40 @@ export class JobManager implements BridgeGateway {
 
   countActiveJobs(): number {
     return this.store.countActiveJobs();
+  }
+
+  /**
+   * Loads the stored agent session and applies the optional lazy TTL. An
+   * expired (or unparsable) timestamp is treated as stale, deleted, and the
+   * next ask creates a new agent session. No background timers are involved.
+   */
+  private resolveExternalSessionId(
+    userId: string,
+    agentId: string,
+    workspaceId: string
+  ): string | null {
+    const session = this.store.getSessionRecord(userId, agentId, workspaceId);
+    if (session === null) {
+      return null;
+    }
+
+    const ttlMs = this.config.sessions.ttlMs;
+    if (ttlMs > 0) {
+      const updatedAt = Date.parse(session.updatedAt);
+      if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > ttlMs) {
+        this.store.clearUserSession(userId, agentId, workspaceId);
+        return null;
+      }
+      // Using a session counts as activity: refresh the TTL timestamp.
+      this.store.upsertSession(
+        userId,
+        agentId,
+        workspaceId,
+        session.externalSessionId
+      );
+    }
+
+    return session.externalSessionId;
   }
 
   private resolveJob(userId: string, jobId?: string): JobRecord | null {

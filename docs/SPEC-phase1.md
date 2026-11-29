@@ -24,8 +24,9 @@ All decisions below are final for Phase 1. Implementing agents MUST NOT deviate 
    - The `pending_approvals` SQLite table and `ConfirmPinIntent` stub handler MUST still be created so Phase 2 slots in cleanly.
 6. **Alexa UX & Concurrency (Phase 1):**
    - Pure **Wait-with-Budget** (`5000 ms` default, configurable `1000–6500 ms`). No Alexa Progressive Response Directives API calls in Phase 1.
-   - **Keep Session Open** (`shouldEndSession: false`) after normal conversational turns (`LaunchRequest`, `AskAgentIntent`, `SwitchContextIntent`, `StatusIntent`, `ResultIntent`, `CancelIntent`, `ConfirmPinIntent`, `AMAZON.HelpIntent`, `AMAZON.FallbackIntent`) so users can ask follow-up questions immediately.
+   - **Keep Session Open** (`shouldEndSession: false`) after normal conversational turns (`LaunchRequest`, `AskAgentIntent`, `SwitchContextIntent`, `NewConversationIntent`, `StatusIntent`, `ResultIntent`, `CancelIntent`, `ConfirmPinIntent`, `AMAZON.HelpIntent`, `AMAZON.FallbackIntent`) so users can ask follow-up questions immediately.
    - **Close Session** (`shouldEndSession: true`) on `AMAZON.StopIntent`, `AMAZON.CancelIntent`, `SessionEndedRequest`, and fatal/unauthorized responses.
+   - **Session semantics across invocations:** `LaunchRequest` starts a new conversation (clears stored agent sessions when `sessions.resetOnLaunch` is `true`) but keeps `user_context.last_job_id`, so `ResultIntent` still works after re-opening the skill. `NewConversationIntent` clears both the agent sessions and `last_job_id`.
    - **Concurrency Limit:** Maximum **1 active job** (`queued` or `running`) per `(userId, agentId)`. A concurrent request for the same `(userId, agentId)` returns the active job's status rather than spawning a duplicate run.
 7. **Configuration & Auth:**
    - Config file location: `~/.any-agent-alexa/config.json` (overridable via `--config <path>` CLI flag or `ANY_AGENT_ALEXA_CONFIG` environment variable), validated strictly with **Zod**.
@@ -342,6 +343,9 @@ Zod schema (`BridgeConfigSchema`):
   - `maxSpokenChars`: `number` int `100..2000` (default `600`)
   - `maxSentences`: `number` int `1..10` (default `3`)
   - `includePromptHint`: `boolean` (default `true`)
+- `sessions`:
+  - `resetOnLaunch`: `boolean` (default `true`) — clear the user's stored agent sessions on every `LaunchRequest`, keeping `last_job_id`.
+  - `ttlMs`: `number` int `0..2592000000` (default `0`, units: milliseconds, maximum 30 days) — maximum inactivity for a stored agent session. `0` disables expiry; the check is lazy, with no background timers.
 - `agents`: `Record<string, { driver: "acp" | "claude-code" | "opencode" | "generic-cli"; displayName: string; aliases: string[]; securityMode?: SecurityMode; enabled: boolean; driverConfig: Record<string, unknown> }>`
 - `workspaces`: `Record<string, { path: string; displayName: string; aliases: string[]; defaultAgentId?: string; securityModeOverrides?: Record<string, SecurityMode> }>`
 
@@ -443,6 +447,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
 **Startup Crash Recovery (`recoverInterruptedJobs()`):**
 On store initialization, update any `jobs` with `status IN ('queued', 'running')` to `status = 'failed'`, `error_code = 'DAEMON_RESTARTED'`, `error_message = 'Job interrupted by bridge daemon restart'`, `updated_at = now`, `completed_at = now`.
 
+**Session reset helpers (`src/storage/`):**
+
+- `getSessionRecord(userId, agentId, workspaceId)` returns the `externalSessionId` plus its `updatedAt` so `JobManager` can apply the lazy TTL.
+- `clearSessionsForUser(userId)` deletes only that user's `sessions` rows and returns the count. Other users, jobs, results and `user_context` are untouched.
+- `clearUserSession(userId, agentId, workspaceId)` deletes one concrete row (used when a session expires).
+- `clearLastJob(userId)` sets `user_context.last_job_id = NULL` without deleting jobs or stored results; returns whether a non-null pointer was cleared.
+
 ### 3.4 Router (`AgentWorkspaceResolver`, `src/router/`)
 
 Resolves spoken agent names and workspace/project names against configured `agents` and `workspaces`, handling speech-to-text noise.
@@ -471,6 +482,17 @@ Resolves spoken agent names and workspace/project names against configured `agen
     4. `null` (allowed for general/non-workspace agents; drivers run with `cwd: undefined` unless required).
 - When resolution succeeds on `ask` or `switchContext`, persist updated `active_agent_id` and `active_workspace_id` in `user_context`.
 
+#### 3.4.1 Spoken Agent Extraction (`src/router/agent-hint.ts`)
+
+Because the Alexa interaction model uses a single `AMAZON.SearchQuery` slot, the agent name is part of the transcript. `extractAgentHint(transcript, agents)` returns `{ agentHint?, prompt }` and never throws:
+
+1. Match only a **leading** agent name against every configured agent (`id`, `displayName`, `aliases`). Disabled agents are included so explicitly naming one fails closed with `AGENT_NOT_FOUND` instead of silently routing to the active/default agent.
+2. Tolerate leading connectors/noise (`a`, `al`, `con`, `para`, `que`, `to`, `for`, `the`), commas and quotes. After the agent, strip separators and the linking words `que`, `to`, `for`.
+3. Multi-word names must match exactly or compactly (`"open code"` → `OpenCode`); the resolver's fuzzy threshold is applied only to a single leading token. Common words (`about`, `que`, `the`, `esto`, `eso`, …) never fuzzy-match an agent.
+4. If no agent matches, return the original transcript untouched. The prompt that reaches the driver is the cleaned remainder, never the transcript with the agent name.
+
+`JobManager.parseAgentPrompt()` exposes the parser to `alexa-skill`; the handler passes the resulting `agentHint` and clean prompt to `gateway.ask()`, and the normal resolver persists active context exactly like `SwitchContextIntent`.
+
 ### 3.5 Policy Engine (`src/policy/`)
 
 `resolveEffectiveSecurityMode(config, agentId, workspaceId): SecurityMode`:
@@ -492,7 +514,7 @@ Coordinates `Router`, `PolicyEngine`, `DriverRegistry`, `SqliteStore`, and `Voic
 3. **Create Job:** Generate UUID (`crypto.randomUUID()`), insert `jobs` (`status: "queued"`), update `user_context.last_job_id`, write `audit_logs`.
 4. **Build Prompt:** If `config.voice.includePromptHint`, wrap prompt via `VoiceFormatter.buildPrompt(query, locale)`.
 5. **Start Driver Run:**
-   - Look up `externalSessionId` from `sessions` for `(userId, agentId, workspaceId ?? "")`.
+   - Look up `externalSessionId` from `sessions` for `(userId, agentId, workspaceId ?? "")`. If `sessions.ttlMs > 0` and `updated_at` is older than the TTL (or unparsable), delete that row and start a fresh agent session. The check is lazy, at ask time, with no background timers.
    - Update job `status = "running"`.
    - Start timeout timer (`config.defaults.jobTimeoutMs`) that calls `handle.cancel()` and marks job `failed` (`JOB_TIMEOUT`) if exceeded.
    - Pass `emit(event)` callback handling:
@@ -520,6 +542,10 @@ Coordinates `Router`, `PolicyEngine`, `DriverRegistry`, `SqliteStore`, and `Voic
    - Calls active `RunHandle.cancel()` if in memory, clears timeout timer, sets job `status = "cancelled"`, `completed_at = now`, logs audit entry.
 10. **`shutdown()`:**
     - Cancels all in-memory `RunHandle`s gracefully on SIGINT/SIGTERM before closing SQLite.
+11. **`parseAgentPrompt(transcript)` / `startConversation(userId)` / `newConversation(userId)`:**
+    - `parseAgentPrompt` delegates to `extractAgentHint` (see §3.4.1).
+    - `startConversation` clears the user's `sessions` rows only when `sessions.resetOnLaunch` is `true`; `last_job_id` is preserved.
+    - `newConversation` clears the user's `sessions` rows and `last_job_id`, leaving `jobs` and stored results intact.
 
 ### 3.7 `VoiceFormatter` (Level 0, `src/voice/`)
 
@@ -598,6 +624,7 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
   3. Inspect `result.agentCapabilities`:
      - If `input.externalSessionId` and `agentCapabilities?.sessionCapabilities?.resume`: call `session/resume` `{ sessionId: input.externalSessionId, cwd }`.
      - Else if `input.externalSessionId` and `agentCapabilities?.loadSession`: call `session/load` `{ sessionId: input.externalSessionId, cwd, mcpServers }`.
+       - If the agent answers `-32602` with `error.data === { sessionId, cwd }` (OpenCode 2.x refuses a session from another folder), the session is not resumable here: fall through to `session/new` without emitting an error or a binding for the old session.
      - Else: call `session/new` `{ cwd: resolvedAbsoluteCwd, mcpServers }` -> emit `{ type: "session_bound", externalSessionId: res.sessionId }`.
      - Note: All paths sent in ACP params MUST be absolute (`path.resolve(input.cwd ?? process.cwd())`).
   4. Send `session/prompt` request: `{ sessionId, prompt: [{ type: "text", text: input.prompt }] }`.
@@ -605,6 +632,8 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
      - `session/update`:
        - `update.sessionUpdate === "agent_message_chunk"` (or text content chunk): append text to output buffer.
        - `update.sessionUpdate === "tool_call"` or `"tool_call_update"`: emit `{ type: "progress", toolName: update.title ?? update.kind, summary: update.title ?? "Running tool" }`.
+       - `update.sessionUpdate === "session_info_update"` with `_meta["opencode/retry"]` (non-null): emit a short retry `progress` event. Other OpenCode metadata is ignored.
+     - Unknown notification methods and unknown `sessionUpdate` values are ignored safely (no `error` event, no process failure).
   6. Handle server-to-client **requests** (`id !== undefined`):
      - `session/request_permission`:
        - If `input.securityMode === "auto"`: respond choosing the first `allow_once` or `allow_always` option (`{ outcome: { outcome: "selected", optionId } }`).
@@ -615,34 +644,52 @@ Implements an ACP v1 JSON-RPC 2.0 client over `stdio` (newline-delimited JSON me
   7. On `session/prompt` response:
      - `stopReason === "end_turn"` -> emit `{ type: "completed", rawText: accumulatedText }`.
      - `stopReason === "cancelled"` -> emit `{ type: "error", code: "ACP_CANCELLED", message: "Turn cancelled", recoverable: true }`.
+     - Provider limit failures (`provider.rate-limit`, `provider.quota`, `provider.free-limit`, `provider.budget-limit`, `provider.model-budget-limit`, `provider.chatgpt-limit`, `provider.go-limit`) -> emit `{ type: "error", code: "OPENCODE_PROVIDER_LIMIT" | "OPENCODE_FREE_MODEL_REFUSED", recoverable: true, message }` with an actionable retry/plan/credits hint. Free-model training refusals use `OPENCODE_FREE_MODEL_REFUSED` and point at a paid model in `opencode.json`.
      - Other `stopReason` (`max_tokens`, `refusal`, etc.) -> emit `{ type: "completed", rawText: accumulatedText || ("Stopped: " + stopReason) }`.
-  8. On `handle.cancel()`: send JSON-RPC notification `{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }`, wait `1500 ms`, then `SIGTERM` -> `SIGKILL`. Close child process after turn ends.
-- **`healthcheck`:** Verify `command` binary is executable / resolvable (e.g., `command -v` / `fs.access` or quick `initialize` + immediate exit if `--version` isn't standard across ACP binaries; let's specify configurable `healthcheckArgs?: string[]`, defaulting to checking binary exists in `PATH` or filesystem + executable bit).
+  8. **OpenCode 2.x dialect scope (minimal):** `session/load` other-folder refusal, retry metadata and provider quota/rate-limit errors are supported. Child sessions (`opencode/session/child_update`), compaction (`opencode/compaction`), config-dir instruction delivery and model discovery are explicitly **out of scope**: they are chat/UI features with no value for headless voice turns. Unknown metadata/notifications from those features must be ignored safely.
+  9. On `handle.cancel()`: send JSON-RPC notification `{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }`, wait `1500 ms`, then `SIGTERM` -> `SIGKILL`. Close child process after turn ends.
+- **`healthcheck`:** Verify `command` binary is executable / resolvable (e.g., `command -v` / `fs.access` or quick `initialize` + immediate exit if `--version` isn't standard across ACP binaries; let's specify configurable `healthcheckArgs?: string[]`, defaulting to checking binary exists in `PATH` or filesystem + executable bit). The reusable `initializeAcp()` helper performs a bounded `initialize` handshake and always terminates the child; OpenCode 2.x uses it for its healthcheck.
 
 ### 4.5 `opencode` Driver (`src/opencode/`)
 
-HTTP + SSE client for `opencode serve` (local or remote over HTTPS/Tailscale) implemented via injectable `fetch` (defaulting to global `fetch`) for 100% unit-testability without live OpenCode processes.
+One driver, two transports: **HTTP + SSE for OpenCode 1.x** and the existing **ACP driver for OpenCode 2.x** (`<binary> acp`). The driver detects the installed version and selects the transport before touching the network, so 2.x is never silently called through the obsolete 1.x HTTP API.
 
 - **Config Schema (`OpenCodeConfigSchema`):**
-  - `baseUrl`: `string` URL (default `"http://127.0.0.1:4096"`)
-  - `directory`: `string` optional (passed as `?directory=...` query param or `x-opencode-directory` header)
-  - `auth`: `{ username?: string; password?: string; bearerToken?: string }` optional
-  - `agent`: `string` optional
-  - `model`: `{ providerID: string; modelID: string }` optional
-- **Capabilities:** `{ streaming: true, resumeSession: true, cancel: true, readOnlyFlag: false, approvalGate: true }`.
+  - `baseUrl`: `string` URL (default `"http://127.0.0.1:4096"`, HTTP transport only)
+  - `directory`: `string` optional (HTTP `x-opencode-directory` header; ACP uses the workspace `cwd`)
+  - `auth`: `{ username?: string; password?: string; bearerToken?: string }` optional (HTTP only)
+  - `agent`: `string` optional (HTTP only)
+  - `model`: `{ providerID: string; modelID: string }` optional (HTTP only)
+  - `opencodeBinary`: `string` default `"opencode"`; accepts the installer's `opencode2` 2.x alias.
+  - `version`: `"auto" | "1" | "2"` default `"auto"`.
+  - `transport`: `"auto" | "http" | "acp"` default `"auto"`.
+  - `env`: `Record<string, string>` optional extra env for the ACP subprocess.
+  - `acpInitTimeoutMs`: `number` int positive default `10000` for ACP launch/healthcheck.
+- **Version detection (`src/opencode/version.ts`):** run `<opencodeBinary> --version` (`shell: false`, 3000 ms timeout), parse local semver including `v` prefixes and prereleases, and compare without an external dependency. Floors: **1.x >= `1.18.31`**, **2.x >= `2.0.14`**. Missing/unknown/below-floor versions fail closed.
+- **Transport matrix (implemented in `selection.ts`):**
+
+  | `version` | Installed | `transport` | Result |
+  |---|---|---|---|
+  | `auto` | 1.x | `auto` | HTTP+SSE |
+  | `auto` | 2.x | `auto` | ACP |
+  | `1` | 1.x | `auto` / `http` | HTTP+SSE |
+  | `1` | 1.x | `acp` | ACP |
+  | `1` | 2.x | any | `OPENCODE_VERSION_MISMATCH` |
+  | `2` | 1.x | any | `OPENCODE_VERSION_MISMATCH` |
+  | any | 2.x | `http` | `OPENCODE_TRANSPORT_MISMATCH` |
+  | any | any supported | `acp` | ACP |
+
+  The selection result is `{ binary, version, major, transport, reason }` and is reused by `doctor` and logs.
 - **Execution Flow:**
-  1. If no `input.externalSessionId`: `POST {baseUrl}/session` -> parse `{ id }` -> emit `{ type: "session_bound", externalSessionId: id }`.
-  2. Connect SSE stream `GET {baseUrl}/event` with `AbortController` BEFORE dispatching the prompt. Wait until SSE response headers (`200 text/event-stream`) are established (up to `5000 ms`).
-  3. Dispatch prompt asynchronously: `POST {baseUrl}/session/{sessionId}/prompt_async` with body `{ parts: [{ type: "text", text: input.prompt }], ...(model ? { model } : {}), ...(agent ? { agent } : {}) }` (fallback to `/message` if server returns `404` for `/prompt_async`? No — keep explicit and clean: use `/prompt_async` as primary, or document exact OpenCode v1 endpoints `/session/:id/prompt_async` & `/session/:id/abort` & `/session/:id/permissions/:permId`).
-  4. Consume SSE `data:` JSON frames filtered by matching `sessionID`:
-     - `message.part.updated`: if `part.type === "text"`, track latest text by `part.id` (filtering assistant role where available); if `part.type === "tool"`, emit `{ type: "progress", toolName: part.tool, summary: "Tool: " + part.tool }`.
-     - `permission.updated` (or `permission.asked`):
-       - If `input.securityMode === "auto"`: `POST {baseUrl}/session/{sessionId}/permissions/{permissionId}` with `{ response: "once" }`.
-       - If `input.securityMode === "read-only"`: `POST .../permissions/{permissionId}` with `{ response: "reject" }` and emit `{ type: "needs_approval", approvalId: permissionId, summary: permission.title ?? "Permission requested" }`.
-     - `session.idle`: emit `{ type: "completed", rawText: assembledText }`, close SSE `AbortController`.
-     - `session.error`: emit `{ type: "error", code: "OPENCODE_SESSION_ERROR", message: errorMessage, recoverable: false }`, close SSE `AbortController`.
-  5. `handle.cancel()`: abort SSE `AbortController` and `POST {baseUrl}/session/{sessionId}/abort`.
-- **`healthcheck`:** `GET {baseUrl}/global/health` (fallback `GET {baseUrl}/session`) with `3000 ms` timeout + auth headers.
+  1. Parse config and run version detection; reject unsupported versions/conflicts with a stable code.
+  2. **HTTP (1.x):** existing flow: `POST /session` -> bind; `GET /event` with `AbortController` and `text/event-stream` validation; `POST /session/{id}/prompt_async`; SSE `message.part.updated` text/tool handling, `permission.updated`/`permission.asked`, `session.idle`, `session.error`; cancel via SSE abort + `POST /session/{id}/abort`. A `200 text/html` response or a `401/403` is reported as `OPENCODE_TRANSPORT_MISMATCH` / `OPENCODE_HTTP_AUTH_FAILED`, never treated as success.
+  3. **ACP (2.x or `transport: "acp"`):** delegate to the existing `AcpDriver` with `command = opencodeBinary`, `args = ["acp"]`, and mandatory env `OPENCODE_CLIENT=acp`, `OPENCODE_ENABLE_QUESTION_TOOL=false` (user `env` cannot override those). No model/agent flags are passed: OpenCode ACP reads the model from the project/global `opencode.json`. Cancel, permissions, process termination and the v2 dialect behavior are exactly the ACP driver's.
+- **`healthcheck`:**
+  - 1.x: `GET {baseUrl}/global/health` (fallback `GET {baseUrl}/session`) with `3000 ms` timeout, auth headers and content-type validation.
+  - 2.x: bounded ACP `initialize` handshake (max 5000 ms) with clean child termination. Missing binaries return an actionable detail.
+- **Stable error codes:** `OPENCODE_VERSION_UNSUPPORTED`, `OPENCODE_VERSION_MISMATCH`, `OPENCODE_TRANSPORT_MISMATCH`, `OPENCODE_BINARY_NOT_FOUND`, `OPENCODE_HTTP_AUTH_FAILED`, `OPENCODE_PROVIDER_LIMIT`, `OPENCODE_FREE_MODEL_REFUSED`. Alexa speech is localized (ES/EN) by the core; logs keep the technical English message.
+- **Out of scope for the v2 dialect:** child sessions, compaction, per-config-dir instruction files and model discovery. They are chat/UI concepts with no value for headless voice turns; their notifications are ignored safely.
+- **Capabilities:** `{ streaming: true, resumeSession: true, cancel: true, readOnlyFlag: false, approvalGate: true }`.
 
 ### 4.6 `generic-cli` Driver (`src/generic-cli/`)
 
@@ -705,11 +752,12 @@ Build skill via `Alexa.SkillBuilders.custom()`. All speech strings are selected 
 
 | Request / Intent | Slots | Gateway Call | `shouldEndSession` | Behavior |
 |---|---|---|---|---|
-| `LaunchRequest` | — | — | `false` | Welcome message + hint (*"Di: dile a Claude que..."*) |
-| `AskAgentIntent` | `agent` (opt), `query` (req) | `gateway.ask(...)` | `false` | If `query` empty, reprompt; otherwise speak answer or pending ack |
+| `LaunchRequest` | — | `gateway.startConversation(...)` | `false` | Welcome message + hint (*"Di: dile a Claude que..."*); clears stored agent sessions when `sessions.resetOnLaunch` is enabled, keeps `last_job_id` |
+| `AskAgentIntent` | `query` (req, `AMAZON.SearchQuery` only) | `gateway.parseAgentPrompt(...)` → `gateway.ask(...)` | `false` | Parse a leading agent name from the transcript, send the clean prompt; if `query` empty or only an agent name, reprompt; otherwise speak answer or pending ack |
 | `SwitchContextIntent` | `agent` (opt), `project` (opt) | `gateway.switchContext(...)` | `false` | If both empty, reprompt; otherwise confirm active agent/project |
+| `NewConversationIntent` | — | `gateway.newConversation(...)` | `false` | Clear agent sessions and `last_job_id`, confirm in the active locale |
 | `StatusIntent` | — | `gateway.getStatus(...)` | `false` | Speak current/last job progress or completed summary |
-| `ResultIntent` | — | `gateway.getResult(...)` | `false` | Speak last job formatted result |
+| `ResultIntent` | — | `gateway.getResult(...)` | `false` | Speak last job formatted result (works after `LaunchRequest`) |
 | `CancelIntent` | — | `gateway.cancel(...)` | `false` | Cancel active job and confirm |
 | `ConfirmPinIntent` | `pin` (opt) | — | `false` | Phase 1 stub: explain verbal PIN gate arrives in Phase 2 |
 | `AMAZON.HelpIntent` | — | — | `false` | Concise spoken help with example phrases |
@@ -729,9 +777,11 @@ Must include valid ASK CLI v2 manifest & interaction models for `es-ES`, `es-MX`
   - Custom slot types:
     - `AGENT_NAME` (seed values: `claude`, `opencode`, `acp`, `hermes`, `agente`)
     - `PROJECT_NAME` (seed values: `backend`, `frontend`, `api`, `proyecto`)
+  - **Hard Alexa rules:** slot-level `"samples"` arrays are forbidden (they require a dialog model), and `AMAZON.SearchQuery` must be the only slot in any sample utterance.
   - Intents:
-    - `AskAgentIntent` (`agent: AGENT_NAME`, `query: AMAZON.SearchQuery`) — **every sample MUST include a carrier phrase** around `{query}` (e.g., `"dile a {agent} que {query}"`, `"pregunta a {agent} {query}"`, `"dile que {query}"`, `"pregunta {query}"`; EN: `"ask {agent} {query}"`, `"tell {agent} to {query}"`, `"ask {query}"`, `"tell it to {query}"`).
+    - `AskAgentIntent` (**only** `query: AMAZON.SearchQuery`) — every sample MUST be a carrier phrase around `{query}`; the agent is parsed from the start of the transcript by the bridge. ES: `"dile a {query}"`, `"pregúntale a {query}"`, `"pregunta {query}"`, `"revisa {query}"`. EN: `"ask {query}"`, `"tell it to {query}"`, `"check {query}"`, `"what is {query}"`.
     - `SwitchContextIntent` (`agent: AGENT_NAME`, `project: PROJECT_NAME`) — e.g., `"cambia a {agent}"`, `"usa el proyecto {project}"`, `"cambia a {agent} en {project}"`.
+    - `NewConversationIntent` (no slots) — e.g., `"nueva conversación"`, `"empezar de cero"`, `"olvida la tarea anterior"`; EN: `"start a new conversation"`, `"start over"`, `"forget the previous task"`.
     - `StatusIntent` — `"cómo va"`, `"cuál es el estado"`, `"ya terminó"`.
     - `ResultIntent` — `"léeme el resultado"`, `"qué respondió"`.
     - `CancelIntent` — `"cancela la tarea"`, `"detén la tarea"`.
@@ -794,7 +844,7 @@ Checks in order and reports pass/warn/fail per check:
 2. Config file exists and passes `BridgeConfigSchema`.
 3. Security checks: `devBypassSignature === false`, `allowedUserIds.length > 0`, `localApi.host` is loopback, no enabled agent uses `confirm-write` (warn/fail for Phase 1).
 4. SQLite DB opens, is writable, and passes `SELECT 1`.
-5. Each enabled agent's `driver.healthcheck()` result.
+5. Each enabled agent's `driver.healthcheck()` result. For OpenCode, additionally print the detected binary, version, selected transport and any `version`/`transport` conflict; a version below the floor is a warning, not a hard failure. Disabled OpenCode agents are not probed.
 Exits `0` if all required checks pass, `1` if any check fails.
 
 ---
@@ -805,9 +855,9 @@ Every package MUST include Vitest tests runnable offline with `pnpm test` (no Ec
 
 | Package | Required Test Coverage |
 |---|---|
-| `core` | Config Zod validation (fail-closed empty allowlist, `devBypassSignature` in prod, non-loopback `localApi.host`); `SqliteStore` migrations + crash recovery + session uniqueness; `AgentWorkspaceResolver` exact/alias/fuzzy STT matching + ambiguity + context fallback; `PolicyEngine` `read-only`/`auto`/`confirm-write` fail-closed; `JobManager` sync `<5s`, async `>5s`, concurrent job rejection, `needs_approval` fail-closed cancel, `cancel()`, timeout; `VoiceFormatter` markdown/code/URL/path stripping + truncation. |
-| `drivers` | `claude-code` with mock Node fixture script emitting NDJSON (`session_bound`, tool `progress`, `result`, error exit, `cancel` SIGTERM); `acp` with mock Node stdio JSON-RPC fixture (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/request_permission` under `read-only` vs `auto`, `session/cancel`); `opencode` against an ephemeral `http.createServer` SSE test server (`session` create, SSE stream, `permission.updated`, `session.idle`, `abort`); `generic-cli` text & JSON extraction + verification that shell metacharacters like `$(whoami); rm -rf` in `prompt` are passed literally (`shell: false`) without shell execution. |
-| `alexa-skill` | `AskSdkAlexaVerifier` unit tests (missing headers `401`, wrong `applicationId` `403`, unlisted `userId` `403`, `devBypassSignature` blocked in `NODE_ENV=production`, valid verified path via mocked verifier); handler tests for all 11 request/intent types using ASK `RequestEnvelope` JSON fixtures in `es-ES` and `en-US`; `skill-package/*.json` structural validation (all `AMAZON.SearchQuery` samples contain carrier phrases). |
+| `core` | Config Zod validation (fail-closed empty allowlist, `devBypassSignature` in prod, non-loopback `localApi.host`, `sessions.ttlMs` bounds/defaults); `SqliteStore` migrations + crash recovery + session uniqueness + per-user session clearing isolation + `clearLastJob` leaving jobs intact; `AgentWorkspaceResolver` exact/alias/fuzzy STT matching + ambiguity + context fallback; `extractAgentHint` ES/EN connectors, commas, multi-word aliases, common-word negatives, clean prompt and untouched fallback; `PolicyEngine` `read-only`/`auto`/`confirm-write` fail-closed; `JobManager` sync `<5s`, async `>5s`, concurrent job rejection, `needs_approval` fail-closed cancel, `cancel()`, timeout, launch/new-conversation reset, `ResultIntent` after launch, lazy session TTL; `VoiceFormatter` markdown/code/URL/path stripping + truncation. |
+| `drivers` | `claude-code` with mock Node fixture script emitting NDJSON (`session_bound`, tool `progress`, `result`, error exit, `cancel` SIGTERM); `acp` with mock Node stdio JSON-RPC fixture (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/request_permission` under `read-only` vs `auto`, `session/cancel`, `session/load` fallback, retry metadata, unknown notifications, provider quota/free-model errors); `opencode` version detection + transport matrix (1.x/2.x/unknown/missing/`opencode2`) plus an ephemeral `http.createServer` SSE test server for 1.x and a fake ACP process for 2.x (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission`); `generic-cli` text & JSON extraction + verification that shell metacharacters like `$(whoami); rm -rf` in `prompt` are passed literally (`shell: false`) without shell execution. |
+| `alexa-skill` | `AskSdkAlexaVerifier` unit tests (missing headers `401`, wrong `applicationId` `403`, unlisted `userId` `403`, `devBypassSignature` blocked in `NODE_ENV=production`, valid verified path via mocked verifier); handler tests for every request/intent type (including `NewConversationIntent`) using ASK `RequestEnvelope` JSON fixtures in `es-ES`, `es-MX` and `en-US`; leading-agent parsing leaves only the clean prompt; `LaunchRequest` calls the session reset; `skill-package/*.json` structural validation across the three locales (no slot-level samples, `AMAZON.SearchQuery` always alone, carrier phrases, `NewConversationIntent` present). |
 | `bridge-server` | Fastify `inject()` tests on `publicApp` (`GET /healthz`, `POST /alexa` rawBody preservation, `401`/`403`/`200` full round-trip with fake driver) and `localApp` (`GET /api/status`, `GET /api/jobs`, `GET /api/jobs/:id`, `POST /api/jobs/:id/cancel`, `GET /api/drivers/health`, optional bearer token check). |
 | `cli` | `init --non-interactive` creating config with `0600` perms and `skill-package/`; `doctor` passing against valid temp config + fake `generic-cli` binary and failing on missing/invalid config. |
 
@@ -827,4 +877,5 @@ Before marking Phase 1 complete, the coding agent and reviewing architects MUST 
   - `localApi` rejects non-loopback host bindings in config validation and is isolated on a separate port from `publicApp`.
   - `confirm-write` fails closed with `POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1`.
 - [ ] **Wait-with-Budget & Crash Recovery:** `syncBudgetMs` returns fast answers in the same turn, continues long tasks in background without orphaned timers, enforces max 1 active job per `(userId, agentId)`, and marks interrupted `running`/`queued` jobs as `failed` (`DAEMON_RESTARTED`) on startup.
+- [ ] **Interaction Model & Sessions:** all three interaction models build without slot-level samples or a mixed `AMAZON.SearchQuery`; a leading agent name is parsed into a clean driver prompt; `LaunchRequest` clears agent sessions but keeps `last_job_id`; `NewConversationIntent` clears both; expired `sessions.ttlMs` rows are ignored and replaced lazily.
 - [ ] **CLI Verification:** `any-agent-alexa init --non-interactive` + `any-agent-alexa doctor` succeed end-to-end against a temporary directory.

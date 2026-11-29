@@ -52,12 +52,20 @@ async function askAgent(input: HandlerInput, gateway: BridgeGateway, defaultLoca
   if (query === undefined) {
     return respond(input, strings.askEmpty, strings.askEmptyReprompt);
   }
-  const agentHint = slotValue(input, "agent");
+
+  // `AskAgentIntent` has a single `AMAZON.SearchQuery` slot, so the agent name
+  // is whatever the user says at the start of the transcript. The gateway
+  // parses it with the configured aliases and returns a clean prompt.
+  const parsed = gateway.parseAgentPrompt(query);
+  if (parsed.prompt.trim() === "") {
+    return respond(input, strings.askEmpty, strings.askEmptyReprompt);
+  }
+
   const result = await gateway.ask({
     userId: userIdOf(input),
     locale: localeOf(input, defaultLocale),
-    query,
-    ...(agentHint !== undefined ? { agentHint } : {}),
+    query: parsed.prompt,
+    ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
   });
   return respond(input, result.speechText);
 }
@@ -95,8 +103,12 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return requestType(input) === "LaunchRequest";
     },
-    handle(input): Response {
+    async handle(input): Promise<Response> {
       const strings = stringsForLocale(localeOf(input, defaultLocale));
+      // LaunchRequest starts a new Alexa conversation. Depending on config,
+      // the gateway clears stored agent sessions but keeps the last job so
+      // "read me the result" still works after re-opening the skill.
+      await gateway.startConversation(userIdOf(input));
       return respond(input, strings.welcome, strings.welcomeReprompt);
     },
   };
@@ -116,6 +128,18 @@ export function createSkillHandlers(
     },
     handle(input): Promise<Response> {
       return switchContext(input, gateway, defaultLocale);
+    },
+  };
+
+  const newConversationHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === "NewConversationIntent";
+    },
+    async handle(input): Promise<Response> {
+      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      // Explicit reset: forget the agent session and the last-job pointer.
+      await gateway.newConversation(userIdOf(input));
+      return respond(input, strings.newConversation);
     },
   };
 
@@ -212,6 +236,7 @@ export function createSkillHandlers(
     launchHandler,
     askHandler,
     switchHandler,
+    newConversationHandler,
     statusHandler,
     resultHandler,
     cancelHandler,

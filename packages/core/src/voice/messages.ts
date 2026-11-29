@@ -22,6 +22,13 @@ export type MessageKey =
   | "driverStartFailed"
   | "jobTimeout"
   | "approvalUnsupported"
+  | "opencodeVersionUnsupported"
+  | "opencodeVersionMismatch"
+  | "opencodeTransportMismatch"
+  | "opencodeBinaryNotFound"
+  | "opencodeHttpAuthFailed"
+  | "opencodeProviderLimit"
+  | "opencodeFreeModelRefused"
   | "genericError"
   | "contextSwitched"
   | "contextSwitchedWorkspace"
@@ -55,6 +62,20 @@ const EN: Record<MessageKey, string> = {
   driverStartFailed: "I could not start the agent.",
   jobTimeout: "The task took too long and was stopped.",
   approvalUnsupported: "The agent asked for write approval, which is not available in Phase 1.",
+  opencodeVersionUnsupported:
+    "OpenCode is missing or its version is not supported. Update OpenCode and run the doctor command.",
+  opencodeVersionMismatch:
+    "The OpenCode version configuration does not match the installed binary. Check the version field and run doctor.",
+  opencodeTransportMismatch:
+    "OpenCode 2 requires the ACP transport. Set transport to auto or acp and run doctor.",
+  opencodeBinaryNotFound:
+    "I cannot find the OpenCode binary. Check opencodeBinary and run the doctor command.",
+  opencodeHttpAuthFailed:
+    "OpenCode rejected the HTTP credentials. Check the auth settings for that agent.",
+  opencodeProviderLimit:
+    "OpenCode reached a provider limit. Retry later and check your plan or credits.",
+  opencodeFreeModelRefused:
+    "OpenCode refused the free model because it may train on your data. Configure a paid model in opencode.json.",
   genericError: "Something went wrong while talking to the agent.",
   contextSwitched: "Okay, I will use {agent} from now on.",
   contextSwitchedWorkspace: "Okay, I will use {agent} in {workspace} from now on.",
@@ -87,6 +108,20 @@ const ES: Record<MessageKey, string> = {
   jobTimeout: "La tarea tardó demasiado y la he detenido.",
   approvalUnsupported:
     "El agente ha pedido aprobación para escribir, y eso no está disponible en la Fase 1.",
+  opencodeVersionUnsupported:
+    "OpenCode no está instalado o su versión no es compatible. Actualiza OpenCode y ejecuta el comando doctor.",
+  opencodeVersionMismatch:
+    "La configuración de versión de OpenCode no coincide con el binario instalado. Revisa el campo version y ejecuta doctor.",
+  opencodeTransportMismatch:
+    "OpenCode 2 necesita el transporte ACP. Pon transport en auto o acp y ejecuta doctor.",
+  opencodeBinaryNotFound:
+    "No encuentro el binario de OpenCode. Revisa opencodeBinary y ejecuta el comando doctor.",
+  opencodeHttpAuthFailed:
+    "OpenCode ha rechazado las credenciales HTTP. Revisa la configuración auth de ese agente.",
+  opencodeProviderLimit:
+    "OpenCode ha alcanzado un límite del proveedor. Inténtalo más tarde y revisa tu plan o créditos.",
+  opencodeFreeModelRefused:
+    "OpenCode ha rechazado el modelo gratuito porque puede entrenar con tus datos. Configura un modelo de pago en opencode.json.",
   genericError: "Algo ha fallado al comunicarme con el agente.",
   contextSwitched: "Vale, a partir de ahora usaré {agent}.",
   contextSwitchedWorkspace: "Vale, a partir de ahora usaré {agent} en {workspace}.",
