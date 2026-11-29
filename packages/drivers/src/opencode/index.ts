@@ -8,6 +8,15 @@ import {
   type RunHandle,
   type RunInput,
 } from "@any-agent-alexa/core";
+import { AcpDriver } from "../acp/index.js";
+import { initializeAcp } from "../acp/handshake.js";
+import {
+  OpenCodeTransportPreferenceSchema,
+  OpenCodeVersionPreferenceSchema,
+  selectOpenCodeTransport,
+  type OpenCodeSelectionResult,
+} from "./selection.js";
+import { detectOpenCodeVersion, type VersionDetectionResult } from "./version.js";
 
 export const OpenCodeConfigSchema = z.object({
   baseUrl: z.string().url().default("http://127.0.0.1:4096"),
@@ -26,12 +35,22 @@ export const OpenCodeConfigSchema = z.object({
       modelID: z.string().min(1),
     })
     .optional(),
+  /** OpenCode executable, or the installer's `opencode2` 2.x alias. */
+  opencodeBinary: z.string().min(1).default("opencode"),
+  version: OpenCodeVersionPreferenceSchema.default("auto"),
+  transport: OpenCodeTransportPreferenceSchema.default("auto"),
+  /** Extra environment variables for the ACP subprocess. */
+  env: z.record(z.string()).optional(),
+  /** ACP initialize timeout for 2.x launches and healthchecks. */
+  acpInitTimeoutMs: z.number().int().positive().default(10000),
 });
 
 export type OpenCodeConfig = z.infer<typeof OpenCodeConfigSchema>;
 
 export interface OpenCodeDriverOptions {
   fetchImpl?: typeof fetch;
+  /** Injectable version detector for tests and embeddings. */
+  detectVersion?: (binary: string) => Promise<VersionDetectionResult>;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -68,9 +87,56 @@ export class OpenCodeDriver implements AgentDriver {
   };
 
   private readonly fetchImpl: typeof fetch;
+  private readonly detectVersion: (binary: string) => Promise<VersionDetectionResult>;
+  private readonly acpDriver = new AcpDriver();
 
   constructor(options: OpenCodeDriverOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.detectVersion =
+      options.detectVersion ?? ((binary: string) => detectOpenCodeVersion(binary));
+  }
+
+  /** Exposes the version/transport decision for `doctor` and logs. */
+  async inspect(rawConfig: Record<string, unknown>): Promise<OpenCodeSelectionResult> {
+    const parsed = OpenCodeConfigSchema.safeParse(rawConfig);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        code: "OPENCODE_CONFIG_INVALID",
+        message: parsed.error.issues
+          .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+          .join("; "),
+        binary: "opencode",
+      };
+    }
+    return await this.select(parsed.data);
+  }
+
+  private async select(config: OpenCodeConfig): Promise<OpenCodeSelectionResult> {
+    return await selectOpenCodeTransport({
+      binary: config.opencodeBinary,
+      version: config.version,
+      transport: config.transport,
+      detect: this.detectVersion,
+    });
+  }
+
+  private acpEnv(config: OpenCodeConfig): Record<string, string> {
+    return {
+      ...(config.env ?? {}),
+      // Mandatory OpenCode ACP environment; user env cannot override it.
+      OPENCODE_CLIENT: "acp",
+      OPENCODE_ENABLE_QUESTION_TOOL: "false",
+    };
+  }
+
+  private acpConfig(config: OpenCodeConfig): Record<string, unknown> {
+    return {
+      command: config.opencodeBinary,
+      args: ["acp"],
+      env: this.acpEnv(config),
+      initTimeoutMs: config.acpInitTimeoutMs,
+    };
   }
 
   private headers(config: OpenCodeConfig): Record<string, string> {
@@ -94,6 +160,32 @@ export class OpenCodeDriver implements AgentDriver {
       return { ok: false, detail: parsed.error.issues.map((i) => i.message).join("; ") };
     }
     const config = parsed.data;
+
+    const selection = await this.select(config);
+    if (!selection.ok) {
+      return { ok: false, detail: `${selection.code}: ${selection.message}` };
+    }
+
+    if (selection.transport === "acp") {
+      const handshake = await initializeAcp({
+        command: config.opencodeBinary,
+        args: ["acp"],
+        env: this.acpEnv(config),
+        timeoutMs: Math.min(config.acpInitTimeoutMs, 5000),
+      });
+      return {
+        ok: handshake.ok,
+        detail: `${selection.reason}; ${handshake.detail}`,
+      };
+    }
+
+    return await this.healthcheckHttp(config, selection.reason);
+  }
+
+  private async healthcheckHttp(
+    config: OpenCodeConfig,
+    selectionReason: string
+  ): Promise<HealthcheckResult> {
     const baseUrl = config.baseUrl.replace(/\/+$/, "");
     const headers = this.headers(config);
     let lastDetail = "OpenCode healthcheck failed";
@@ -105,11 +197,30 @@ export class OpenCodeDriver implements AgentDriver {
           headers,
           signal: AbortSignal.timeout(3000),
         });
-        await response.text();
-        if (response.ok) {
-          return { ok: true, detail: `GET ${path} -> ${response.status}` };
+        const body = await response.text();
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+        if (
+          response.ok &&
+          (contentType.includes("application/json") || contentType === "")
+        ) {
+          return {
+            ok: true,
+            detail: `${selectionReason}; GET ${path} -> ${response.status}`,
+          };
         }
-        lastDetail = `GET ${path} -> ${response.status}`;
+        if (response.ok && contentType.toLowerCase().includes("text/html")) {
+          lastDetail =
+            `${selectionReason}; GET ${path} returned HTML. ` +
+            "This looks like OpenCode 2.x behind the 1.x HTTP API; use transport=auto or acp.";
+        } else if (response.status === 401 || response.status === 403) {
+          lastDetail =
+            `${selectionReason}; GET ${path} -> ${response.status}. ` +
+            "Check driverConfig.auth for the OpenCode server credentials.";
+        } else {
+          lastDetail =
+            `${selectionReason}; GET ${path} -> ${response.status} ` +
+            `(${contentType || "unknown content type"}${body === "" ? "" : `, ${truncate(body, 120)}`})`;
+        }
       } catch (error) {
         lastDetail = `GET ${path} failed: ${(error as Error).message}`;
       }
@@ -123,6 +234,17 @@ export class OpenCodeDriver implements AgentDriver {
     emit: (event: NormalizedEvent) => void
   ): Promise<RunHandle> {
     const config = OpenCodeConfigSchema.parse(rawConfig);
+    const selection = await this.select(config);
+    if (!selection.ok) {
+      throw new DriverError(selection.code, selection.message);
+    }
+    if (selection.transport === "acp") {
+      // Reuse the generic ACP driver; OpenCode 2.x speaks ACP via `opencode acp`.
+      // Model/agent flags are intentionally not passed: OpenCode reads them
+      // from the project/global opencode.json.
+      return await this.acpDriver.startRun(input, this.acpConfig(config), emit);
+    }
+
     const baseUrl = config.baseUrl.replace(/\/+$/, "");
     const headers = this.headers(config);
 
@@ -159,9 +281,22 @@ export class OpenCodeDriver implements AgentDriver {
       }
       if (!response.ok) {
         const body = await response.text().catch(() => "");
+        if (response.status === 401 || response.status === 403) {
+          throw new DriverError(
+            "OPENCODE_HTTP_AUTH_FAILED",
+            `POST /session -> ${response.status}. Check driverConfig.auth for the OpenCode server credentials.`
+          );
+        }
         throw new DriverError(
           "OPENCODE_SESSION_CREATE_FAILED",
           `POST /session -> ${response.status} ${truncate(body)}`
+        );
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      if (contentType.toLowerCase().includes("text/html")) {
+        throw new DriverError(
+          "OPENCODE_TRANSPORT_MISMATCH",
+          "OpenCode returned HTML on POST /session. This looks like OpenCode 2.x behind the 1.x HTTP API; use transport=auto or transport=acp."
         );
       }
       const payload = asRecord(await response.json().catch(() => null));
@@ -202,6 +337,14 @@ export class OpenCodeDriver implements AgentDriver {
       throw new DriverError(
         "OPENCODE_SSE_FAILED",
         `GET /event -> ${sseResponse.status} (expected 200 text/event-stream)`
+      );
+    }
+    const sseContentType = (sseResponse.headers.get("content-type") ?? "").toLowerCase();
+    if (!sseContentType.includes("text/event-stream")) {
+      sseAbort.abort();
+      throw new DriverError(
+        "OPENCODE_TRANSPORT_MISMATCH",
+        `GET /event returned "${sseContentType || "unknown content type"}" instead of text/event-stream. This looks like OpenCode 2.x behind the 1.x HTTP API; use transport=auto or transport=acp.`
       );
     }
 
@@ -430,6 +573,12 @@ export class OpenCodeDriver implements AgentDriver {
       settled = true;
       sseAbort.abort();
       const body = await promptResponse.text().catch(() => "");
+      if (promptResponse.status === 401 || promptResponse.status === 403) {
+        throw new DriverError(
+          "OPENCODE_HTTP_AUTH_FAILED",
+          `POST prompt_async -> ${promptResponse.status}. Check driverConfig.auth for the OpenCode server credentials.`
+        );
+      }
       throw new DriverError(
         "OPENCODE_PROMPT_FAILED",
         `POST prompt_async -> ${promptResponse.status} ${truncate(body)}`
@@ -466,6 +615,14 @@ export class OpenCodeDriver implements AgentDriver {
 
     return handle;
   }
+}
+
+/** Helper used by `doctor` to report version/transport conflicts. */
+export async function inspectOpenCodeConfig(
+  rawConfig: Record<string, unknown>,
+  options: OpenCodeDriverOptions = {}
+): Promise<OpenCodeSelectionResult> {
+  return await new OpenCodeDriver(options).inspect(rawConfig);
 }
 
 async function withTimeout<T>(

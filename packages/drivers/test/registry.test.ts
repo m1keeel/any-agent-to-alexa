@@ -29,6 +29,12 @@ describe("DriverRegistry", () => {
       argsTemplate: ["{{prompt}}"],
     });
     expect(generic["outputMode"]).toBe("text");
+
+    const opencode = registry.validateDriverConfig("opencode", {});
+    expect(opencode["opencodeBinary"]).toBe("opencode");
+    expect(opencode["version"]).toBe("auto");
+    expect(opencode["transport"]).toBe("auto");
+    expect(opencode["acpInitTimeoutMs"]).toBe(10000);
   });
 
   it("rejects invalid configs with DRIVER_CONFIG_INVALID", () => {

@@ -2,7 +2,23 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { NormalizedEvent, RunInput } from "@any-agent-alexa/core";
-import { OpenCodeDriver } from "../src/index.js";
+import { OpenCodeDriver, type VersionDetectionResult } from "../src/index.js";
+
+function version1(): Promise<VersionDetectionResult> {
+  return Promise.resolve({
+    ok: true,
+    version: "1.18.31",
+    major: 1,
+    parsed: { major: 1, minor: 18, patch: 31, prerelease: null, raw: "1.18.31" },
+  });
+}
+
+function httpDriver(options: { fetchImpl?: typeof fetch } = {}): OpenCodeDriver {
+  return new OpenCodeDriver({
+    detectVersion: version1,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  });
+}
 
 interface TestState {
   sessionsCreated: number;
@@ -308,7 +324,7 @@ describe("OpenCodeDriver", () => {
   it("creates a session, streams SSE text/tool updates and completes", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(driver, server.baseUrl, input(), {
       auth: { bearerToken: "secret-token" },
     });
@@ -333,7 +349,7 @@ describe("OpenCodeDriver", () => {
   it("rejects write permissions and emits needs_approval in read-only mode", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(driver, server.baseUrl, input({ prompt: "write a file" }));
 
     await waitFor(() => events.some((event) => event.type === "needs_approval"));
@@ -350,7 +366,7 @@ describe("OpenCodeDriver", () => {
   it("allows write permissions automatically in auto mode", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(
       driver,
       server.baseUrl,
@@ -365,7 +381,7 @@ describe("OpenCodeDriver", () => {
   it("reuses an external session id without creating a new session", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(driver, server.baseUrl, input({ externalSessionId: "existing" }));
     await waitFor(() => events.some(settled));
     expect(server.state.sessionsCreated).toBe(0);
@@ -380,7 +396,7 @@ describe("OpenCodeDriver", () => {
   it("reports session errors", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(driver, server.baseUrl, input({ prompt: "error now" }));
     await waitFor(() => events.some(settled));
     expect(events.find((event) => event.type === "error")).toMatchObject({
@@ -392,7 +408,7 @@ describe("OpenCodeDriver", () => {
   it("cancels by aborting SSE and posting the abort endpoint", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events, cancel } = await collect(driver, server.baseUrl, input({ prompt: "hang" }));
     await waitFor(() => server.state.prompts.length === 1);
     await cancel();
@@ -404,10 +420,10 @@ describe("OpenCodeDriver", () => {
   it("healthchecks the server", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const result = await driver.healthcheck({ baseUrl: server.baseUrl });
     expect(result.ok).toBe(true);
-    const missing = new OpenCodeDriver({
+    const missing = httpDriver({
       fetchImpl: async () => {
         throw new Error("connection refused");
       },
@@ -418,7 +434,7 @@ describe("OpenCodeDriver", () => {
   it("does not concatenate user message text when parts omit role", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const { events } = await collect(
       driver,
       server.baseUrl,
@@ -433,7 +449,7 @@ describe("OpenCodeDriver", () => {
   it("does not emit a spurious stream-closed error when prompt_async fails", async () => {
     const server = await createOpenCodeServer({ failPrompt: true });
     servers.push(server);
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     const events: NormalizedEvent[] = [];
     await expect(
       driver.startRun(input(), { baseUrl: server.baseUrl }, (event) => events.push(event))
@@ -443,9 +459,60 @@ describe("OpenCodeDriver", () => {
   });
 
   it("rejects invalid config before network calls", async () => {
-    const driver = new OpenCodeDriver();
+    const driver = httpDriver();
     await expect(
       driver.startRun(input(), { baseUrl: "not-a-url" }, () => {})
     ).rejects.toBeInstanceOf(Error);
+  });
+
+  it("never treats HTML or 401 from an OpenCode 2.x web UI as a 1.x server", async () => {
+    const server = createServer((request, response) => {
+      if (request.method === "GET" && request.url === "/global/health") {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "Authentication required" }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<html><body>OpenCode web UI</body></html>");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const driver = httpDriver();
+      await expect(driver.startRun(input(), { baseUrl }, () => {})).rejects.toMatchObject({
+        code: "OPENCODE_TRANSPORT_MISMATCH",
+      });
+      const health = await driver.healthcheck({ baseUrl });
+      expect(health.ok).toBe(false);
+      expect(health.detail).toContain("HTML");
+      expect(health.detail).toContain("transport=auto or acp");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("returns an actionable error for HTTP 401 authentication failures", async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "Authentication required" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    try {
+      const driver = httpDriver();
+      await expect(driver.startRun(input(), { baseUrl }, () => {})).rejects.toMatchObject({
+        code: "OPENCODE_HTTP_AUTH_FAILED",
+      });
+      const health = await driver.healthcheck({ baseUrl, auth: { bearerToken: "wrong" } });
+      expect(health.ok).toBe(false);
+      expect(health.detail).toContain("credentials");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
