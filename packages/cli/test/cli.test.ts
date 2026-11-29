@@ -282,6 +282,30 @@ describe("any-agent-alexa doctor", () => {
     expect(check?.detail).toContain("1.18.30");
   });
 
+  it("does not probe a disabled OpenCode agent", async () => {
+    const dir = tempDir();
+    const configPath = writeOpenCodeConfig(dir, "/missing/opencode-binary");
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      agents: Record<string, { enabled: boolean }>;
+      defaults: Record<string, unknown>;
+    };
+    config.agents["opencode"]!.enabled = false;
+    config.agents["backend"] = {
+      driver: "generic-cli",
+      displayName: "Backend",
+      aliases: ["backend"],
+      enabled: true,
+      securityMode: "read-only",
+      driverConfig: { command: process.execPath, argsTemplate: ["{{prompt}}"] },
+    } as (typeof config.agents)[string];
+    config.defaults["agentId"] = "backend";
+    writeFileSync(configPath, JSON.stringify(config));
+
+    const report = await diagnose({ configPath });
+    expect(report.checks.some((check) => check.name === "driver:opencode")).toBe(false);
+    expect(report.checks.find((check) => check.name === "driver:backend")?.status).toBe("pass");
+  });
+
   it("passes against an init-generated config without touching HOME", async () => {
     const dir = tempDir();
     const configPath = join(dir, "config.json");

@@ -154,6 +154,19 @@ describe("OpenCode 2.x over ACP", () => {
     expect(events.some(settled)).toBe(false);
   });
 
+  it("forces the mandatory OpenCode ACP environment over user env", async () => {
+    const { events } = await collect("hello", {}, {
+      env: {
+        OPENCODE_CLIENT: "wrong",
+        OPENCODE_ENABLE_QUESTION_TOOL: "true",
+      },
+    });
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "OpenCode 2 answer",
+    });
+  });
+
   it("reuses ACP for an explicit transport=acp on OpenCode 1.x", async () => {
     const { events } = await collect("hello", {}, { transport: "acp" }, "1.18.31");
     await waitFor(() => events.some(settled));

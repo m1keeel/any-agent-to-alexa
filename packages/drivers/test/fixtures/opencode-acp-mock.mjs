@@ -7,6 +7,15 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 
+if (
+  process.argv.includes("acp") &&
+  (process.env.OPENCODE_CLIENT !== "acp" ||
+    process.env.OPENCODE_ENABLE_QUESTION_TOOL !== "false")
+) {
+  process.stderr.write("missing mandatory OpenCode ACP environment\n");
+  process.exit(2);
+}
+
 const lines = createInterface({ input: process.stdin, terminal: false });
 let pendingPromptId = null;
 let activeSessionId = "oc2-session";
