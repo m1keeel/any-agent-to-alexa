@@ -52,10 +52,84 @@ interface PendingRequest {
   timer?: NodeJS.Timeout;
 }
 
+class AcpRequestError extends DriverError {
+  readonly rpcCode: number;
+  readonly data: unknown;
+
+  constructor(rpcCode: number, message: string, data: unknown) {
+    super("ACP_RPC_ERROR", message);
+    this.name = "AcpRequestError";
+    this.rpcCode = rpcCode;
+    this.data = data;
+  }
+}
+
+const OPENCODE_PROVIDER_LIMIT_NAMES = [
+  "provider.rate-limit",
+  "provider.quota",
+  "provider.free-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+  "provider.chatgpt-limit",
+  "provider.go-limit",
+] as const;
+
+const FREE_MODEL_TRAINING_PATTERN =
+  /free models? (?:may|can) train on request data|free endpoints? that train|allow free endpoints that train/i;
+
 function asRecord(value: unknown): JsonRpcRecord | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as JsonRpcRecord)
     : null;
+}
+
+function isSessionInOtherFolder(error: unknown, sessionId: string, cwd: string): boolean {
+  if (!(error instanceof AcpRequestError) || error.rpcCode !== -32602) {
+    return false;
+  }
+  const data = asRecord(error.data);
+  return (
+    data !== null &&
+    data["sessionId"] === sessionId &&
+    typeof data["cwd"] === "string" &&
+    data["cwd"] === cwd
+  );
+}
+
+function classifyOpenCodeProviderFailure(
+  error: unknown
+): { code: "OPENCODE_PROVIDER_LIMIT" | "OPENCODE_FREE_MODEL_REFUSED"; message: string } | null {
+  const text = error instanceof Error ? error.message : String(error);
+  const data = error instanceof AcpRequestError ? asRecord(error.data) : null;
+  const errorName = data !== null && typeof data["errorName"] === "string" ? data["errorName"] : undefined;
+  const providerLimit =
+    (errorName !== undefined &&
+      (OPENCODE_PROVIDER_LIMIT_NAMES as readonly string[]).includes(errorName)) ||
+    OPENCODE_PROVIDER_LIMIT_NAMES.some((name) => text.includes(name));
+  const freeModelTraining = FREE_MODEL_TRAINING_PATTERN.test(text);
+
+  if (!providerLimit && !freeModelTraining) {
+    return null;
+  }
+
+  const freeModel =
+    freeModelTraining ||
+    errorName === "provider.free-limit" ||
+    text.includes("provider.free-limit");
+  if (freeModel) {
+    return {
+      code: "OPENCODE_FREE_MODEL_REFUSED",
+      message:
+        "OpenCode refused the request because the free model may train on request data. " +
+        "Configure a paid model in opencode.json and retry.",
+    };
+  }
+  return {
+    code: "OPENCODE_PROVIDER_LIMIT",
+    message:
+      `OpenCode reached a provider limit${errorName === undefined ? "" : ` (${errorName})`}. ` +
+      "Retry later and check your plan or provider credits.",
+  };
 }
 
 function delay(ms: number): Promise<void> {
@@ -290,6 +364,18 @@ export class AcpDriver implements AgentDriver {
 
     const handleSessionUpdate = (update: JsonRpcRecord): void => {
       const updateType = update["sessionUpdate"];
+      if (updateType === "session_info_update") {
+        const meta = asRecord(update["_meta"]);
+        if (meta !== null && Object.hasOwn(meta, "opencode/retry")) {
+          const retry = meta["opencode/retry"];
+          if (retry !== null && retry !== undefined) {
+            emitOnce({ type: "progress", summary: "OpenCode is retrying…" });
+          }
+        }
+        // Unknown OpenCode metadata (compaction, child sessions, ...) is
+        // intentionally ignored: it has no value for headless voice runs.
+        return;
+      }
       if (updateType === "agent_message_chunk" || updateType === "agent_message") {
         const content = asRecord(update["content"]);
         if (content?.["type"] === "text" && typeof content["text"] === "string") {
@@ -342,7 +428,8 @@ export class AcpDriver implements AgentDriver {
               typeof error?.["message"] === "string"
                 ? error["message"]
                 : "Unknown JSON-RPC error";
-            entry.reject(new DriverError("ACP_RPC_ERROR", text));
+            const rpcCode = typeof error?.["code"] === "number" ? error["code"] : -32603;
+            entry.reject(new AcpRequestError(rpcCode, text, error?.["data"]));
           } else {
             entry.resolve(message["result"]);
           }
@@ -411,23 +498,7 @@ export class AcpDriver implements AgentDriver {
         const capabilities = asRecord(initResult?.["agentCapabilities"]);
         const sessionCapabilities = asRecord(capabilities?.["sessionCapabilities"]);
 
-        if (input.externalSessionId !== undefined && sessionCapabilities?.["resume"] === true) {
-          await request("session/resume", {
-            sessionId: input.externalSessionId,
-            cwd: absoluteCwd,
-          });
-          sessionId = input.externalSessionId;
-        } else if (
-          input.externalSessionId !== undefined &&
-          capabilities?.["loadSession"] === true
-        ) {
-          await request("session/load", {
-            sessionId: input.externalSessionId,
-            cwd: absoluteCwd,
-            mcpServers: config.mcpServers,
-          });
-          sessionId = input.externalSessionId;
-        } else {
+        const createSession = async (): Promise<string> => {
           const created = asRecord(
             await request("session/new", {
               cwd: absoluteCwd,
@@ -441,8 +512,39 @@ export class AcpDriver implements AgentDriver {
               "ACP session/new response did not include a sessionId"
             );
           }
-          sessionId = createdId;
           emitOnce({ type: "session_bound", externalSessionId: createdId });
+          return createdId;
+        };
+
+        if (input.externalSessionId !== undefined && sessionCapabilities?.["resume"] === true) {
+          await request("session/resume", {
+            sessionId: input.externalSessionId,
+            cwd: absoluteCwd,
+          });
+          sessionId = input.externalSessionId;
+        } else if (
+          input.externalSessionId !== undefined &&
+          capabilities?.["loadSession"] === true
+        ) {
+          try {
+            await request("session/load", {
+              sessionId: input.externalSessionId,
+              cwd: absoluteCwd,
+              mcpServers: config.mcpServers,
+            });
+            sessionId = input.externalSessionId;
+          } catch (error) {
+            // OpenCode 2.x refuses to load a session from another folder with
+            // -32602 + { sessionId, cwd }. That session is not resumable here;
+            // continue with a fresh session instead of failing the turn.
+            if (!isSessionInOtherFolder(error, input.externalSessionId, absoluteCwd)) {
+              throw error;
+            }
+          }
+        }
+
+        if (sessionId === undefined) {
+          sessionId = await createSession();
         }
 
         if (settled || cancelled || sessionId === undefined) {
@@ -463,6 +565,23 @@ export class AcpDriver implements AgentDriver {
         if (settled || cancelled) {
           return;
         }
+
+        if (stopReason === "error" || stopReason === "rate_limit") {
+          const providerFailure = classifyOpenCodeProviderFailure(
+            new Error(JSON.stringify(promptResult ?? {}))
+          );
+          if (providerFailure !== null) {
+            emitOnce({
+              type: "error",
+              code: providerFailure.code,
+              message: providerFailure.message,
+              recoverable: true,
+            });
+            settled = true;
+            return;
+          }
+        }
+
         if (stopReason === "cancelled") {
           emitOnce({
             type: "error",
@@ -483,10 +602,21 @@ export class AcpDriver implements AgentDriver {
         }
       } catch (error) {
         if (!settled && !cancelled) {
-          fail(
-            error instanceof DriverError ? error.code : "ACP_PROTOCOL_ERROR",
-            (error as Error).message
-          );
+          const providerFailure = classifyOpenCodeProviderFailure(error);
+          if (providerFailure !== null) {
+            emitOnce({
+              type: "error",
+              code: providerFailure.code,
+              message: providerFailure.message,
+              recoverable: true,
+            });
+            settled = true;
+          } else {
+            fail(
+              error instanceof DriverError ? error.code : "ACP_PROTOCOL_ERROR",
+              (error as Error).message
+            );
+          }
         }
       } finally {
         // The turn is over: close the ACP subprocess instead of leaking it.
