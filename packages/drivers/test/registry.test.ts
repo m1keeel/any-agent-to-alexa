@@ -3,18 +3,21 @@ import { DriverError } from "@any-agent-alexa/core";
 import { DriverRegistry } from "../src/index.js";
 
 describe("DriverRegistry", () => {
-  it("registers all Phase 1 driver kinds", () => {
+  it("registers all Phase 2 driver kinds", () => {
     const registry = new DriverRegistry();
     expect(registry.registeredKinds().sort()).toEqual([
       "acp",
       "claude-code",
+      "codex",
       "generic-cli",
+      "hermes",
+      "http-agent",
       "opencode",
     ]);
     for (const kind of registry.registeredKinds()) {
       expect(registry.getDriver(kind)?.kind).toBe(kind);
     }
-    expect(registry.getDriver("codex")).toBeUndefined();
+    expect(registry.getDriver("bogus")).toBeUndefined();
   });
 
   it("validates and normalizes driver config with Zod defaults", () => {
@@ -51,7 +54,7 @@ describe("DriverRegistry", () => {
 
   it("rejects unknown driver kinds", () => {
     const registry = new DriverRegistry();
-    expect(() => registry.validateDriverConfig("codex", {})).toThrowError(
+    expect(() => registry.validateDriverConfig("bogus", {})).toThrowError(
       expect.objectContaining({ code: "DRIVER_NOT_FOUND" })
     );
   });
