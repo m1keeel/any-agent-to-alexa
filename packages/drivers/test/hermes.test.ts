@@ -138,7 +138,7 @@ describe("HermesDriver ACP transport", () => {
     const driver = new HermesDriver();
     const events: NormalizedEvent[] = [];
     await driver.startRun(
-      input(),
+      input({ securityMode: "auto" }),
       { hermesBinary: fixture, transport: "acp", acpInitTimeoutMs: 3000 },
       (event) => events.push(event)
     );
@@ -155,11 +155,30 @@ describe("HermesDriver ACP transport", () => {
     });
   });
 
+  it("fails closed on execute tool calls in read-only mode", async () => {
+    const driver = new HermesDriver();
+    const events: NormalizedEvent[] = [];
+    await driver.startRun(
+      input(),
+      { hermesBinary: fixture, transport: "acp", acpInitTimeoutMs: 3000 },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+
+    expect(events.find((event) => event.type === "needs_approval")).toMatchObject({
+      type: "needs_approval",
+      approvalId: "t1",
+      summary: "terminal: pytest -q",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.some((event) => event.type === "completed")).toBe(false);
+  });
+
   it("maps the unconfigured-provider notice to HERMES_NO_PROVIDER", async () => {
     const driver = new HermesDriver();
     const events: NormalizedEvent[] = [];
     await driver.startRun(
-      input({ prompt: "noprovider" }),
+      input({ prompt: "noprovider", securityMode: "auto" }),
       { hermesBinary: fixture, transport: "acp", acpInitTimeoutMs: 3000 },
       (event) => events.push(event)
     );
@@ -204,7 +223,7 @@ describe("HermesDriver ACP transport", () => {
 
     const events: NormalizedEvent[] = [];
     await driver.startRun(
-      input(),
+      input({ securityMode: "auto" }),
       {
         hermesBinary: fixture,
         transport: "acp",
