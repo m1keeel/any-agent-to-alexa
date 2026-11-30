@@ -1,3 +1,5 @@
+import type { LlmSummarizerConfig } from "../config/index.js";
+import type { VoiceConfig } from "../config/index.js";
 import { formatterText, message } from "./messages.js";
 
 export interface VoiceFormatterOptions {
@@ -5,20 +7,34 @@ export interface VoiceFormatterOptions {
   maxSpokenChars?: number;
   /** Maximum number of sentences. Default 3. */
   maxSentences?: number;
+  /** Optional Level-1 LLM summarizer configuration. */
+  llmSummarizer?: LlmSummarizerConfig;
+  /** Injectable environment used to resolve `apiKeyEnv`. */
+  env?: NodeJS.ProcessEnv;
+  /** Injectable fetch implementation for offline tests. */
+  fetchImpl?: typeof fetch;
 }
 
 /**
- * Deterministic (Level 0) voice formatter. No LLM calls: it strips markdown,
- * code, long URLs and raw file paths, then clamps the answer to a short spoken
- * summary while the full text remains in the job history.
+ * Deterministic (Level 0) voice formatter with an optional Level-1 LLM
+ * summarizer. Level 0 strips markdown, code, long URLs and raw file paths,
+ * then clamps the answer to a short spoken summary while the full text remains
+ * in the job history. Level 1 can compress verbose answers but always falls
+ * back to Level 0 on any error or timeout.
  */
 export class VoiceFormatter {
   private readonly maxSpokenChars: number;
   private readonly maxSentences: number;
+  private readonly llmConfig: LlmSummarizerConfig | undefined;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly fetchImpl: typeof fetch;
 
   constructor(options: VoiceFormatterOptions = {}) {
     this.maxSpokenChars = options.maxSpokenChars ?? 600;
     this.maxSentences = options.maxSentences ?? 3;
+    this.llmConfig = options.llmSummarizer;
+    this.env = options.env ?? process.env;
+    this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   buildPrompt(userPrompt: string, locale: string): string {
@@ -89,6 +105,104 @@ export class VoiceFormatter {
 
     return spoken;
   }
+
+  /**
+   * Level-1 formatting with a strict, deterministic Level-0 fallback. This
+   * method never throws: any timeout, HTTP error, malformed payload or empty
+   * completion returns the synchronous formatter output.
+   */
+  async formatForSpeechAsync(
+    rawText: string,
+    preFormattedSummary?: string,
+    locale = "es-ES"
+  ): Promise<string> {
+    const level0 = this.formatForSpeech(rawText, preFormattedSummary, locale);
+    const config = this.llmConfig;
+    if (config === undefined || !config.enabled) {
+      return level0;
+    }
+    if (preFormattedSummary !== undefined && preFormattedSummary.trim() !== "") {
+      return level0;
+    }
+    const minChars = config.minCharsForLlm ?? 240;
+    if (rawText.trim().length < minChars && !/```/.test(rawText)) {
+      return level0;
+    }
+
+    const apiKey = config.apiKey ?? this.env[config.apiKeyEnv ?? "OPENAI_API_KEY"];
+    const timeoutMs = config.timeoutMs ?? 1500;
+    const controller = new AbortController();
+    let timeoutTimer: NodeJS.Timeout | undefined;
+
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (apiKey !== undefined && apiKey !== "") {
+        headers["Authorization"] = `Bearer ${apiKey}`;
+      }
+
+      const request = this.fetchImpl(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: config.model,
+          temperature: 0.2,
+          max_tokens: 180,
+          messages: [
+            { role: "system", content: formatterText(locale, "promptInstruction") },
+            { role: "user", content: rawText.slice(0, 8000) },
+          ],
+        }),
+      });
+      // Even if an injected fetch ignores AbortSignal, the timeout race below
+      // guarantees the Alexa turn never waits longer than `timeoutMs`.
+      request.catch(() => undefined);
+      const timeout = new Promise<null>((resolve) => {
+        timeoutTimer = setTimeout(() => {
+          controller.abort();
+          resolve(null);
+        }, timeoutMs);
+        timeoutTimer.unref?.();
+      });
+
+      const response = await Promise.race([request, timeout]);
+      if (response === null || !response.ok) {
+        return level0;
+      }
+      const payload = (await response.json().catch(() => null)) as
+        | {
+            choices?: Array<{ message?: { content?: unknown } }>;
+          }
+        | null;
+      const content = payload?.choices?.[0]?.message?.content;
+      if (typeof content !== "string" || content.trim() === "") {
+        return level0;
+      }
+      return this.formatForSpeech(content, undefined, locale);
+    } catch {
+      return level0;
+    } finally {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+      }
+    }
+  }
+}
+
+/** Builds a formatter from the validated `voice` config section. */
+export function voiceFormatterFromConfig(
+  voice: VoiceConfig,
+  options: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch } = {}
+): VoiceFormatter {
+  return new VoiceFormatter({
+    maxSpokenChars: voice.maxSpokenChars,
+    maxSentences: voice.maxSentences,
+    llmSummarizer: voice.llmSummarizer,
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  });
 }
 
 function basename(value: string): string {

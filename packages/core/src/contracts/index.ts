@@ -65,17 +65,68 @@ export interface AskBridgeInput {
   query: string;
   agentHint?: string;
   workspaceHint?: string;
+  /**
+   * Optional callback invoked by JobManager when the job enters "running" or
+   * emits its first progress event during the synchronous wait window. Used by
+   * alexa-skill to trigger an optional Alexa Progressive Response directive.
+   */
+  onProgress?: (info: {
+    jobId: string;
+    agentDisplayName: string;
+    speechText: string;
+  }) => void;
 }
 
+export type AskOutcome =
+  | "completed"
+  | "pending"
+  | "needs_approval"
+  | "already_running"
+  | "rejected"
+  | "error";
+
 export interface AskBridgeResult {
-  outcome: "completed" | "pending" | "already_running" | "rejected" | "error";
+  outcome: AskOutcome;
   jobId?: string;
+  approvalId?: string;
   agentId?: string;
   agentDisplayName?: string;
   workspaceId?: string;
   workspaceDisplayName?: string;
   speechText: string;
   errorCode?: string;
+}
+
+export interface ConfirmPinInput {
+  userId: string;
+  locale: string;
+  pin: string;
+}
+
+export type ConfirmPinOutcome =
+  | "completed"
+  | "pending"
+  | "needs_approval"
+  | "invalid_pin"
+  | "locked_out"
+  | "no_pending_approval"
+  | "expired"
+  | "error";
+
+export interface ConfirmPinResult {
+  outcome: ConfirmPinOutcome;
+  jobId?: string;
+  approvalId?: string;
+  remainingAttempts?: number;
+  speechText: string;
+  errorCode?: string;
+}
+
+export interface ResolveApprovalResult {
+  found: boolean;
+  resolved: boolean;
+  approval?: PendingApprovalRecord;
+  job?: JobRecord | null;
 }
 
 export interface SwitchContextInput {
@@ -128,6 +179,7 @@ export interface ConversationResetResult {
 
 export interface BridgeGateway {
   ask(input: AskBridgeInput): Promise<AskBridgeResult>;
+  confirmPin(input: ConfirmPinInput): Promise<ConfirmPinResult>;
   switchContext(input: SwitchContextInput): Promise<SwitchContextResult>;
   getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;
   getResult(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;
@@ -168,6 +220,8 @@ export interface JobRecord {
   status: JobStatus;
   progressSummary: string | null;
   lastToolName: string | null;
+  /** Number of tool progress events observed for this job (default 0). */
+  toolCallCount: number;
   rawResult: string | null;
   spokenResult: string | null;
   errorCode: string | null;
@@ -197,12 +251,20 @@ export interface PendingApprovalRecord {
   id: string;
   jobId: string;
   userId: string;
+  agentId: string;
+  workspaceId: string | null;
+  kind: ApprovalKind;
+  /** Driver-emitted approvalId for mid-run approvals; null for pre-flight. */
+  driverApprovalId: string | null;
   summary: string;
-  status: string;
+  status: ApprovalStatus;
   expiresAt: string;
   createdAt: string;
   resolvedAt: string | null;
 }
+
+export type ApprovalKind = "preflight" | "midrun";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
 
 export interface AuditLogInput {
   userId: string;

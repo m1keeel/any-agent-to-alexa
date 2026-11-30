@@ -6,6 +6,8 @@ import type {
   AskBridgeInput,
   AskBridgeResult,
   BridgeGateway,
+  ConfirmPinInput,
+  ConfirmPinResult,
   ConversationResetResult,
   DriverRegistryPort,
   JobCancelResult,
@@ -13,6 +15,8 @@ import type {
   JobStatus,
   JobStatusResult,
   NormalizedEvent,
+  PendingApprovalRecord,
+  ResolveApprovalResult,
   RunHandle,
   RunInput,
   SecurityMode,
@@ -25,6 +29,7 @@ import { AgentWorkspaceResolver } from "../router/index.js";
 import { extractAgentHint } from "../router/agent-hint.js";
 import type { SqliteStore } from "../storage/index.js";
 import { VoiceFormatter } from "../voice/index.js";
+import { formatToolProgressSpeech } from "../voice/tool-progress.js";
 import { message } from "../voice/messages.js";
 
 export interface JobManagerOptions {
@@ -40,9 +45,13 @@ interface ActiveRun {
   handle: RunHandle | null;
   cancelRequested: boolean;
   timer: NodeJS.Timeout;
-  /** Stops accepting driver events, clears the timeout and resolves the waiter. */
+  /** Called on completion, failure, cancellation or a new approval request. */
+  waiters: Set<() => void>;
+  /** Clears the timeout and settles the run (idempotent). */
   finalize: () => void;
 }
+
+type WaitOutcome = "woke" | "timeout";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -58,16 +67,12 @@ function errorSpeech(locale: string, code: string): string {
       return message(locale, "ambiguous");
     case "AGENT_NOT_SPECIFIED":
       return message(locale, "agentNotSpecified");
-    case "POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1":
-      return message(locale, "policyConfirmWrite");
     case "DRIVER_NOT_FOUND":
       return message(locale, "driverNotFound");
     case "DRIVER_START_FAILED":
       return message(locale, "driverStartFailed");
     case "JOB_TIMEOUT":
       return message(locale, "jobTimeout");
-    case "APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1":
-      return message(locale, "approvalUnsupported");
     case "OPENCODE_VERSION_UNSUPPORTED":
       return message(locale, "opencodeVersionUnsupported");
     case "OPENCODE_VERSION_MISMATCH":
@@ -82,6 +87,26 @@ function errorSpeech(locale: string, code: string): string {
       return message(locale, "opencodeProviderLimit");
     case "OPENCODE_FREE_MODEL_REFUSED":
       return message(locale, "opencodeFreeModelRefused");
+    case "PIN_NOT_CONFIGURED":
+      return message(locale, "pinNotConfigured");
+    case "PIN_INVALID":
+      return message(locale, "pinInvalid", { remaining: "0" });
+    case "PIN_LOCKED_OUT":
+      return message(locale, "pinLockedOut");
+    case "APPROVAL_EXPIRED":
+      return message(locale, "approvalExpired");
+    case "APPROVAL_REJECTED":
+      return message(locale, "noPendingApproval");
+    case "READ_ONLY_WRITE_DENIED":
+      return message(locale, "readOnlyWriteDenied");
+    case "HERMES_BINARY_NOT_FOUND":
+      return message(locale, "hermesBinaryNotFound");
+    case "HERMES_VERSION_UNSUPPORTED":
+      return message(locale, "hermesVersionUnsupported");
+    case "HERMES_NO_PROVIDER":
+      return message(locale, "hermesNoProvider");
+    case "HTTP_AGENT_AUTH_FAILED":
+      return message(locale, "httpAgentAuthFailed");
     default:
       return message(locale, "genericError");
   }
@@ -91,10 +116,18 @@ function isTerminal(status: JobStatus): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
 
+function isPendingApproval(approval: PendingApprovalRecord): boolean {
+  return approval.status === "pending";
+}
+
 /**
  * Coordinates routing, policy, persistence and drivers, implementing the
  * Wait-with-Budget contract: answers inside the sync budget are spoken in the
  * same Alexa turn, everything else keeps running in the background.
+ *
+ * Phase 2 adds the dual verbal PIN gate: `confirm-write` runs require a
+ * pre-flight approval before the driver starts, and drivers that support
+ * mid-run approval requests can pause a running turn for a second PIN.
  */
 export class JobManager implements BridgeGateway {
   private readonly config: BridgeConfig;
@@ -111,7 +144,13 @@ export class JobManager implements BridgeGateway {
     this.resolver = options.resolver;
     this.registry = options.registry;
     this.policy = options.policy ?? new PolicyEngine(options.config);
-    this.voice = options.voiceFormatter ?? new VoiceFormatter(options.config.voice);
+    this.voice =
+      options.voiceFormatter ??
+      new VoiceFormatter({
+        maxSpokenChars: options.config.voice.maxSpokenChars,
+        maxSentences: options.config.voice.maxSentences,
+        llmSummarizer: options.config.voice.llmSummarizer,
+      });
   }
 
   // -------------------------------------------------------------------------
@@ -175,7 +214,6 @@ export class JobManager implements BridgeGateway {
       return result;
     }
 
-    // Policy gate: confirm-write is fail-closed in Phase 1.
     const securityMode = this.policy.resolve(agentId, workspaceId);
     if (!this.policy.isAllowed(securityMode)) {
       this.store.insertAuditLog({
@@ -186,14 +224,14 @@ export class JobManager implements BridgeGateway {
         action: "ask",
         securityMode,
         outcome: "denied",
-        detail: "POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1",
+        detail: "POLICY_UNKNOWN_SECURITY_MODE",
       });
       return {
         outcome: "rejected",
-        errorCode: "POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1",
+        errorCode: "POLICY_UNKNOWN_SECURITY_MODE",
         agentId,
         agentDisplayName,
-        speechText: message(locale, "policyConfirmWrite"),
+        speechText: message(locale, "genericError"),
       };
     }
 
@@ -208,8 +246,109 @@ export class JobManager implements BridgeGateway {
       ? this.voice.buildPrompt(query, locale)
       : query;
 
-    const job: JobRecord = {
-      id: jobId,
+    // Pre-flight confirm-write gate: fail closed without a configured PIN and
+    // never spawn the driver before the PIN or the loopback Admin API approves.
+    if (securityMode === "confirm-write") {
+      if (!this.policy.hasConfiguredPin()) {
+        this.store.insertAuditLog({
+          userId: input.userId,
+          intentName: "AskAgentIntent",
+          agentId,
+          workspaceId,
+          action: "ask",
+          securityMode,
+          outcome: "denied",
+          detail: "PIN_NOT_CONFIGURED",
+        });
+        const rejected: AskBridgeResult = {
+          outcome: "rejected",
+          errorCode: "PIN_NOT_CONFIGURED",
+          agentId,
+          agentDisplayName,
+          speechText: message(locale, "pinNotConfigured"),
+        };
+        if (workspaceId !== null) {
+          rejected.workspaceId = workspaceId;
+        }
+        if (workspaceDisplayName !== undefined) {
+          rejected.workspaceDisplayName = workspaceDisplayName;
+        }
+        return rejected;
+      }
+
+      const job = this.buildJob({
+        jobId,
+        userId: input.userId,
+        agentId,
+        workspaceId,
+        externalSessionId,
+        prompt,
+        securityMode,
+        status: "needs_approval",
+        createdAt,
+      });
+      this.store.insertJob(job);
+      this.store.upsertUserContext(input.userId, { lastJobId: jobId });
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "AskAgentIntent",
+        agentId,
+        workspaceId,
+        jobId,
+        action: "job_created",
+        securityMode,
+        outcome: "allowed",
+        detail: query.slice(0, 500),
+      });
+
+      const approval: PendingApprovalRecord = {
+        id: randomUUID(),
+        jobId,
+        userId: input.userId,
+        agentId,
+        workspaceId,
+        kind: "preflight",
+        driverApprovalId: null,
+        summary: query.slice(0, 200),
+        status: "pending",
+        expiresAt: new Date(
+          Date.now() + this.config.security.approvalTtlMs
+        ).toISOString(),
+        createdAt: nowIso(),
+        resolvedAt: null,
+      };
+      this.store.insertPendingApproval(approval);
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "AskAgentIntent",
+        agentId,
+        workspaceId,
+        jobId,
+        action: "approval_requested",
+        securityMode,
+        outcome: "needs_approval",
+        detail: "preflight",
+      });
+
+      const result: AskBridgeResult = {
+        outcome: "needs_approval",
+        jobId,
+        approvalId: approval.id,
+        agentId,
+        agentDisplayName,
+        speechText: message(locale, "pinRequiredPreflight", { agent: agentDisplayName }),
+      };
+      if (workspaceId !== null) {
+        result.workspaceId = workspaceId;
+      }
+      if (workspaceDisplayName !== undefined) {
+        result.workspaceDisplayName = workspaceDisplayName;
+      }
+      return result;
+    }
+
+    const job = this.buildJob({
+      jobId,
       userId: input.userId,
       agentId,
       workspaceId,
@@ -217,16 +356,8 @@ export class JobManager implements BridgeGateway {
       prompt,
       securityMode,
       status: "queued",
-      progressSummary: null,
-      lastToolName: null,
-      rawResult: null,
-      spokenResult: null,
-      errorCode: null,
-      errorMessage: null,
       createdAt,
-      updatedAt: createdAt,
-      completedAt: null,
-    };
+    });
     this.store.insertJob(job);
     this.store.upsertUserContext(input.userId, { lastJobId: jobId });
     this.store.insertAuditLog({
@@ -270,23 +401,412 @@ export class JobManager implements BridgeGateway {
       };
     }
 
-    const result = await this.startAndWait({
-      jobId,
+    return await this.startAndWait({
+      job,
       input,
       locale,
-      query,
-      agentId,
       agentDisplayName,
-      workspaceId,
-      ...(workspaceDisplayName !== undefined ? { workspaceDisplayName } : {}),
-      securityMode,
       driver,
       driverConfig: agent.driverConfig,
-      externalSessionId,
-      prompt,
+      ...(workspaceDisplayName !== undefined ? { workspaceDisplayName } : {}),
     });
-    return result;
   }
+
+  private buildJob(params: {
+    jobId: string;
+    userId: string;
+    agentId: string;
+    workspaceId: string | null;
+    externalSessionId: string | null;
+    prompt: string;
+    securityMode: SecurityMode;
+    status: JobStatus;
+    createdAt: string;
+  }): JobRecord {
+    return {
+      id: params.jobId,
+      userId: params.userId,
+      agentId: params.agentId,
+      workspaceId: params.workspaceId,
+      externalSessionId: params.externalSessionId,
+      prompt: params.prompt,
+      securityMode: params.securityMode,
+      status: params.status,
+      progressSummary: null,
+      lastToolName: null,
+      toolCallCount: 0,
+      rawResult: null,
+      spokenResult: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: params.createdAt,
+      updatedAt: params.createdAt,
+      completedAt: null,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // PIN confirmation
+  // -------------------------------------------------------------------------
+
+  async confirmPin(input: ConfirmPinInput): Promise<ConfirmPinResult> {
+    const locale = input.locale || this.config.alexa.defaultLocale;
+    const lockState = this.store.getPinAttemptState(input.userId);
+    if (lockState.lockedUntil !== null && Date.parse(lockState.lockedUntil) > Date.now()) {
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "ConfirmPinIntent",
+        action: "pin_verify",
+        outcome: "locked_out",
+        detail: lockState.lockedUntil,
+      });
+      return {
+        outcome: "locked_out",
+        errorCode: "PIN_LOCKED_OUT",
+        speechText: message(locale, "pinLockedOut"),
+      };
+    }
+
+    const approval = this.store.findLatestPendingApprovalForUser(input.userId);
+    if (approval === null) {
+      return {
+        outcome: "no_pending_approval",
+        speechText: message(locale, "noPendingApproval"),
+      };
+    }
+
+    if (Date.parse(approval.expiresAt) <= Date.now()) {
+      this.store.updatePendingApprovalStatus(approval.id, "expired");
+      this.respondHeldApproval(approval, false);
+      const job = this.store.getJob(approval.jobId);
+      if (job !== null && !isTerminal(job.status)) {
+        await this.cancelJobWithCode(
+          job,
+          "ConfirmPinIntent",
+          "APPROVAL_EXPIRED",
+          "Approval window expired"
+        );
+      }
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "ConfirmPinIntent",
+        agentId: approval.agentId,
+        workspaceId: approval.workspaceId,
+        jobId: approval.jobId,
+        action: "approval_expired",
+        outcome: "expired",
+        detail: null,
+      });
+      return {
+        outcome: "expired",
+        jobId: approval.jobId,
+        approvalId: approval.id,
+        errorCode: "APPROVAL_EXPIRED",
+        speechText: message(locale, "approvalExpired"),
+      };
+    }
+
+    if (!this.policy.hasConfiguredPin()) {
+      return {
+        outcome: "error",
+        jobId: approval.jobId,
+        approvalId: approval.id,
+        errorCode: "PIN_NOT_CONFIGURED",
+        speechText: message(locale, "pinNotConfigured"),
+      };
+    }
+
+    if (!this.policy.verifyUserPin(input.pin)) {
+      const attempt = this.store.recordPinFailure(
+        input.userId,
+        this.config.security.maxPinAttempts,
+        this.config.security.lockoutDurationMs
+      );
+      if (attempt.lockedOut) {
+        this.store.updatePendingApprovalStatus(approval.id, "rejected");
+        this.respondHeldApproval(approval, false);
+        const job = this.store.getJob(approval.jobId);
+        if (job !== null && !isTerminal(job.status)) {
+          await this.cancelJobWithCode(
+            job,
+            "ConfirmPinIntent",
+            "PIN_LOCKED_OUT",
+            "Too many incorrect PIN attempts"
+          );
+        }
+        this.store.insertAuditLog({
+          userId: input.userId,
+          intentName: "ConfirmPinIntent",
+          agentId: approval.agentId,
+          workspaceId: approval.workspaceId,
+          jobId: approval.jobId,
+          action: "pin_verify",
+          outcome: "locked_out",
+          detail: `attempts=${String(attempt.failedAttempts)}`,
+        });
+        return {
+          outcome: "locked_out",
+          jobId: approval.jobId,
+          approvalId: approval.id,
+          remainingAttempts: 0,
+          errorCode: "PIN_LOCKED_OUT",
+          speechText: message(locale, "pinLockedOut"),
+        };
+      }
+
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "ConfirmPinIntent",
+        agentId: approval.agentId,
+        workspaceId: approval.workspaceId,
+        jobId: approval.jobId,
+        action: "pin_verify",
+        outcome: "invalid_pin",
+        detail: `remaining=${String(attempt.remainingAttempts)}`,
+      });
+      return {
+        outcome: "invalid_pin",
+        jobId: approval.jobId,
+        approvalId: approval.id,
+        remainingAttempts: attempt.remainingAttempts,
+        errorCode: "PIN_INVALID",
+        speechText: message(locale, "pinInvalid", {
+          remaining: String(attempt.remainingAttempts),
+        }),
+      };
+    }
+
+    this.store.resetPinAttempts(input.userId);
+    const result = await this.approveAndWait(approval, locale, "ConfirmPinIntent");
+    return this.toConfirmPinResult(result);
+  }
+
+  private toConfirmPinResult(result: AskBridgeResult): ConfirmPinResult {
+    const outcome =
+      result.outcome === "error" || result.outcome === "rejected"
+        ? "error"
+        : result.outcome === "already_running"
+          ? "pending"
+          : result.outcome;
+    const mapped: ConfirmPinResult = {
+      outcome,
+      speechText: result.speechText,
+    };
+    if (result.jobId !== undefined) {
+      mapped.jobId = result.jobId;
+    }
+    if (result.approvalId !== undefined) {
+      mapped.approvalId = result.approvalId;
+    }
+    if (result.errorCode !== undefined) {
+      mapped.errorCode = result.errorCode;
+    }
+    return mapped;
+  }
+
+  // -------------------------------------------------------------------------
+  // Admin API approval resolution
+  // -------------------------------------------------------------------------
+
+  async resolveApprovalById(
+    approvalId: string,
+    approved: boolean
+  ): Promise<ResolveApprovalResult> {
+    const approval = this.store.getPendingApproval(approvalId);
+    if (approval === null) {
+      return { found: false, resolved: false };
+    }
+    const job = this.store.getJob(approval.jobId);
+    if (!isPendingApproval(approval)) {
+      return { found: true, resolved: false, approval, job };
+    }
+
+    if (!approved) {
+      this.store.updatePendingApprovalStatus(approval.id, "rejected");
+      this.respondHeldApproval(approval, false);
+      if (job !== null && !isTerminal(job.status)) {
+        await this.cancelJobWithCode(
+          job,
+          "AdminApi",
+          "APPROVAL_REJECTED",
+          `Approval rejected via admin API: ${approval.summary}`
+        );
+      }
+      this.store.insertAuditLog({
+        userId: approval.userId,
+        intentName: "AdminApi",
+        agentId: approval.agentId,
+        workspaceId: approval.workspaceId,
+        jobId: approval.jobId,
+        action: "approval_rejected",
+        outcome: "rejected",
+        detail: approval.id,
+      });
+      return {
+        found: true,
+        resolved: true,
+        approval: this.store.getPendingApproval(approvalId) ?? approval,
+        job: this.store.getJob(approval.jobId),
+      };
+    }
+
+    const result = await this.approveAndWait(approval, this.config.alexa.defaultLocale, "AdminApi", 50);
+    void result;
+    return {
+      found: true,
+      resolved: true,
+      approval: this.store.getPendingApproval(approvalId) ?? approval,
+      job: this.store.getJob(approval.jobId),
+    };
+  }
+
+  private respondHeldApproval(
+    approval: PendingApprovalRecord,
+    approved: boolean
+  ): void {
+    if (approval.driverApprovalId === null) {
+      return;
+    }
+    const entry = this.activeRuns.get(approval.jobId);
+    if (entry?.handle?.respondApproval !== undefined) {
+      void entry.handle
+        .respondApproval(approval.driverApprovalId, approved)
+        .catch(() => undefined);
+    }
+  }
+
+  private async approveAndWait(
+    approval: PendingApprovalRecord,
+    locale: string,
+    intentName: string,
+    maxWaitMs = this.config.alexa.syncBudgetMs
+  ): Promise<AskBridgeResult> {
+    this.store.updatePendingApprovalStatus(approval.id, "approved");
+    this.store.insertAuditLog({
+      userId: approval.userId,
+      intentName,
+      agentId: approval.agentId,
+      workspaceId: approval.workspaceId,
+      jobId: approval.jobId,
+      action: "approval_granted",
+      outcome: "approved",
+      detail: approval.kind,
+    });
+
+    const job = this.store.getJob(approval.jobId);
+    if (job === null) {
+      return {
+        outcome: "error",
+        errorCode: "JOB_NOT_FOUND",
+        speechText: message(locale, "jobNotFound"),
+      };
+    }
+    if (isTerminal(job.status)) {
+      const base: AskBridgeResult = {
+        outcome: "pending",
+        jobId: job.id,
+        agentId: job.agentId,
+        agentDisplayName: this.config.agents[job.agentId]?.displayName ?? job.agentId,
+        speechText: message(locale, "pendingAck"),
+      };
+      if (job.workspaceId !== null) {
+        base.workspaceId = job.workspaceId;
+      }
+      return this.resultFromJob(
+        job.id,
+        locale,
+        this.config.agents[job.agentId]?.displayName ?? job.agentId,
+        base
+      );
+    }
+
+    if (approval.kind === "preflight") {
+      const agent = this.config.agents[job.agentId];
+      if (agent === undefined) {
+        return {
+          outcome: "error",
+          jobId: job.id,
+          errorCode: "AGENT_NOT_FOUND",
+          speechText: errorSpeech(locale, "AGENT_NOT_FOUND"),
+        };
+      }
+      const driver = this.registry.getDriver(agent.driver, agent.driverConfig);
+      if (driver === undefined) {
+        this.store.updateJob(job.id, {
+          status: "failed",
+          errorCode: "DRIVER_NOT_FOUND",
+          errorMessage: `Driver "${agent.driver}" is not registered`,
+          completedAt: nowIso(),
+        });
+        return {
+          outcome: "error",
+          jobId: job.id,
+          errorCode: "DRIVER_NOT_FOUND",
+          speechText: errorSpeech(locale, "DRIVER_NOT_FOUND"),
+        };
+      }
+      return await this.startAndWait({
+        job,
+        input: { userId: job.userId, locale },
+        locale,
+        agentDisplayName: agent.displayName,
+        driver,
+        driverConfig: agent.driverConfig,
+        securityModeOverride: "confirm-write",
+        waitBudgetMs: maxWaitMs,
+      });
+    }
+
+    const entry = this.activeRuns.get(job.id);
+    if (entry === undefined) {
+      this.store.updateJob(job.id, {
+        status: "failed",
+        errorCode: "APPROVAL_TARGET_GONE",
+        errorMessage: "The running job is no longer active",
+        completedAt: nowIso(),
+      });
+      return {
+        outcome: "error",
+        jobId: job.id,
+        errorCode: "APPROVAL_TARGET_GONE",
+        speechText: message(locale, "genericError"),
+      };
+    }
+
+    this.store.updateJob(job.id, { status: "running" });
+    const handle = entry.handle;
+    if (
+      handle !== undefined &&
+      handle !== null &&
+      handle.respondApproval !== undefined &&
+      approval.driverApprovalId !== null
+    ) {
+      try {
+        await handle.respondApproval(approval.driverApprovalId, true);
+      } catch (error) {
+        this.store.updateJob(job.id, {
+          status: "failed",
+          errorCode: "APPROVAL_RESPONSE_FAILED",
+          errorMessage: (error as Error).message,
+          completedAt: nowIso(),
+        });
+        entry.finalize();
+        return {
+          outcome: "error",
+          jobId: job.id,
+          errorCode: "APPROVAL_RESPONSE_FAILED",
+          speechText: message(locale, "genericError"),
+        };
+      }
+    }
+
+    const agentDisplayName = this.config.agents[job.agentId]?.displayName ?? job.agentId;
+    return await this.waitForActiveJob(entry, job, locale, agentDisplayName, maxWaitMs);
+  }
+
+  // -------------------------------------------------------------------------
+  // Conversation helpers
+  // -------------------------------------------------------------------------
 
   /**
    * Parses a raw voice transcript using the enabled agents from config. The
@@ -331,57 +851,75 @@ export class JobManager implements BridgeGateway {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Run orchestration
+  // -------------------------------------------------------------------------
+
   private async startAndWait(params: {
-    jobId: string;
-    input: AskBridgeInput;
+    job: JobRecord;
+    input: Pick<AskBridgeInput, "userId" | "locale" | "onProgress">;
     locale: string;
-    query: string;
-    agentId: string;
     agentDisplayName: string;
-    workspaceId: string | null;
-    workspaceDisplayName?: string;
-    securityMode: SecurityMode;
     driver: AgentDriver;
     driverConfig: Record<string, unknown>;
-    externalSessionId: string | null;
-    prompt: string;
+    workspaceDisplayName?: string;
+    securityModeOverride?: SecurityMode;
+    waitBudgetMs?: number;
   }): Promise<AskBridgeResult> {
     const {
-      jobId,
+      job,
       input,
       locale,
-      agentId,
       agentDisplayName,
-      workspaceId,
-      securityMode,
       driver,
       driverConfig,
-      externalSessionId,
-      prompt,
     } = params;
+    const securityMode = params.securityModeOverride ?? job.securityMode;
+    const jobId = job.id;
 
     this.store.updateJob(jobId, { status: "running" });
-
-    let resolveCompletion!: () => void;
-    const completion = new Promise<void>((resolve) => {
-      resolveCompletion = resolve;
+    this.safeProgress(input, {
+      jobId,
+      agentDisplayName,
+      speechText: message(locale, "progressiveWorking", { agent: agentDisplayName }),
     });
-    let settled = false;
+
+    let finished = false;
+    let finalized = false;
+    let firstProgressEmitted = false;
 
     const finalize = (): void => {
-      if (settled) {
+      if (finalized) {
         return;
       }
-      settled = true;
+      finalized = true;
       clearTimeout(timeoutTimer);
       this.activeRuns.delete(jobId);
-      resolveCompletion();
+      this.notifyWaiters(entry);
+    };
+
+    const rejectHeldApprovals = (jobRecordId: string): void => {
+      const approvals = this.store
+        .listPendingApprovals({ status: "pending", limit: 100 })
+        .filter((approval) => approval.jobId === jobRecordId);
+      this.store.cancelPendingApprovalsForJob(jobRecordId);
+      const active = this.activeRuns.get(jobRecordId);
+      if (active?.handle?.respondApproval !== undefined) {
+        for (const approval of approvals) {
+          if (approval.driverApprovalId !== null) {
+            void active.handle
+              .respondApproval(approval.driverApprovalId, false)
+              .catch(() => undefined);
+          }
+        }
+      }
     };
 
     const failJob = (code: string, detail: string): void => {
-      if (settled) {
+      if (finished) {
         return;
       }
+      finished = true;
       this.store.updateJob(jobId, {
         status: "failed",
         errorCode: code,
@@ -389,16 +927,17 @@ export class JobManager implements BridgeGateway {
         completedAt: nowIso(),
       });
       this.store.insertAuditLog({
-        userId: input.userId,
+        userId: job.userId,
         intentName: "AskAgentIntent",
-        agentId,
-        workspaceId,
+        agentId: job.agentId,
+        workspaceId: job.workspaceId,
         jobId,
         action: "job_failed",
         securityMode,
         outcome: "failed",
         detail: `${code}: ${detail}`.slice(0, 500),
       });
+      rejectHeldApprovals(jobId);
       const active = this.activeRuns.get(jobId);
       if (active !== undefined) {
         active.cancelRequested = true;
@@ -410,55 +949,138 @@ export class JobManager implements BridgeGateway {
     };
 
     const completeJob = (rawText: string, spokenSummary?: string): void => {
-      if (settled) {
+      if (finished) {
         return;
       }
-      const spokenResult = this.voice.formatForSpeech(rawText, spokenSummary, locale);
-      this.store.updateJob(jobId, {
-        status: "completed",
-        rawResult: rawText,
-        spokenResult,
-        completedAt: nowIso(),
-      });
-      this.store.insertAuditLog({
-        userId: input.userId,
-        intentName: "AskAgentIntent",
-        agentId,
-        workspaceId,
-        jobId,
-        action: "job_completed",
-        securityMode,
-        outcome: "completed",
-        detail: null,
-      });
-      finalize();
+      finished = true;
+      void (async () => {
+        let spokenResult: string;
+        try {
+          spokenResult = await this.voice.formatForSpeechAsync(rawText, spokenSummary, locale);
+        } catch {
+          spokenResult = this.voice.formatForSpeech(rawText, spokenSummary, locale);
+        }
+        if (finalized) {
+          return;
+        }
+        this.store.updateJob(jobId, {
+          status: "completed",
+          rawResult: rawText,
+          spokenResult,
+          completedAt: nowIso(),
+        });
+        this.store.insertAuditLog({
+          userId: job.userId,
+          intentName: "AskAgentIntent",
+          agentId: job.agentId,
+          workspaceId: job.workspaceId,
+          jobId,
+          action: "job_completed",
+          securityMode,
+          outcome: "completed",
+          detail: null,
+        });
+        finalize();
+      })();
     };
 
     const emit = (event: NormalizedEvent): void => {
-      if (settled) {
+      if (finished) {
         return;
       }
       switch (event.type) {
         case "session_bound": {
           this.store.upsertSession(
-            input.userId,
-            agentId,
-            workspaceId ?? "",
+            job.userId,
+            job.agentId,
+            job.workspaceId ?? "",
             event.externalSessionId
           );
           this.store.updateJobSessionId(jobId, event.externalSessionId);
           break;
         }
         case "progress": {
-          this.store.updateJobProgress(jobId, event.summary, event.toolName);
+          const count = this.store.incrementJobToolProgress(
+            jobId,
+            event.summary,
+            event.toolName
+          );
+          if (!firstProgressEmitted) {
+            firstProgressEmitted = true;
+            this.safeProgress(input, {
+              jobId,
+              agentDisplayName,
+              speechText: formatToolProgressSpeech({
+                locale,
+                agentDisplayName,
+                toolName: event.toolName,
+                progressSummary: event.summary,
+                toolCallCount: count,
+              }),
+            });
+          }
           break;
         }
         case "needs_approval": {
-          // Phase 1 has no verbal PIN gate: fail closed and stop the run.
-          failJob(
-            "APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1",
-            `Approval requested: ${event.summary}`
-          );
+          // Fail closed whenever the approval cannot be safely delegated.
+          if (
+            securityMode === "read-only" ||
+            !driver.capabilities.approvalGate ||
+            entry.handle?.respondApproval === undefined
+          ) {
+            if (entry.handle?.respondApproval !== undefined) {
+              void entry.handle
+                .respondApproval(event.approvalId, false)
+                .catch(() => undefined);
+            }
+            failJob(
+              "READ_ONLY_WRITE_DENIED",
+              `Write approval denied: ${event.summary}`
+            );
+            break;
+          }
+
+          if (!this.policy.hasConfiguredPin()) {
+            void entry.handle
+              .respondApproval(event.approvalId, false)
+              .catch(() => undefined);
+            failJob("PIN_NOT_CONFIGURED", `Approval requested: ${event.summary}`);
+            break;
+          }
+
+          this.store.updateJob(jobId, {
+            status: "needs_approval",
+            progressSummary: event.summary,
+          });
+          const approval: PendingApprovalRecord = {
+            id: randomUUID(),
+            jobId,
+            userId: job.userId,
+            agentId: job.agentId,
+            workspaceId: job.workspaceId,
+            kind: "midrun",
+            driverApprovalId: event.approvalId,
+            summary: event.summary,
+            status: "pending",
+            expiresAt: new Date(
+              Date.now() + this.config.security.approvalTtlMs
+            ).toISOString(),
+            createdAt: nowIso(),
+            resolvedAt: null,
+          };
+          this.store.insertPendingApproval(approval);
+          this.store.insertAuditLog({
+            userId: job.userId,
+            intentName: "AskAgentIntent",
+            agentId: job.agentId,
+            workspaceId: job.workspaceId,
+            jobId,
+            action: "midrun_approval_requested",
+            securityMode,
+            outcome: "needs_approval",
+            detail: event.summary.slice(0, 500),
+          });
+          this.notifyWaiters(entry);
           break;
         }
         case "completed": {
@@ -480,23 +1102,26 @@ export class JobManager implements BridgeGateway {
       handle: null,
       cancelRequested: false,
       timer: timeoutTimer,
+      waiters: new Set(),
       finalize,
     };
     this.activeRuns.set(jobId, entry);
 
     const workspacePath =
-      workspaceId !== null ? this.config.workspaces[workspaceId]?.path : undefined;
+      job.workspaceId !== null
+        ? this.config.workspaces[job.workspaceId]?.path
+        : undefined;
     const runInput: RunInput = {
       runId: jobId,
-      prompt,
+      prompt: job.prompt,
       securityMode,
       timeoutMs: this.config.defaults.jobTimeoutMs,
     };
     if (workspacePath !== undefined) {
       runInput.cwd = workspacePath;
     }
-    if (externalSessionId !== null) {
-      runInput.externalSessionId = externalSessionId;
+    if (job.externalSessionId !== null) {
+      runInput.externalSessionId = job.externalSessionId;
     }
 
     void (async () => {
@@ -507,9 +1132,6 @@ export class JobManager implements BridgeGateway {
           await handle.cancel().catch(() => undefined);
         }
       } catch (error) {
-        // Preserve typed driver errors (OpenCode version/transport/config) so
-        // the job stores a stable code and Alexa can speak a localized,
-        // actionable message instead of a generic start failure.
         failJob(
           error instanceof DriverError ? error.code : "DRIVER_START_FAILED",
           (error as Error).message
@@ -517,56 +1139,148 @@ export class JobManager implements BridgeGateway {
       }
     })();
 
-    const budgetOutcome = await new Promise<"settled" | "timeout">((resolve) => {
-      const budgetTimer = setTimeout(() => resolve("timeout"), this.config.alexa.syncBudgetMs);
-      completion.then(() => {
-        clearTimeout(budgetTimer);
-        resolve("settled");
-      });
-    });
+    const waitBudgetMs = params.waitBudgetMs ?? this.config.alexa.syncBudgetMs;
+    await this.raceJob(jobId, entry, waitBudgetMs);
 
-    const latest = this.store.getJob(jobId);
     const base: AskBridgeResult = {
       outcome: "pending",
       jobId,
-      agentId,
+      agentId: job.agentId,
       agentDisplayName,
       speechText: message(locale, "pendingAck"),
     };
-    if (workspaceId !== null) {
-      base.workspaceId = workspaceId;
+    if (job.workspaceId !== null) {
+      base.workspaceId = job.workspaceId;
     }
     if (params.workspaceDisplayName !== undefined) {
       base.workspaceDisplayName = params.workspaceDisplayName;
     }
 
-    if (budgetOutcome === "settled" && latest !== null) {
-      if (latest.status === "completed") {
-        return {
-          ...base,
-          outcome: "completed",
-          speechText: latest.spokenResult ?? message(locale, "completedFallback"),
-        };
-      }
-      if (latest.status === "failed") {
-        return {
-          ...base,
-          outcome: "error",
-          errorCode: latest.errorCode ?? "JOB_FAILED",
-          speechText: errorSpeech(locale, latest.errorCode ?? "JOB_FAILED"),
-        };
-      }
-      if (latest.status === "cancelled") {
-        return {
-          ...base,
-          outcome: "error",
-          errorCode: "JOB_CANCELLED",
-          speechText: message(locale, "cancelled"),
-        };
-      }
+    return this.resultFromJob(jobId, locale, agentDisplayName, base);
+  }
+
+  private async waitForActiveJob(
+    entry: ActiveRun,
+    job: JobRecord,
+    locale: string,
+    agentDisplayName: string,
+    waitBudgetMs: number
+  ): Promise<AskBridgeResult> {
+    await this.raceJob(job.id, entry, waitBudgetMs);
+    const base: AskBridgeResult = {
+      outcome: "pending",
+      jobId: job.id,
+      agentId: job.agentId,
+      agentDisplayName,
+      speechText: message(locale, "pendingAck"),
+    };
+    if (job.workspaceId !== null) {
+      base.workspaceId = job.workspaceId;
+    }
+    return this.resultFromJob(job.id, locale, agentDisplayName, base);
+  }
+
+  private resultFromJob(
+    jobId: string,
+    locale: string,
+    agentDisplayName: string,
+    base: AskBridgeResult
+  ): AskBridgeResult {
+    const latest = this.store.getJob(jobId);
+    if (latest === null) {
+      return base;
     }
 
+    if (latest.status === "completed") {
+      return {
+        ...base,
+        outcome: "completed",
+        speechText: latest.spokenResult ?? message(locale, "completedFallback"),
+      };
+    }
+    if (latest.status === "failed") {
+      return {
+        ...base,
+        outcome: "error",
+        errorCode: latest.errorCode ?? "JOB_FAILED",
+        speechText: errorSpeech(locale, latest.errorCode ?? "JOB_FAILED"),
+      };
+    }
+    if (latest.status === "cancelled") {
+      return {
+        ...base,
+        outcome: "error",
+        errorCode: latest.errorCode ?? "JOB_CANCELLED",
+        speechText:
+          latest.errorCode === "APPROVAL_EXPIRED"
+            ? message(locale, "approvalExpired")
+            : latest.errorCode === "PIN_LOCKED_OUT"
+              ? message(locale, "pinLockedOut")
+              : message(locale, "cancelled"),
+      };
+    }
+    if (latest.status === "needs_approval") {
+      const approval = this.store.findLatestPendingApprovalForJob(jobId);
+      const result: AskBridgeResult = {
+        ...base,
+        outcome: "needs_approval",
+        speechText: message(locale, "pinRequiredMidrun", {
+          agent: agentDisplayName,
+          summary: approval?.summary ?? latest.progressSummary ?? "",
+        }),
+      };
+      if (approval !== null) {
+        result.approvalId = approval.id;
+      }
+      return result;
+    }
     return base;
+  }
+
+  private raceJob(jobId: string, entry: ActiveRun, budgetMs: number): Promise<WaitOutcome> {
+    const job = this.store.getJob(jobId);
+    if (
+      this.activeRuns.get(jobId) !== entry ||
+      job === null ||
+      (job.status !== "queued" && job.status !== "running")
+    ) {
+      return Promise.resolve("woke");
+    }
+    return new Promise<WaitOutcome>((resolve) => {
+      let done = false;
+      const finish = (outcome: WaitOutcome): void => {
+        if (done) {
+          return;
+        }
+        done = true;
+        clearTimeout(timer);
+        entry.waiters.delete(wake);
+        resolve(outcome);
+      };
+      const wake = (): void => finish("woke");
+      const timer = setTimeout(() => finish("timeout"), Math.max(0, budgetMs));
+      entry.waiters.add(wake);
+    });
+  }
+
+  private notifyWaiters(entry: ActiveRun): void {
+    for (const waiter of [...entry.waiters]) {
+      waiter();
+    }
+  }
+
+  private safeProgress(
+    input: Pick<AskBridgeInput, "onProgress">,
+    info: { jobId: string; agentDisplayName: string; speechText: string }
+  ): void {
+    if (input.onProgress === undefined) {
+      return;
+    }
+    try {
+      input.onProgress(info);
+    } catch {
+      // Progressive Response callbacks must never break a turn.
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -634,12 +1348,32 @@ export class JobManager implements BridgeGateway {
   // Status / result
   // -------------------------------------------------------------------------
 
+  private describeProgress(job: JobRecord, locale: string, agentDisplayName: string): string {
+    if (job.toolCallCount > 0 || job.lastToolName !== null) {
+      return formatToolProgressSpeech({
+        locale,
+        agentDisplayName,
+        toolName: job.lastToolName,
+        progressSummary: job.progressSummary,
+        toolCallCount: job.toolCallCount,
+      });
+    }
+    if (job.progressSummary !== null && job.progressSummary.trim() !== "") {
+      return job.progressSummary;
+    }
+    return message(locale, "working");
+  }
+
   async getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult> {
+    const effectiveLocale = locale || this.config.alexa.defaultLocale;
     const job = this.resolveJob(userId, jobId);
     if (job === null) {
       return {
         found: false,
-        speechText: jobId !== undefined ? message(locale, "jobNotFound") : message(locale, "noJob"),
+        speechText:
+          jobId !== undefined
+            ? message(effectiveLocale, "jobNotFound")
+            : message(effectiveLocale, "noJob"),
       };
     }
 
@@ -655,31 +1389,40 @@ export class JobManager implements BridgeGateway {
     }
     if (job.progressSummary !== null) {
       result.progressSummary = job.progressSummary;
+    } else if (job.lastToolName !== null) {
+      result.progressSummary = job.lastToolName;
     }
 
     switch (job.status) {
-      case "queued":
-      case "running":
       case "needs_approval": {
-        result.speechText =
-          job.progressSummary !== null && job.progressSummary.trim() !== ""
-            ? job.progressSummary
-            : message(locale, "working");
+        result.speechText = message(effectiveLocale, "statusNeedsApproval", {
+          agent: agentDisplayName ?? job.agentId,
+        });
+        break;
+      }
+      case "queued":
+      case "running": {
+        result.speechText = this.describeProgress(
+          job,
+          effectiveLocale,
+          agentDisplayName ?? job.agentId
+        );
         break;
       }
       case "completed": {
-        result.speechText = job.spokenResult ?? message(locale, "completedFallback");
+        result.speechText =
+          job.spokenResult ?? message(effectiveLocale, "completedFallback");
         break;
       }
       case "failed": {
         result.speechText =
           job.errorCode !== null
-            ? errorSpeech(locale, job.errorCode)
-            : message(locale, "failed");
+            ? errorSpeech(effectiveLocale, job.errorCode)
+            : message(effectiveLocale, "failed");
         break;
       }
       case "cancelled": {
-        result.speechText = message(locale, "cancelled");
+        result.speechText = message(effectiveLocale, "cancelled");
         break;
       }
     }
@@ -688,40 +1431,53 @@ export class JobManager implements BridgeGateway {
   }
 
   async getResult(userId: string, locale: string, jobId?: string): Promise<JobStatusResult> {
+    const effectiveLocale = locale || this.config.alexa.defaultLocale;
     const job = this.resolveJob(userId, jobId);
     if (job === null) {
       return {
         found: false,
-        speechText: jobId !== undefined ? message(locale, "jobNotFound") : message(locale, "noJob"),
+        speechText:
+          jobId !== undefined
+            ? message(effectiveLocale, "jobNotFound")
+            : message(effectiveLocale, "noJob"),
       };
     }
+
+    const agentDisplayName = this.config.agents[job.agentId]?.displayName;
+    const agentName = agentDisplayName ?? job.agentId;
 
     if (job.status === "completed") {
       return {
         found: true,
         jobId: job.id,
         status: job.status,
-        speechText: job.spokenResult ?? message(locale, "completedFallback"),
-        ...(this.config.agents[job.agentId]?.displayName !== undefined
-          ? { agentDisplayName: this.config.agents[job.agentId]!.displayName }
-          : {}),
+        speechText:
+          job.spokenResult ?? message(effectiveLocale, "completedFallback"),
+        ...(agentDisplayName !== undefined ? { agentDisplayName } : {}),
         ...(job.progressSummary !== null ? { progressSummary: job.progressSummary } : {}),
       };
     }
 
-    if (job.status === "queued" || job.status === "running" || job.status === "needs_approval") {
-      const prefix =
-        job.progressSummary !== null && job.progressSummary.trim() !== ""
-          ? `${job.progressSummary} `
-          : `${message(locale, "working")} `;
+    if (job.status === "needs_approval") {
       return {
         found: true,
         jobId: job.id,
         status: job.status,
-        speechText: `${prefix}${message(locale, "waitMoment")}`,
-        ...(this.config.agents[job.agentId]?.displayName !== undefined
-          ? { agentDisplayName: this.config.agents[job.agentId]!.displayName }
-          : {}),
+        speechText: message(effectiveLocale, "statusNeedsApproval", { agent: agentName }),
+        ...(agentDisplayName !== undefined ? { agentDisplayName } : {}),
+        ...(job.progressSummary !== null ? { progressSummary: job.progressSummary } : {}),
+      };
+    }
+
+    if (job.status === "queued" || job.status === "running") {
+      const narration = this.describeProgress(job, effectiveLocale, agentName);
+      const separator = /[.!?]$/.test(narration) ? " " : ". ";
+      return {
+        found: true,
+        jobId: job.id,
+        status: job.status,
+        speechText: `${narration}${separator}${message(effectiveLocale, "waitMoment")}`,
+        ...(agentDisplayName !== undefined ? { agentDisplayName } : {}),
         ...(job.progressSummary !== null ? { progressSummary: job.progressSummary } : {}),
       };
     }
@@ -732,13 +1488,11 @@ export class JobManager implements BridgeGateway {
       status: job.status,
       speechText:
         job.status === "cancelled"
-          ? message(locale, "cancelled")
+          ? message(effectiveLocale, "cancelled")
           : job.errorCode !== null
-            ? errorSpeech(locale, job.errorCode)
-            : message(locale, "failed"),
-      ...(this.config.agents[job.agentId]?.displayName !== undefined
-        ? { agentDisplayName: this.config.agents[job.agentId]!.displayName }
-        : {}),
+            ? errorSpeech(effectiveLocale, job.errorCode)
+            : message(effectiveLocale, "failed"),
+      ...(agentDisplayName !== undefined ? { agentDisplayName } : {}),
     };
   }
 
@@ -747,13 +1501,14 @@ export class JobManager implements BridgeGateway {
   // -------------------------------------------------------------------------
 
   async cancel(userId: string, locale: string, jobId?: string): Promise<JobCancelResult> {
+    const effectiveLocale = locale || this.config.alexa.defaultLocale;
     const job =
       jobId !== undefined ? this.getOwnedJob(userId, jobId) : this.store.findLatestActiveJob(userId);
 
     if (job === null) {
       return {
         cancelled: false,
-        speechText: message(locale, "nothingToCancel"),
+        speechText: message(effectiveLocale, "nothingToCancel"),
         ...(jobId !== undefined ? { jobId } : {}),
       };
     }
@@ -762,7 +1517,7 @@ export class JobManager implements BridgeGateway {
       return {
         cancelled: false,
         jobId: job.id,
-        speechText: message(locale, "nothingToCancel"),
+        speechText: message(effectiveLocale, "nothingToCancel"),
       };
     }
 
@@ -770,7 +1525,7 @@ export class JobManager implements BridgeGateway {
     return {
       cancelled: true,
       jobId: job.id,
-      speechText: message(locale, "cancelDone"),
+      speechText: message(effectiveLocale, "cancelDone"),
     };
   }
 
@@ -786,11 +1541,62 @@ export class JobManager implements BridgeGateway {
     return { found: true, cancelled: true };
   }
 
-  private async cancelJobRecord(job: JobRecord, intentName: string): Promise<void> {
+  private async cancelJobWithCode(
+    job: JobRecord,
+    intentName: string,
+    errorCode: string,
+    errorMessage: string
+  ): Promise<void> {
     const entry = this.activeRuns.get(job.id);
+    const pending = this.store
+      .listPendingApprovals({ status: "pending", limit: 100 })
+      .filter((approval) => approval.jobId === job.id);
+    this.store.cancelPendingApprovalsForJob(job.id);
     if (entry !== undefined) {
       entry.cancelRequested = true;
+    }
+    this.store.updateJob(job.id, {
+      status: "cancelled",
+      errorCode,
+      errorMessage,
+      completedAt: nowIso(),
+    });
+    this.store.insertAuditLog({
+      userId: job.userId,
+      intentName,
+      agentId: job.agentId,
+      workspaceId: job.workspaceId,
+      jobId: job.id,
+      action: "cancel",
+      securityMode: job.securityMode,
+      outcome: "cancelled",
+      detail: `${errorCode}: ${errorMessage}`.slice(0, 500),
+    });
+    if (entry !== undefined) {
       entry.finalize();
+      if (entry.handle !== null) {
+        if (entry.handle.respondApproval !== undefined) {
+          for (const approval of pending) {
+            if (approval.driverApprovalId !== null) {
+              void entry.handle
+                .respondApproval(approval.driverApprovalId, false)
+                .catch(() => undefined);
+            }
+          }
+        }
+        await entry.handle.cancel().catch(() => undefined);
+      }
+    }
+  }
+
+  private async cancelJobRecord(job: JobRecord, intentName: string): Promise<void> {
+    const entry = this.activeRuns.get(job.id);
+    const pending = this.store
+      .listPendingApprovals({ status: "pending", limit: 100 })
+      .filter((approval) => approval.jobId === job.id);
+    this.store.cancelPendingApprovalsForJob(job.id);
+    if (entry !== undefined) {
+      entry.cancelRequested = true;
     }
     this.store.updateJob(job.id, {
       status: "cancelled",
@@ -807,8 +1613,20 @@ export class JobManager implements BridgeGateway {
       outcome: "cancelled",
       detail: null,
     });
-    if (entry !== undefined && entry.handle !== null) {
-      await entry.handle.cancel().catch(() => undefined);
+    if (entry !== undefined) {
+      entry.finalize();
+      if (entry.handle !== null) {
+        if (entry.handle.respondApproval !== undefined) {
+          for (const approval of pending) {
+            if (approval.driverApprovalId !== null) {
+              void entry.handle
+                .respondApproval(approval.driverApprovalId, false)
+                .catch(() => undefined);
+            }
+          }
+        }
+        await entry.handle.cancel().catch(() => undefined);
+      }
     }
   }
 
@@ -816,6 +1634,10 @@ export class JobManager implements BridgeGateway {
     const entries = [...this.activeRuns.entries()];
     for (const [jobId, entry] of entries) {
       entry.cancelRequested = true;
+      const pending = this.store
+        .listPendingApprovals({ status: "pending", limit: 100 })
+        .filter((approval) => approval.jobId === jobId);
+      this.store.cancelPendingApprovalsForJob(jobId);
 
       // Persist the cancelled state before resolving the completion waiter or
       // awaiting driver cancellation: a pending ask() must observe
@@ -838,6 +1660,15 @@ export class JobManager implements BridgeGateway {
 
       entry.finalize();
       if (entry.handle !== null) {
+        if (entry.handle.respondApproval !== undefined) {
+          for (const approval of pending) {
+            if (approval.driverApprovalId !== null) {
+              void entry.handle
+                .respondApproval(approval.driverApprovalId, false)
+                .catch(() => undefined);
+            }
+          }
+        }
         await entry.handle.cancel().catch(() => undefined);
       }
     }
