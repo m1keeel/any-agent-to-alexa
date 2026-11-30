@@ -268,7 +268,8 @@ async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
         openCodeInspection !== null &&
         openCodeInspection.ok &&
         openCodeInspection.transport === "acp" &&
-        agent.driverConfig["requireMidRunPin"] === true;
+        (agent.driverConfig["requireMidRunPin"] === true ||
+          agent.driverConfig["pauseOnWriteInConfirmMode"] === true);
       const detail = `${selectionDetail}${result.detail ?? (result.ok ? "healthy" : "unhealthy")}`;
       checks.push({
         name,

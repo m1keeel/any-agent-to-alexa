@@ -49,6 +49,7 @@ function toEntities(
 
 const LEADING_TARGET_FILLER =
   /^(?:(?:a|al|to|the|el|la|con|en|on|in)\s+)+/iu;
+const SINGLE_LEADING_TARGET_FILLER = /^(?:a|al|to|con|en|on|in)\s+/iu;
 const COMPOUND_TARGET_PATTERN =
   /(?:^|\s)(?:en el proyecto|en proyecto|en el workspace|en|in project|in the project|in workspace|in|on project|on)\s+(.+)$/iu;
 const WORKSPACE_TARGET_PREFIX =
@@ -60,6 +61,10 @@ const WORKSPACE_QUALIFIER_PREFIX =
 
 function stripLeadingTargetFiller(value: string): string {
   return value.replace(LEADING_TARGET_FILLER, "").trim();
+}
+
+function stripSingleLeadingTargetFiller(value: string): string {
+  return value.replace(SINGLE_LEADING_TARGET_FILLER, "").trim();
 }
 
 /** True when the hint exactly (or ignoring spaces) names an entity. */
@@ -154,11 +159,30 @@ export class AgentWorkspaceResolver {
     }
 
     const cleaned = stripLeadingTargetFiller(normalized);
-    if (cleaned === "") {
-      return { ok: false, errorCode: "AGENT_NOT_FOUND" };
+    const result =
+      cleaned === ""
+        ? ({ ok: false, errorCode: "AGENT_NOT_FOUND" } as const)
+        : this.resolveCleanedTarget(cleaned);
+    if (
+      result.ok ||
+      (result.errorCode !== "AGENT_NOT_FOUND" && result.errorCode !== "WORKSPACE_NOT_FOUND")
+    ) {
+      return result;
     }
 
+    // A multi-token filler strip can consume a real short name ("la", "in box").
+    // Retry with one leading preposition before failing.
+    const singleCleaned = stripSingleLeadingTargetFiller(normalized);
+    if (singleCleaned === "" || singleCleaned === cleaned) {
+      return result;
+    }
+    const fallback = this.resolveCleanedTarget(singleCleaned);
+    return fallback.ok ? fallback : result;
+  }
+
+  private resolveCleanedTarget(cleaned: string): TargetResolution {
     // Compound "<agent> en/in/on <workspace>" targets.
+    let compoundFailure: TargetResolution | null = null;
     const compound = COMPOUND_TARGET_PATTERN.exec(cleaned);
     if (compound !== null && compound.index > 0) {
       const left = cleaned.slice(0, compound.index).trim();
@@ -171,16 +195,15 @@ export class AgentWorkspaceResolver {
           return { ok: true, agentHint: left, workspaceHint: right };
         }
         if (!agentMatch.ok) {
-          return {
+          compoundFailure = {
             ok: false,
             errorCode:
               agentMatch.errorCode === "AMBIGUOUS_MATCH"
                 ? "AMBIGUOUS_MATCH"
                 : "AGENT_NOT_FOUND",
           };
-        }
-        if (!workspaceMatch.ok) {
-          return {
+        } else if (!workspaceMatch.ok) {
+          compoundFailure = {
             ok: false,
             errorCode:
               workspaceMatch.errorCode === "AMBIGUOUS_MATCH"
@@ -265,7 +288,7 @@ export class AgentWorkspaceResolver {
     ) {
       return { ok: false, errorCode: "AMBIGUOUS_MATCH" };
     }
-    return { ok: false, errorCode: "AGENT_NOT_FOUND" };
+    return compoundFailure ?? { ok: false, errorCode: "AGENT_NOT_FOUND" };
   }
 
   resolveAndPersist(input: ResolveRouterInput): RouterResolution {

@@ -107,6 +107,20 @@ describe("AcpDriver", () => {
     }
   );
 
+  it("fails closed when only rawName identifies a write tool", async () => {
+    const driver = new AcpDriver();
+    const { events } = await collect(driver, "readonly raw name");
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+
+    expect(events.find((event) => event.type === "needs_approval")).toEqual({
+      type: "needs_approval",
+      approvalId: "call-guard",
+      summary: "step: rm -rf build",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(events.some(settled)).toBe(false);
+  });
+
   it("allows write permissions automatically in auto mode", async () => {
     const driver = new AcpDriver();
     const { events } = await collect(driver, "please write the file", {

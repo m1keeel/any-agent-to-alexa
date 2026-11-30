@@ -225,7 +225,11 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
 const ACP_WRITE_TOOL_NAME_PATTERN =
   /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command)$/;
 
-function isWriteOrExecuteAcpTool(kind?: string, toolName?: string): boolean {
+function isWriteOrExecuteAcpTool(
+  kind?: string,
+  toolName?: string,
+  rawName?: string
+): boolean {
   const normalizedKind = kind?.toLowerCase();
   if (
     normalizedKind === "edit" ||
@@ -236,7 +240,10 @@ function isWriteOrExecuteAcpTool(kind?: string, toolName?: string): boolean {
   ) {
     return true;
   }
-  return toolName !== undefined && ACP_WRITE_TOOL_NAME_PATTERN.test(toolName.toLowerCase());
+  return [toolName, rawName].some(
+    (candidate) =>
+      candidate !== undefined && ACP_WRITE_TOOL_NAME_PATTERN.test(candidate.toLowerCase())
+  );
 }
 
 function isSessionInOtherFolder(error: unknown, sessionId: string, cwd: string): boolean {
@@ -409,6 +416,7 @@ export class AcpDriver implements AgentDriver {
       string,
       {
         toolName?: string;
+        rawName?: string;
         kind?: string;
         summary?: string;
         emittedCount: number;
@@ -616,6 +624,7 @@ export class AcpDriver implements AgentDriver {
         const previous =
           info.toolCallId !== undefined ? toolCalls.get(info.toolCallId) : undefined;
         const effectiveToolName = info.toolName ?? previous?.toolName;
+        const effectiveRawName = info.rawName ?? previous?.rawName;
         const effectiveKind = info.kind ?? previous?.kind;
         const effectiveSummary =
           (info.hasExplicitMetadata ? info.summary : undefined) ??
@@ -628,6 +637,7 @@ export class AcpDriver implements AgentDriver {
           }
           toolCalls.set(info.toolCallId, {
             ...(effectiveToolName !== undefined ? { toolName: effectiveToolName } : {}),
+            ...(effectiveRawName !== undefined ? { rawName: effectiveRawName } : {}),
             ...(effectiveKind !== undefined ? { kind: effectiveKind } : {}),
             summary: effectiveSummary,
             emittedCount,
@@ -651,7 +661,7 @@ export class AcpDriver implements AgentDriver {
         // session/request_permission for these tools by default.
         if (
           input.securityMode === "read-only" &&
-          isWriteOrExecuteAcpTool(effectiveKind, effectiveToolName)
+          isWriteOrExecuteAcpTool(effectiveKind, effectiveToolName, effectiveRawName)
         ) {
           saveState(previous?.emittedCount ?? 0);
           emitOnce({
@@ -668,17 +678,16 @@ export class AcpDriver implements AgentDriver {
         // Subsequent updates for the same call only merge metadata (e.g. the
         // first in_progress update supplying a real title after a bare call).
         if (updateType === "tool_call_update" && previous !== undefined) {
+          const previousHasStableSummary =
+            previous.summary !== undefined && previous.summary !== "Running tool";
+          const sameOrKnownTool =
+            effectiveToolName === previous.toolName || previous.toolName !== undefined;
           if (
             previous.emittedCount > 0 &&
             (!info.hasExplicitMetadata ||
               (effectiveToolName === previous.toolName &&
                 effectiveSummary === previous.summary) ||
-              (effectiveToolName === previous.toolName &&
-                previous.summary !== undefined &&
-                previous.summary !== "Running tool") ||
-              (previous.toolName !== undefined &&
-                previous.summary !== undefined &&
-                previous.summary !== "Running tool"))
+              (previousHasStableSummary && sameOrKnownTool))
           ) {
             saveState(previous.emittedCount);
             return;

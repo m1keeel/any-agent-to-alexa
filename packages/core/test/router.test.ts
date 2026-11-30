@@ -267,6 +267,20 @@ describe("AgentWorkspaceResolver targetHint", () => {
           defaultAgentId: "claude",
           securityModeOverrides: {},
         },
+        casa: {
+          path: "/tmp/casa",
+          displayName: "Trabajo en Casa",
+          aliases: ["trabajo en casa"],
+          defaultAgentId: "claude",
+          securityModeOverrides: {},
+        },
+        losangeles: {
+          path: "/tmp/losangeles",
+          displayName: "Los Angeles",
+          aliases: ["la"],
+          defaultAgentId: "claude",
+          securityModeOverrides: {},
+        },
       };
     });
   }
@@ -287,6 +301,8 @@ describe("AgentWorkspaceResolver targetHint", () => {
     ["Claude en lab", "claude", "lab"],
     ["OpenCode en el proyecto remoto", "opencode", "remoto"],
     ["Claude in backend", "claude", "backend"],
+    ["trabajo en casa", "claude", "casa"],
+    ["a la", "claude", "losangeles"],
   ])("resolves %s", (targetHint, agentId, workspaceId) => {
     const config = targetConfig();
     const store = new SqliteStore(":memory:");

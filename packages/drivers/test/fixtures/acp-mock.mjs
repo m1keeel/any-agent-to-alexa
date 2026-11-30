@@ -131,6 +131,19 @@ lines.on("line", async (line) => {
       return;
     }
 
+    if (text.includes("readonly raw name")) {
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-guard",
+          name: "bash",
+          title: "step: rm -rf build",
+          status: "pending",
+        },
+      });
+      return;
+    }
     if (text.includes("readonly edit") || text.includes("readonly shell")) {
       notification("session/update", {
         sessionId: activeSessionId,

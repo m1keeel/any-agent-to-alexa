@@ -51,6 +51,8 @@ export const OpenCodeConfigSchema = z.object({
    * there (and `doctor` warns when it is set).
    */
   requireMidRunPin: z.boolean().default(false),
+  /** @deprecated Use requireMidRunPin. Legacy alias kept for config compatibility. */
+  pauseOnWriteInConfirmMode: z.boolean().optional(),
 });
 
 export type OpenCodeConfig = z.infer<typeof OpenCodeConfigSchema>;
