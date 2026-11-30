@@ -57,7 +57,7 @@ export interface DriverRegistryPort {
   getDriver(kind: string, config?: Record<string, unknown>): AgentDriver | undefined;
 }
 
-export type SupportedLocale = "es-ES" | "es-MX" | "en-US";
+export type SupportedLocale = "es-ES" | "es-MX" | "es-US" | "en-US";
 
 export interface AskBridgeInput {
   userId: string;
@@ -134,6 +134,12 @@ export interface SwitchContextInput {
   locale: string;
   agentHint?: string;
   workspaceHint?: string;
+  /**
+   * Free-form target captured by `SwitchContextIntent`'s single
+   * `AMAZON.SearchQuery` slot (e.g., "Claude", "proyecto backend", "lab",
+   * "Claude en lab").
+   */
+  targetHint?: string;
 }
 
 export interface SwitchContextResult {
@@ -203,7 +209,8 @@ export interface BridgeGateway {
   parseAgentPrompt(transcript: string): AgentHintParseResult;
   /**
    * Called on `LaunchRequest`. Clears the user's agent sessions when
-   * `sessions.resetOnLaunch` is enabled, preserving `lastJobId`.
+   * `sessions.resetOnLaunch` is enabled, preserving `lastJobId` and never
+   * clearing sessions while a job is active or awaiting approval.
    */
   startConversation(userId: string): Promise<ConversationResetResult>;
   /**

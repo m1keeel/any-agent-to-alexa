@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ConfigError } from "../errors.js";
 
 export const SecurityModeSchema = z.enum(["read-only", "confirm-write", "auto"]);
-export const SupportedLocaleSchema = z.enum(["es-ES", "es-MX", "en-US"]);
+export const SupportedLocaleSchema = z.enum(["es-ES", "es-MX", "es-US", "en-US"]);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -153,10 +153,11 @@ export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const SessionsConfigSchema = z.object({
   /**
-   * Clears the user's stored agent sessions on every `LaunchRequest`.
-   * `lastJobId` is intentionally preserved so `ResultIntent` keeps working.
+   * Clears the user's stored agent sessions on `LaunchRequest` when no active
+   * job is in flight. Defaults to `false` so re-opening the skill continues
+   * the current conversation unless `NewConversationIntent` is invoked.
    */
-  resetOnLaunch: z.boolean().default(true),
+  resetOnLaunch: z.boolean().default(false),
   /**
    * Maximum inactivity for a stored agent session, in milliseconds.
    * `0` disables expiry. Checked lazily when a job resolves its session.

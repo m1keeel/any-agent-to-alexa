@@ -15,24 +15,38 @@
         },
         {
           "name": "SwitchContextIntent",
-          "slots": [
-            { "name": "agent", "type": "AGENT_NAME" },
-            { "name": "project", "type": "PROJECT_NAME" }
-          ],
+          "slots": [{ "name": "target", "type": "AMAZON.SearchQuery" }],
           "samples": [
-            "cambia a {agent}",
-            "usa el proyecto {project}",
-            "cambia a {agent} en {project}",
-            "trabaja en {project}"
+            "cambia a {target}",
+            "cambia al agente {target}",
+            "cambia al proyecto {target}",
+            "usa el proyecto {target}",
+            "usa el agente {target}",
+            "trabaja en {target}"
           ]
         },
         {
           "name": "StatusIntent",
-          "samples": ["cómo va", "cuál es el estado", "ya terminó", "estado de la tarea"]
+          "samples": [
+            "cómo va",
+            "cómo va la tarea",
+            "cómo va mi tarea",
+            "cuál es el estado",
+            "ya terminó",
+            "estado de la tarea",
+            "qué pasó con la tarea"
+          ]
         },
         {
           "name": "ResultIntent",
-          "samples": ["léeme el resultado", "qué respondió", "dime el resultado"]
+          "samples": [
+            "léeme el resultado",
+            "dime el resultado",
+            "cuál es el resultado",
+            "el resultado",
+            "qué respondió",
+            "qué dijo"
+          ]
         },
         {
           "name": "CancelIntent",
@@ -75,30 +89,7 @@
           "samples": []
         }
       ],
-      "types": [
-        {
-          "name": "AGENT_NAME",
-          "values": [
-            { "name": { "value": "claude" } },
-            { "name": { "value": "opencode" } },
-            { "name": { "value": "acp" } },
-            { "name": { "value": "hermes" } },
-            { "name": { "value": "codex" } },
-            { "name": { "value": "openclaw" } },
-            { "name": { "value": "http" } },
-            { "name": { "value": "agente" } }
-          ]
-        },
-        {
-          "name": "PROJECT_NAME",
-          "values": [
-            { "name": { "value": "backend" } },
-            { "name": { "value": "frontend" } },
-            { "name": { "value": "api" } },
-            { "name": { "value": "proyecto" } }
-          ]
-        }
-      ]
+      "types": []
     }
   }
 }

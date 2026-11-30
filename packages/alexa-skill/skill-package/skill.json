@@ -24,6 +24,17 @@
         ],
         "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
       },
+      "es-US": {
+        "name": "Mi Agente",
+        "summary": "Habla con tus agentes de IA desde cualquier Echo.",
+        "description": "Puente autoalojado que conecta Claude Code, OpenCode, ACP y CLIs genéricos con Alexa. Pregunta por el estado de tus tareas, pide resultados y cambia de agente o proyecto por voz.",
+        "examplePhrases": [
+          "Alexa, abre mi agente",
+          "dile a Claude que revise los tests",
+          "cómo va la tarea"
+        ],
+        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+      },
       "en-US": {
         "name": "My Agent",
         "summary": "Talk to your AI agents from any Echo device.",

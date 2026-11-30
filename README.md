@@ -2,9 +2,9 @@
 
 Open-source, self-hosted **voice-to-agent bridge** that connects AI coding & assistant agents — **Claude Code**, **Codex**, **OpenCode**, **Hermes**, **OpenClaw**, and any **ACP / CLI / HTTP** agent — to **Amazon Alexa / Echo** devices.
 
-> **Status:** **Phase 1 (MVP) is implemented and the main flow is verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
+> **Status:** **Phase 1 (MVP) and Phase 2 are implemented and verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
 >
-> The interaction models now build in the Alexa Developer Console (issue #2) and session semantics across invocations are defined (issue #4): `LaunchRequest` starts a fresh agent conversation while keeping the last result available, and `NewConversationIntent` clears both. The `opencode` driver now detects installed OpenCode versions: 1.x uses HTTP+SSE, 2.x uses ACP (`opencode acp`), with version floors, transport conflicts and `doctor` reporting (issue #3).
+> Phase 2 adds the `codex`, `hermes`, and `http-agent` drivers, the dual verbal PIN gate for `confirm-write`, live tool-progress narration with Alexa Progressive Responses, an optional Level-1 LLM `VoiceFormatter`, and first-class `es-US` support. The six real-device gaps from issues #10–#15 are implemented in PR #16: `es-US`, `SwitchContextIntent` with a single `AMAZON.SearchQuery` target, OpenCode 2.4.x ACP progress extraction, contextual `LaunchRequest`, the fail-closed `read-only` ACP guard, and strict 4-digit PINs.
 
 ---
 
@@ -18,25 +18,25 @@ Talk to your local or remote AI agents naturally through any Echo device:
 
 ### Core Capabilities
 
-**Implemented in Phase 1**
+**Implemented (Phase 1 + Phase 2)**
 
 - **No AWS Lambda required:** the Bridge Daemon itself serves the Alexa Skill HTTPS endpoint, with cryptographic signature/timestamp verification, `applicationId` validation, and a strict `userId` allowlist.
 - **Wait-with-Budget execution:** fast answers are spoken in the same Alexa turn; longer jobs continue in the background and can be retrieved with `StatusIntent` / `ResultIntent`.
-- **Multi-agent core:** normalized `AgentDriver` contract with `acp`, `claude-code`, `opencode`, and `generic-cli` drivers.
+- **Multi-agent core:** normalized `AgentDriver` contract with `acp`, `claude-code`, `opencode`, `codex`, `hermes`, `http-agent`, and `generic-cli` drivers.
 - **Version-aware OpenCode:** detects `opencode`/`opencode2` with `--version`, enforces floors (1.x >= 1.18.31, 2.x >= 2.0.14), keeps HTTP+SSE for 1.x, and delegates 2.x to the ACP driver (`opencode acp`). `doctor` reports binary, version, transport and conflicts.
-- **Routing by voice:** configurable agent/workspace aliases with exact, compact, and fuzzy matching for speech-to-text noise.
+- **Routing by voice:** configurable agent/workspace aliases with exact, compact, and fuzzy matching for speech-to-text noise. `SwitchContextIntent` uses a single `AMAZON.SearchQuery` target and accepts compound “agent en/in/on workspace” phrasing.
 - **Persistent jobs and sessions:** SQLite (`node:sqlite`) stores jobs, agent sessions, active context, and audit logs across short-lived Alexa turns.
-- **Voice-first output:** deterministic Level-0 `VoiceFormatter` strips markdown, code, URLs, and long paths and clamps answers to short spoken summaries.
-- **Fail-closed security:** `confirm-write` and driver permission requests are blocked in Phase 1; `read-only` and `auto` are the only executable modes.
-- **CLI:** `init`, `start`, and `doctor`, plus a dual-listener Fastify server (public Alexa webhook + loopback admin API).
+- **Verbal security:** `confirm-write` uses a strict 4-digit verbal PIN with scrypt hashing, approval TTL, per-user lockout, pre-flight and mid-run approval gates, plus a loopback `/api/approvals` admin API.
+- **Live narration:** localized tool-progress narration in `StatusIntent` / `ResultIntent` and best-effort Alexa Progressive Responses while a job is running.
+- **Voice-first output:** deterministic Level-0 `VoiceFormatter` strips markdown, code, URLs, and long paths; an optional Level-1 LLM summarizer has a strict timeout and falls back deterministically to Level 0.
+- **Locales:** `es-ES`, `es-MX`, `es-US`, and `en-US`, including `speechLanguage`, voice catalogs, interaction models, and Alexa fixtures.
+- **CLI:** `init`, `start`, `doctor`, and `set-pin`, plus a dual-listener Fastify server (public Alexa webhook + loopback admin API).
 
 **Planned for later phases**
 
-- `codex` and `hermes` / generic HTTP drivers.
-- Verbal PIN / out-of-band approval for `confirm-write`.
-- Live tool-progress narration and LLM-backed voice summaries.
-- Outbound notifications (Telegram / ntfy) and reverse `alexa-mcp`.
+- Outbound notifications (Telegram / ntfy) and reverse `Agent → Alexa` via `alexa-mcp`.
 - Optional Relay + OAuth 2.0 universal Alexa Skill.
+- Docker packaging and the `pair` workflow.
 
 ### Voice Phrases and Session Behavior
 
@@ -53,7 +53,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 - *"cambia a Claude"* / *"switch to Claude"* changes the active agent without asking it anything.
 - *"nueva conversación"* / *"start a new conversation"* clears the stored agent session **and** the last-job pointer, then keeps the Alexa session open for a fresh ask.
 
-**What survives closing the skill:** jobs and their full/spoken results are never deleted, so `StatusIntent` and `ResultIntent` keep working. The active agent/workspace context also survives. Agent sessions survive by default across short Alexa turns, but `sessions.resetOnLaunch` (default `true`) clears them on every `LaunchRequest`, while `user_context.last_job_id` is preserved so *"léeme el resultado"* still returns the previous answer after re-opening the skill. An optional `sessions.ttlMs` lazily expires idle agent sessions.
+**What survives closing the skill:** jobs and their full/spoken results are never deleted, so `StatusIntent` and `ResultIntent` keep working. The active agent/workspace context also survives. Agent sessions survive by default across short Alexa turns because `sessions.resetOnLaunch` defaults to `false`; set it to `true` to clear them on `LaunchRequest` (never while a job is running or waiting for a PIN). `user_context.last_job_id` is preserved so *"léeme el resultado"* still returns the previous answer after re-opening the skill. An optional `sessions.ttlMs` lazily expires idle agent sessions.
 
 ---
 
@@ -96,7 +96,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 | Agent session | The agent's own session (`session_id`, ACP `sessionId`, OpenCode session) | SQLite `sessions`, per `(userId, agentId, workspaceId)` |
 | Job | Prompt, status, full result, spoken result | SQLite `jobs` |
 
-`LaunchRequest` starts a new conversation: with `sessions.resetOnLaunch: true` (default) it deletes the user's `sessions` rows but **keeps `last_job_id`**, so unrelated asks get a fresh agent session while *"read me the result"* still works after re-opening. `NewConversationIntent` additionally clears `last_job_id`. Jobs and stored results are never deleted. If `sessions.ttlMs > 0`, a stored agent session older than that is ignored and deleted at ask time (lazy check, no timers).
+`LaunchRequest` keeps the conversation going by default; with `sessions.resetOnLaunch: true` it deletes the user's `sessions` rows but **keeps `last_job_id`**, so unrelated asks get a fresh agent session while *"read me the result"* still works after re-opening. Sessions are never cleared while the user has a queued/running/`needs_approval` job. If the latest job is still active, `LaunchRequest` speaks its live status or PIN challenge instead of the generic welcome. `NewConversationIntent` explicitly clears both the agent session and `last_job_id`. Jobs and stored results are never deleted. If `sessions.ttlMs > 0`, a stored agent session older than that is ignored and deleted at ask time (lazy check, no timers).
 
 ### Wait-with-Budget
 
@@ -119,15 +119,17 @@ any-agent-to-alexa/
 │   │       ├── config/       # Zod schema, config loader, fail-closed validation
 │   │       ├── storage/      # node:sqlite store, migrations, crash recovery
 │   │       ├── router/       # agent/workspace resolution + fuzzy matching
-│   │       ├── policy/       # read-only / confirm-write / auto
-│   │       ├── jobs/         # orchestration, wait-with-budget, cancel, shutdown
-│   │       └── voice/        # prompt hint + TTS cleanup
-│   ├── drivers/              # acp, claude-code, opencode, generic-cli + registry
-│   ├── alexa-skill/          # verifier, ASK handlers, i18n, skill-package/
-│   ├── bridge-server/        # Fastify public webhook + loopback admin API
-│   └── cli/                  # any-agent-alexa init / start / doctor
+│   │       ├── policy/       # PIN hashing, lockout, read-only / confirm-write / auto
+│   │       ├── jobs/         # orchestration, approvals, wait-with-budget, cancel, shutdown
+│   │       └── voice/        # prompt hint, TTS cleanup, progress narration, Level-1 summarizer
+│   ├── drivers/              # acp, claude-code, opencode, codex, hermes, http-agent, generic-cli
+│   ├── alexa-skill/          # verifier, ASK handlers, progressive responses, i18n, skill-package/
+│   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
+│   └── cli/                  # any-agent-alexa init / start / doctor / set-pin
 ├── docs/
 │   ├── SPEC-phase1.md        # Phase 1 specification
+│   ├── SPEC-phase2.md        # Phase 2 specification
+│   ├── SPEC-phase2-gaps.md   # real-device gaps (#10–#15)
 │   └── reviews/              # architecture/code review reports
 ├── tests/fixtures/alexa/     # real Alexa RequestEnvelope fixtures
 ├── AGENTS.md                 # architecture rules and locked decisions
@@ -152,12 +154,12 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 - **Alexa:** `ask-sdk-core` + `ask-sdk-express-adapter` signature/timestamp verifier; ASK CLI v2 `skill-package/`.
 - **Validation:** Zod for the bridge config and every driver config.
 - **Persistence:** built-in `node:sqlite` (`DatabaseSync`, WAL, prepared statements).
-- **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, OpenCode 1.x HTTP+SSE / 2.x ACP with version detection, declarative `generic-cli`.
-- **Deployment:** local CLI + Tailscale Funnel / Cloudflare Tunnel / VPS reverse proxy. Docker is planned, not implemented in Phase 1.
+- **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, Codex `exec --json`, Hermes ACP/HTTP, OpenCode 1.x HTTP+SSE / 2.x ACP with version detection, universal `http-agent` (webhook, `/v1/runs`, OpenAI-compatible), and declarative `generic-cli`.
+- **Deployment:** local CLI + Tailscale Funnel / Cloudflare Tunnel / VPS reverse proxy. Docker is planned.
 
 ---
 
-## Quick Start (Phase 1)
+## Quick Start
 
 ### Prerequisites
 
@@ -175,7 +177,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Current suite: **22 test files, 356 tests**, all offline (no Echo, no live agent calls).
+Current suite: **30 test files, 562 tests**, all offline (no Echo, no live agent calls).
 
 ### Create a config
 
@@ -226,9 +228,9 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 ### Configure the Alexa skill
 
-1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX`).
+1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX` / `es-US`).
 2. Choose **Provision your own** hosting.
-3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, and `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot. The agent is parsed from the start of the transcript.
+3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot, and `SwitchContextIntent` uses a free-form `target` SearchQuery so custom agent/workspace aliases work without editing closed slot types. The agent is parsed from the start of the transcript or the `target` phrase.
 4. Set **Endpoint → HTTPS** to `https://<your-tailnet-host>/alexa` and choose a trusted-CA certificate.
 5. Enable **Development** testing for your account.
 6. Invoke the skill: *“Alexa, open my agent.”*
@@ -247,7 +249,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 | Check | Evidence |
 |---|---|
-| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 22 files, 356 tests passing |
+| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 30 files, 562 tests passing |
 | Local synthetic Alexa request | `POST /alexa` → `200`, job `completed`, `StatusIntent` / `ResultIntent` read the stored answer |
 | Real Alexa skill (Echo device or simulator) | LaunchRequest, AskAgentIntent, signature/`applicationId`/`userId` checks, HTTPS through Tailscale Funnel |
 | Fail-closed allowlist | First real request returned `403 userId is not allowed`; after adding the real `userId`, the same launch succeeded |
@@ -330,8 +332,8 @@ The v2 ACP dialect is intentionally minimal for voice: it handles the `session/l
 - **Dual listeners:** the public listener exposes only `/alexa` and `/healthz`; `/api/*` lives on a separate loopback-only listener.
 - **Local admin API:** optional bearer token using `timingSafeEqual`; without a token, any local process can read job prompts/results.
 - **No shell injection:** every subprocess driver uses `spawn(command, args, { shell: false })` with explicit argument arrays. Voice transcripts are never interpolated into a shell string.
-- **Phase 1 policy:** `read-only` and `auto` execute; `confirm-write` is blocked with `POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1`. Driver `needs_approval` events fail closed and cancel the job.
-- **Read-only caveat:** enforcement is per driver. `claude-code` uses `--permission-mode plan`; `acp` allows read/search/think and rejects writes with `needs_approval`; `opencode` 1.x rejects permission requests and 2.x uses the ACP permission path; `generic-cli` does not enforce read-only by itself and must be configured with an appropriate command/template.
+- **Execution policy:** `read-only` and `auto` execute; `confirm-write` requires a strict 4-digit verbal PIN, with a pre-flight gate and mid-run approval where the driver supports it. PINs are stored only as salted `scrypt` hashes; approvals have a TTL, wrong attempts trigger a per-user lockout, and pending approvals can also be resolved through the loopback admin API.
+- **Read-only caveat:** enforcement is per driver. `claude-code` uses `--permission-mode plan`; `acp` allows read/search/think and fails closed on write/execute tool calls; `opencode` 1.x rejects permission requests and 2.x inherits the ACP guard; `generic-cli` does not enforce read-only by itself and must be configured with an appropriate command/template.
 - **Never expose agent ports or `/api/*`:** only the public webhook sits behind the tunnel.
 
 ---
@@ -344,10 +346,10 @@ pnpm test:watch      # watch mode
 ```
 
 - `core`: config fail-closed cases, SQLite migrations/crash recovery/session isolation, router matching/ambiguity, leading-agent parsing (ES/EN, connectors, common-word negatives), policy, JobManager sync/async/timeout/cancel, launch/new-conversation reset, lazy session TTL, VoiceFormatter.
-- `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio (including `session/load` fallback, retry metadata, unknown notifications and provider quota/free-model errors), OpenCode 1.x SSE test server + 2.x fake ACP process + version/transport matrix, generic-cli shell-injection checks.
-- `alexa-skill`: verifier (401/403, `Signature-256`), every request/intent fixture (Launch, 11 intents, SessionEnded) in ES-MX/ES-ES/EN-US, agent-parsing handler behavior, skill-package structural checks (no slot samples, SearchQuery alone, NewConversationIntent).
-- `bridge-server`: Fastify `inject()` tests for `/healthz`, `/alexa`, `/api/*`, bearer auth, listener lifecycle.
-- `cli`: `init` permissions/config, `doctor` read-only behavior, `start` wiring, `main`/commander parsing.
+- `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio (including `session/load` fallback, retry metadata, OpenCode 2.4.x tool-progress deduplication, the fail-closed `read-only` guard, unknown notifications and provider quota/free-model errors), `codex` JSONL, `hermes` version/env/ACP, `http-agent` webhook/runs/OpenAI-compatible modes, OpenCode 1.x SSE test server + 2.x fake ACP process + version/transport matrix, generic-cli shell-injection checks.
+- `alexa-skill`: verifier (401/403, `Signature-256`), every request/intent fixture (Launch, 11 intents, SessionEnded) in ES-MX/ES-ES/ES-US/EN-US, agent-parsing handler behavior, Progressive Response timer/directive behavior, ConfirmPinIntent, skill-package structural checks (no slot samples, SearchQuery alone, NewConversationIntent, es-US).
+- `bridge-server`: Fastify `inject()` tests for `/healthz`, `/alexa`, `/api/*`, `/api/approvals`, bearer auth, listener lifecycle.
+- `cli`: `init` permissions/config, `doctor` read-only/OpenCode/Hermes/PIN checks, `set-pin`, `start` wiring, `main`/commander parsing.
 
 Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typecheck` does **not** typecheck the test files; Vitest transpiles them without typechecking.
 
@@ -357,17 +359,18 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 
 - **#2 — fixed.** All three interaction models now build without slot-level samples and keep `AMAZON.SearchQuery` alone; the structural test enforces it.
 - **#3 — fixed.** The native `opencode` driver detects 1.x/2.x, keeps HTTP+SSE for 1.x, delegates 2.x to ACP, and `doctor` reports binary/version/transport conflicts. The v2 dialect is limited to `session/load` fallback, retries and quota/rate-limit errors; child sessions, compaction, config-dir instructions and model discovery are intentionally out of scope.
-- **#4 — fixed.** `LaunchRequest` resets agent sessions while keeping the last result available, `NewConversationIntent` clears session and last-job state, and `sessions.ttlMs` provides lazy expiry.
-- Phase 1 intentionally does **not** implement: codex/hermes drivers, verbal PIN, Level-1 LLM summaries, progressive responses, outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair`.
+- **#4 — fixed.** `LaunchRequest` is contextual and `sessions.resetOnLaunch` defaults to `false`; active jobs keep their sessions, while `NewConversationIntent` and lazy `sessions.ttlMs` still provide explicit cleanup.
+- **#10–#15 — implemented in PR #16.** First-class `es-US`, single `target` slot for `SwitchContextIntent`, OpenCode 2.4.x ACP progress extraction, contextual launch/session UX, the fail-closed `read-only` ACP guard with `doctor` warning, and strict 4-digit PINs across core, CLI and Alexa models.
+- Phase 3/4 intentionally do **not** implement outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair` yet.
 - `skill.json` still contains the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder; `init` copies it but does not replace the endpoint.
-- No CI, ESLint, or Prettier configuration yet.
-- `docs/` is currently ignored for new files in `.gitignore`; the existing `docs/SPEC-phase1.md` and `docs/reviews/*` files remain tracked. Remove the ignore rule when the docs are ready to be versioned again.
+- CI exists (`.github/workflows/ci.yml`); ESLint/Prettier are not configured yet.
+- `docs/SPEC-*.md` and `docs/reviews/**` are tracked; other local docs remain ignored by `.gitignore`.
 
 ---
 
 ## Roadmap
 
-### Phase 1 — MVP Core ✅ (implemented, with the issues above)
+### Phase 1 — MVP Core ✅ (implemented)
 - Monorepo, strict DAG, build/test tooling.
 - Alexa HTTPS endpoint with signature/`applicationId`/`userId` verification.
 - Wait-with-Budget + `StatusIntent` / `ResultIntent` / `CancelIntent`.
@@ -376,11 +379,20 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - Deterministic `VoiceFormatter`.
 - `skill-package/` templates, `init`, `start`, `doctor`.
 
-### Phase 2 — Full Multi-Agent & Verbal Security
+### Phase 2 — Full Multi-Agent & Verbal Security ✅ (implemented)
 - Native `codex` (`codex exec --json`) and `hermes` / `http-agent` drivers.
-- `confirm-write` with verbal PIN / out-of-band approval.
-- Live tool-progress narration.
-- Optional LLM-backed `VoiceFormatter`.
+- `confirm-write` with a strict 4-digit verbal PIN, pre-flight and mid-run gates, TTL and lockout.
+- Live tool-progress narration and best-effort Alexa Progressive Responses.
+- Optional Level-1 LLM-backed `VoiceFormatter` with deterministic fallback.
+- `es-ES`, `es-MX`, `es-US`, `en-US` voice catalogs and interaction models.
+
+### Phase 2 Gaps — Real-Device Fixes ✅ (implemented in PR #16)
+- First-class `es-US`.
+- `SwitchContextIntent` with a single `AMAZON.SearchQuery` `target`.
+- OpenCode 2.4.x ACP tool-progress extraction and per-`toolCallId` deduplication.
+- Contextual `LaunchRequest`, `sessions.resetOnLaunch = false`, and one-shot status/result utterances.
+- Fail-closed `read-only` ACP guard and `doctor` warning for `requireMidRunPin` on OpenCode 2.x ACP.
+- Strict 4-digit PIN across core, CLI and Alexa interaction models.
 
 ### Phase 3 — Outbound Notifications & Bidirectional Mode
 - Telegram / ntfy notifications for background completions and approval requests.
@@ -395,7 +407,9 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 
 - [AGENTS.md](./AGENTS.md) — architecture rules and locked decisions.
 - [docs/SPEC-phase1.md](./docs/SPEC-phase1.md) — Phase 1 specification.
+- [docs/SPEC-phase2.md](./docs/SPEC-phase2.md) — Phase 2 specification.
+- [docs/SPEC-phase2-gaps.md](./docs/SPEC-phase2-gaps.md) — real-device gap specification (#10–#15).
 - [docs/reviews/](./docs/reviews/) — code review reports.
 - [alexa-agentes-guia.md](./alexa-agentes-guia.md) — initial research notes and Alexa limits.
 - [`stablyai/orca`](https://github.com/stablyai/orca) — multi-agent orchestration and ACP/OpenCode reference.
-- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics).
+- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics), [#10](https://github.com/Migueaali12/any-agent-to-alexa/issues/10)–[#15](https://github.com/Migueaali12/any-agent-to-alexa/issues/15) (real-device gaps).

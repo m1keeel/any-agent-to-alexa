@@ -1,0 +1,510 @@
+{
+  "launch": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "LaunchRequest",
+      "requestId": "amzn1.echo-api.request.launch",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US"
+    }
+  },
+  "askAgent": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "AskAgentIntent",
+        "confirmationStatus": "NONE",
+        "slots": {
+          "query": {
+            "name": "query",
+            "value": "Claude, revisa los tests",
+            "confirmationStatus": "NONE"
+          }
+        }
+      }
+    }
+  },
+  "switchContext": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "SwitchContextIntent",
+        "confirmationStatus": "NONE",
+        "slots": {
+          "target": {
+            "name": "target",
+            "value": "opencode en backend",
+            "confirmationStatus": "NONE"
+          }
+        }
+      }
+    }
+  },
+  "status": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "StatusIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "result": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "ResultIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "cancel": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "CancelIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "confirmPin": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "ConfirmPinIntent",
+        "confirmationStatus": "NONE",
+        "slots": {
+          "pin": {
+            "name": "pin",
+            "value": "1234",
+            "confirmationStatus": "NONE"
+          }
+        }
+      }
+    }
+  },
+  "help": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "AMAZON.HelpIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "stop": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "AMAZON.StopIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "amazonCancel": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "AMAZON.CancelIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "fallback": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.test",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "AMAZON.FallbackIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  },
+  "sessionEnded": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "SessionEndedRequest",
+      "requestId": "amzn1.echo-api.request.ended",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "reason": "USER_INITIATED"
+    }
+  },
+  "newConversation": {
+    "version": "1.0",
+    "session": {
+      "new": true,
+      "sessionId": "amzn1.echo-api.session.test",
+      "application": {
+        "applicationId": "amzn1.ask.skill.test"
+      },
+      "attributes": {},
+      "user": {
+        "userId": "amzn1.ask.account.test"
+      }
+    },
+    "context": {
+      "System": {
+        "application": {
+          "applicationId": "amzn1.ask.skill.test"
+        },
+        "user": {
+          "userId": "amzn1.ask.account.test"
+        },
+        "device": {
+          "deviceId": "amzn1.ask.device.test",
+          "supportedInterfaces": {}
+        }
+      }
+    },
+    "request": {
+      "type": "IntentRequest",
+      "requestId": "amzn1.echo-api.request.new-conversation",
+      "timestamp": "2026-11-28T12:00:00Z",
+      "locale": "es-US",
+      "intent": {
+        "name": "NewConversationIntent",
+        "confirmationStatus": "NONE"
+      }
+    }
+  }
+}

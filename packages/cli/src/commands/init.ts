@@ -20,7 +20,7 @@ const AGENTS = [
 ] as const;
 type AgentKind = (typeof AGENTS)[number];
 
-const LOCALES = ["es-ES", "es-MX", "en-US"] as const;
+const LOCALES = ["es-ES", "es-MX", "es-US", "en-US"] as const;
 type Locale = (typeof LOCALES)[number];
 
 export interface InitOptions {
@@ -136,7 +136,7 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
         "Default agent driver (claude-code/opencode/codex/hermes/http-agent/acp/generic-cli)",
         agent
       );
-      locale = await askText(rl, "Default locale (es-ES/es-MX/en-US)", locale);
+      locale = await askText(rl, "Default locale (es-ES/es-MX/es-US/en-US)", locale);
       workspace = await askText(
         rl,
         "Workspace path (optional, press Enter to skip)",
@@ -166,7 +166,7 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
   const pin = options.pin?.trim();
   if (pin !== undefined && pin !== "") {
     if (!PIN_FORMAT_REGEX.test(pin)) {
-      log("Invalid --pin: expected 4 to 8 ASCII digits.");
+      log("Invalid --pin: expected 4 ASCII digits.");
       return 1;
     }
     try {

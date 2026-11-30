@@ -77,13 +77,24 @@ describe("PolicyEngine", () => {
 });
 
 describe("PIN hashing", () => {
-  it("accepts 4 to 8 digits and rejects other formats", () => {
+  it("accepts exactly 4 digits and rejects other formats", () => {
     expect(PIN_FORMAT_REGEX.test("1234")).toBe(true);
-    expect(PIN_FORMAT_REGEX.test("12345678")).toBe(true);
     expect(PIN_FORMAT_REGEX.test("123")).toBe(false);
+    expect(PIN_FORMAT_REGEX.test("12345")).toBe(false);
+    expect(PIN_FORMAT_REGEX.test("12345678")).toBe(false);
     expect(PIN_FORMAT_REGEX.test("123456789")).toBe(false);
     expect(PIN_FORMAT_REGEX.test("12a4")).toBe(false);
     expect(PIN_FORMAT_REGEX.test(" 1234 ")).toBe(false);
+  });
+
+  it("hashes only 4-digit PINs and rejects 3 or 5-8 digits", () => {
+    expect(hashPin("1234").pinHash).toMatch(/^[0-9a-f]{64}$/);
+    for (const invalid of ["123", "12345", "12345678"]) {
+      expect(() => hashPin(invalid)).toThrowError(PolicyError);
+    }
+    const hashed = hashPin("1234");
+    expect(verifyPin("1234", hashed.pinHash, hashed.pinSalt)).toBe(true);
+    expect(verifyPin("12345", hashed.pinHash, hashed.pinSalt)).toBe(false);
   });
 
   it("hashes with a random salt and verifies only the right PIN", () => {
@@ -98,6 +109,7 @@ describe("PIN hashing", () => {
     expect(verifyPin(" 4321 ", first.pinHash, first.pinSalt)).toBe(true);
     expect(verifyPin("1234", first.pinHash, first.pinSalt)).toBe(false);
     expect(verifyPin("12", first.pinHash, first.pinSalt)).toBe(false);
+    expect(verifyPin("43210", first.pinHash, first.pinSalt)).toBe(false);
     expect(verifyPin("4321", "not-hex", first.pinSalt)).toBe(false);
   });
 
@@ -110,11 +122,12 @@ describe("PIN hashing", () => {
 
   it("throws PIN_INVALID_FORMAT for invalid PINs", () => {
     try {
-      hashPin("12");
+      hashPin("12345");
       expect.unreachable("expected invalid PIN to throw");
     } catch (error) {
       expect(error).toBeInstanceOf(PolicyError);
       expect((error as PolicyError).code).toBe("PIN_INVALID_FORMAT");
+      expect((error as PolicyError).message).toBe("PIN must be exactly 4 digits");
     }
   });
 });

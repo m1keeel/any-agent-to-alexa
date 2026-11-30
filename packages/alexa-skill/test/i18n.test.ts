@@ -73,6 +73,7 @@ const EN: SpeechStrings = {
 const CASES: Array<[locale: string, expected: SpeechStrings]> = [
   ["es-ES", ES],
   ["es-MX", ES],
+  ["es-US", ES],
   ["es-AR", ES],
   ["es_MX", ES],
   ["en-US", EN],

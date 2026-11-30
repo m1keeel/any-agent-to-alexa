@@ -357,9 +357,11 @@ describe("backward-compatible voice helpers", () => {
   it.each([
     ["es-ES", "es-ES"],
     ["es-MX", "es-MX"],
+    ["es-US", "es-US"],
     ["en-US", "en-US"],
     ["es-AR", "es-ES"],
-    ["es_MX", "es-ES"],
+    ["es_MX", "es-MX"],
+    ["es_us", "es-US"],
     ["en-GB", "en-US"],
     ["fr-FR", "en-US"],
     ["", "en-US"],

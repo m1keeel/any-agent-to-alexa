@@ -43,8 +43,16 @@ export const OpenCodeConfigSchema = z.object({
   env: z.record(z.string()).optional(),
   /** ACP initialize timeout for 2.x launches and healthchecks. */
   acpInitTimeoutMs: z.number().int().positive().default(10000),
-  /** Hold 1.x write permissions for a mid-run verbal PIN. */
+  /**
+   * In OpenCode 1.x HTTP this holds `permission.updated` events for a second
+   * verbal PIN. In OpenCode 2.x ACP turns are authorized by the pre-flight
+   * verbal PIN because OpenCode 2.x does not emit
+   * `session/request_permission` by default; the flag is intentionally ignored
+   * there (and `doctor` warns when it is set).
+   */
   requireMidRunPin: z.boolean().default(false),
+  /** @deprecated Use requireMidRunPin. Legacy alias kept for config compatibility. */
+  pauseOnWriteInConfirmMode: z.boolean().optional(),
 });
 
 export type OpenCodeConfig = z.infer<typeof OpenCodeConfigSchema>;

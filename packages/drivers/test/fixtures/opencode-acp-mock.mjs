@@ -179,6 +179,74 @@ lines.on("line", async (line) => {
       finishPrompt("Retried successfully");
       return;
     }
+    if (text.includes("tool sequence")) {
+      // Exact OpenCode 2.4.x sequence observed on a real Echo session.
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call_1",
+          name: "shell",
+          title: "shell",
+          kind: "execute",
+          status: "pending",
+          locations: [{ path: "/Users/mikel/any-agent-alexa-voice-lab" }],
+          rawInput: { cwd: "/Users/mikel/any-agent-alexa-voice-lab" },
+        },
+      });
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_1",
+          status: "in_progress",
+          kind: "execute",
+          title: "ls -la",
+          rawInput: {
+            command: "ls -la",
+            cwd: "/Users/mikel/any-agent-alexa-voice-lab",
+          },
+        },
+      });
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_1",
+          status: "completed",
+        },
+      });
+      finishPrompt("Tool sequence done");
+      return;
+    }
+    if (text.includes("readonly write")) {
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-write",
+          name: "write",
+          title: "Write file",
+          kind: "edit",
+          status: "pending",
+        },
+      });
+      return;
+    }
+    if (text.includes("readonly shell")) {
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-shell",
+          name: "shell",
+          title: "shell",
+          kind: "execute",
+          status: "pending",
+        },
+      });
+      return;
+    }
     if (text.includes("write")) {
       const decision = await requestPermission("edit", "Edit file");
       finishPrompt(`OpenCode decision ${decision}`);

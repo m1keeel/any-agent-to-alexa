@@ -64,7 +64,7 @@ export function buildProgram(): Command {
     .option("--user-id <id>", "allowed Alexa userId")
     .option("--workspace <path>", "default workspace path")
     .option("--force", "overwrite an existing config")
-    .option("--pin <digits>", "4-8 digit verbal PIN for confirm-write agents")
+    .option("--pin <digits>", "4-digit verbal PIN for confirm-write agents")
     .action(async (options: InitCliOptions) => {
       process.exitCode = await runInit({
         ...(options.config !== undefined ? { configPath: options.config } : {}),
@@ -111,7 +111,7 @@ export function buildProgram(): Command {
     .command("set-pin")
     .description("Set or clear the verbal PIN used by confirm-write agents")
     .option("-c, --config <path>", "config file path")
-    .option("--pin <digits>", "4-8 digit PIN (non-interactive setup)")
+    .option("--pin <digits>", "4-digit PIN (non-interactive setup)")
     .option("--clear", "remove pinHash and pinSalt from the config")
     .action(async (options: SetPinCliOptions) => {
       process.exitCode = await runSetPin({

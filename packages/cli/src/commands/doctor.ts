@@ -259,14 +259,24 @@ async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
       const result = await driver.healthcheck(agent.driverConfig);
       const selectionDetail =
         openCodeInspection !== null && openCodeInspection.ok
-          ? `binary=${openCodeInspection.binary}, version=${openCodeInspection.version}, transport=${openCodeInspection.transport}; ${openCodeInspection.reason}; `
+          ? `binary=${openCodeInspection.binary}, version=${openCodeInspection.version}, transport=${openCodeInspection.transport}; `
           : hermesInspection !== null && hermesInspection.ok
             ? `binary=${hermesInspection.binary}, version=${hermesInspection.version ?? "http"}, transport=${hermesInspection.transport}; `
             : "";
+      const openCodeMidRunPinWarning =
+        result.ok &&
+        openCodeInspection !== null &&
+        openCodeInspection.ok &&
+        openCodeInspection.transport === "acp" &&
+        (agent.driverConfig["requireMidRunPin"] === true ||
+          agent.driverConfig["pauseOnWriteInConfirmMode"] === true);
+      const detail = `${selectionDetail}${result.detail ?? (result.ok ? "healthy" : "unhealthy")}`;
       checks.push({
         name,
-        status: result.ok ? "pass" : "fail",
-        detail: `${selectionDetail}${result.detail ?? (result.ok ? "healthy" : "unhealthy")}`,
+        status: result.ok ? (openCodeMidRunPinWarning ? "warn" : "pass") : "fail",
+        detail: openCodeMidRunPinWarning
+          ? `${detail}; WARN: OpenCode 2.x ACP does not emit session/request_permission by default; requireMidRunPin is ignored and write turns are gated by the pre-flight verbal PIN`
+          : detail,
       });
     } catch (error) {
       checks.push({

@@ -114,14 +114,9 @@
         "name": "SwitchContextIntent",
         "confirmationStatus": "NONE",
         "slots": {
-          "agent": {
-            "name": "agent",
-            "value": "opencode",
-            "confirmationStatus": "NONE"
-          },
-          "project": {
-            "name": "project",
-            "value": "backend",
+          "target": {
+            "name": "target",
+            "value": "opencode in backend",
             "confirmationStatus": "NONE"
           }
         }
