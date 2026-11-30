@@ -8,7 +8,9 @@ import {
   type AgentDriver,
   type BridgeConfig,
   type DriverRegistryPort,
+  type JobRecord,
   type NormalizedEvent,
+  type PendingApprovalRecord,
   type RunHandle,
 } from "@any-agent-alexa/core";
 import { createBridgeSkill } from "@any-agent-alexa/alexa-skill";
@@ -155,6 +157,13 @@ describe("GET /api/approvals", () => {
     });
     expect(badLimit.statusCode).toBe(400);
     expect((badLimit.json() as { error: string }).error).toBe("invalid_limit");
+
+    const partialLimit = await harness.servers.localApp.inject({
+      method: "GET",
+      url: "/api/approvals?limit=10abc",
+    });
+    expect(partialLimit.statusCode).toBe(400);
+    expect((partialLimit.json() as { error: string }).error).toBe("invalid_limit");
   });
 
   it("is never exposed on the public listener", async () => {
@@ -186,6 +195,21 @@ describe("POST /api/approvals/:id/resolve", () => {
     expect(body.resolved).toBe(true);
     expect(body.approval.status).toBe("approved");
     expect(body.job.status).toBe("completed");
+
+    const second = await harness.servers.localApp.inject({
+      method: "POST",
+      url: `/api/approvals/${approvalId}/resolve`,
+      payload: { approved: true },
+    });
+    expect(second.statusCode).toBe(200);
+    const secondBody = second.json() as {
+      resolved: boolean;
+      approval: { status: string };
+      job: { status: string };
+    };
+    expect(secondBody.resolved).toBe(false);
+    expect(secondBody.approval.status).toBe("approved");
+    expect(secondBody.job.status).toBe("completed");
   });
 
   it("rejects an approval and cancels the job", async () => {
@@ -207,6 +231,69 @@ describe("POST /api/approvals/:id/resolve", () => {
     expect(body.approval.status).toBe("rejected");
     expect(body.job.status).toBe("cancelled");
     expect(body.job.errorCode).toBe("APPROVAL_REJECTED");
+  });
+
+  it("refuses to approve an expired approval and cancels the job", async () => {
+    const harness = makeHarness();
+    const now = new Date().toISOString();
+    const job: JobRecord = {
+      id: "expired-job",
+      userId: "amzn1.ask.account.test",
+      agentId: "claude",
+      workspaceId: null,
+      externalSessionId: null,
+      prompt: "write the config",
+      securityMode: "confirm-write",
+      status: "needs_approval",
+      progressSummary: null,
+      lastToolName: null,
+      toolCallCount: 0,
+      rawResult: null,
+      spokenResult: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    const approval: PendingApprovalRecord = {
+      id: "expired-approval",
+      jobId: job.id,
+      userId: job.userId,
+      agentId: job.agentId,
+      workspaceId: null,
+      kind: "preflight",
+      driverApprovalId: null,
+      summary: "old request",
+      status: "pending",
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      resolvedAt: null,
+    };
+    harness.store.insertJob(job);
+    harness.store.insertPendingApproval(approval);
+
+    const response = await harness.servers.localApp.inject({
+      method: "POST",
+      url: `/api/approvals/${approval.id}/resolve`,
+      payload: { approved: true },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      resolved: boolean;
+      approval: { status: string };
+      job: { status: string; errorCode: string };
+    };
+    expect(body.resolved).toBe(false);
+    expect(body.approval.status).toBe("expired");
+    expect(body.job.status).toBe("cancelled");
+    expect(body.job.errorCode).toBe("APPROVAL_EXPIRED");
+
+    const pending = await harness.servers.localApp.inject({
+      method: "GET",
+      url: "/api/approvals?status=pending",
+    });
+    expect((pending.json() as { approvals: unknown[] }).approvals).toHaveLength(0);
   });
 
   it("returns 400 for an invalid body and 404 for an unknown approval", async () => {

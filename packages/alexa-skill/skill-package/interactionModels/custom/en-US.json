@@ -85,6 +85,7 @@
             { "name": { "value": "hermes" } },
             { "name": { "value": "codex" } },
             { "name": { "value": "openclaw" } },
+            { "name": { "value": "http" } },
             { "name": { "value": "agent" } }
           ]
         },

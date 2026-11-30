@@ -249,7 +249,12 @@ export function createBridgeServers(options: CreateBridgeServersOptions): Bridge
     "/api/approvals",
     async (request, reply) => {
       const rawLimit = request.query.limit;
-      const limit = rawLimit === undefined ? 20 : Number.parseInt(rawLimit, 10);
+      const limit =
+        rawLimit === undefined
+          ? 20
+          : /^\d+$/.test(rawLimit)
+            ? Number.parseInt(rawLimit, 10)
+            : Number.NaN;
       if (!Number.isFinite(limit) || limit < 1) {
         return reply.code(400).send({ error: "invalid_limit" });
       }

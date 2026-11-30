@@ -52,6 +52,7 @@ describe.each(["es-ES", "es-MX", "en-US"])("interaction model %s", (locale) => {
       "hermes",
       "codex",
       "openclaw",
+      "http",
       locale === "en-US" ? "agent" : "agente",
     ]);
     expect(types.get("PROJECT_NAME")?.values.map((value) => value.name.value)).toContain("backend");
