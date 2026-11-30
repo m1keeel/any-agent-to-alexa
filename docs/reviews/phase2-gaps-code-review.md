@@ -293,3 +293,20 @@ Todos los casos de prueba requeridos por `docs/SPEC-phase2-gaps.md` §3 están i
 
 1. **Interacción entre `LaunchRequest` contextual y resultados recién terminados (`Issue #13`):** Tal como especifica `docs/SPEC-phase2-gaps.md` §1.4 y §2.3.1, `LaunchRequest` habla `status.speechText` cuando el último job está en `queued`, `running` o `needs_approval`, y habla `strings.welcome` cuando el último job ya está en `completed` (manteniendo `lastJobId` intacto para que el usuario pueda pedir *"léeme el resultado"*). Se asume que este comportamiento es el deseado frente a leer automáticamente un resultado completado hace horas al abrir la skill.
 2. **Utterances one-shot en Alexa (`Issue #13`):** Los nuevos samples añadidos a `StatusIntent` (*"cómo va mi tarea"*, *"qué pasó con la tarea"*) y `ResultIntent` (*"el resultado"*, *"qué respondió"*, *"qué dijo"*) están diseñados para encajar detrás de los conectores one-shot estándar de Alexa (*"Alexa, pide a mi agente el resultado"*, *"Alexa, pregúntale a mi agente qué pasó con la tarea"*), ya que Alexa prohíbe incluir el `invocationName` literal dentro de los `samples` de un intent.
+
+---
+
+## 9. Resolución post-review
+
+Los 3 hallazgos menores y los 3 nits se corrigieron en el commit `f0178f4` (`fix: address Phase 2 gaps review findings`). El veredicto de este informe se mantiene; esta sección documenta la resolución, no una nueva revisión independiente.
+
+| Hallazgo | Resolución | Evidencia |
+|---|---|---|
+| `m-01` | `AcpDriver` persiste `rawName` en el estado por `toolCallId` y el guard `read-only` comprueba tanto `effectiveToolName` como `effectiveRawName`. | `packages/drivers/src/acp/index.ts`; test `fails closed when only rawName identifies a write tool` en `packages/drivers/test/acp.test.ts`. |
+| `m-02` | El parser compuesto guarda el error de la partición y prueba primero el alias completo en los pasos de workspace/agent/no calificado; solo devuelve el error compuesto si no hay resolución completa. | `packages/core/src/router/index.ts`; caso `"trabajo en casa"` en `packages/core/test/router.test.ts`. |
+| `m-03` | Si el strip múltiple de fillers deja el target vacío o falla, se reintenta con un único prefijo/preposición inicial. | `packages/core/src/router/index.ts`; caso `"a la"` (workspace alias `"la"`) en `packages/core/test/router.test.ts`. |
+| `N-01` | `OpenCodeConfigSchema` acepta el alias legacy `pauseOnWriteInConfirmMode` y `doctor` emite el warning para ambos flags. | `packages/drivers/src/opencode/index.ts`, `packages/cli/src/commands/doctor.ts`; test del alias legacy en `packages/cli/test/cli.test.ts`. |
+| `N-02` | Condición de deduplicación ACP simplificada conservando el comportamiento (resumen estable + misma herramienta o herramienta previa conocida). | `packages/drivers/src/acp/index.ts`. |
+| `N-03` | README actualizado a Phase 2: estado, drivers, PIN de 4 dígitos, 30 archivos / 566 tests, CI, docs versionadas y roadmap. | `README.md`. |
+
+**Verificación post-review:** `pnpm build` ✅, `pnpm typecheck` ✅, `pnpm test` ✅ → **30 archivos / 566 tests** (562 del PR + 4 tests nuevos de regresión).
