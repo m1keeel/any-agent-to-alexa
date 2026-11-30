@@ -47,7 +47,12 @@ export function createBridgeRuntime(
   const store = options.store ?? new SqliteStore(config.storage.dbPath);
   const resolver = new AgentWorkspaceResolver(config, store);
   const jobManager = new JobManager({ config, store, resolver, registry });
-  const skill = options.skill ?? createBridgeSkill(jobManager, { defaultLocale: config.alexa.defaultLocale });
+  const skill =
+    options.skill ??
+    createBridgeSkill(jobManager, {
+      defaultLocale: config.alexa.defaultLocale,
+      progressiveResponse: config.alexa.progressiveResponse,
+    });
   const verifier =
     options.verifier ??
     new AskSdkAlexaVerifier({
