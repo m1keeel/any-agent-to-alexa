@@ -175,7 +175,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Current suite: **21 test files, 292 tests**, all offline (no Echo, no live agent calls).
+Current suite: **22 test files, 356 tests**, all offline (no Echo, no live agent calls).
 
 ### Create a config
 
@@ -247,7 +247,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 | Check | Evidence |
 |---|---|
-| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 21 files, 292 tests passing |
+| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 22 files, 356 tests passing |
 | Local synthetic Alexa request | `POST /alexa` → `200`, job `completed`, `StatusIntent` / `ResultIntent` read the stored answer |
 | Real Alexa skill (Echo device or simulator) | LaunchRequest, AskAgentIntent, signature/`applicationId`/`userId` checks, HTTPS through Tailscale Funnel |
 | Fail-closed allowlist | First real request returned `403 userId is not allowed`; after adding the real `userId`, the same launch succeeded |
