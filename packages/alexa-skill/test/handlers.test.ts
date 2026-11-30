@@ -6,6 +6,8 @@ import {
   type AskBridgeInput,
   type AskBridgeResult,
   type BridgeGateway,
+  type ConfirmPinInput,
+  type ConfirmPinResult,
   type ConversationResetResult,
   type JobCancelResult,
   type JobStatusResult,
@@ -29,6 +31,7 @@ interface GatewaySpies {
   getStatus: ReturnType<typeof vi.fn>;
   getResult: ReturnType<typeof vi.fn>;
   cancel: ReturnType<typeof vi.fn>;
+  confirmPin: ReturnType<typeof vi.fn>;
   parseAgentPrompt: ReturnType<typeof vi.fn>;
   startConversation: ReturnType<typeof vi.fn>;
   newConversation: ReturnType<typeof vi.fn>;
@@ -94,9 +97,45 @@ function createGateway(locale: string): GatewaySpies {
     })
   );
 
+  const confirmPin = vi.fn(
+    async (input: ConfirmPinInput): Promise<ConfirmPinResult> => {
+      if (input.pin === "9999") {
+        return {
+          outcome: "invalid_pin",
+          jobId: "job-1",
+          approvalId: "approval-1",
+          remainingAttempts: 2,
+          errorCode: "PIN_INVALID",
+          speechText: spanish
+            ? "PIN incorrecto. Te quedan 2 intentos."
+            : "Incorrect PIN. You have 2 attempts left.",
+        };
+      }
+      if (input.pin === "0000") {
+        return {
+          outcome: "locked_out",
+          jobId: "job-1",
+          approvalId: "approval-1",
+          remainingAttempts: 0,
+          errorCode: "PIN_LOCKED_OUT",
+          speechText: spanish
+            ? "Demasiados intentos de PIN incorrectos."
+            : "Too many incorrect PIN attempts.",
+        };
+      }
+      return {
+        outcome: "completed",
+        jobId: "job-1",
+        approvalId: "approval-1",
+        speechText: spanish ? "Hecho con el PIN." : "Done with the PIN.",
+      };
+    }
+  );
+
   return {
     gateway: {
       ask,
+      confirmPin,
       switchContext,
       getStatus,
       getResult,
@@ -106,6 +145,7 @@ function createGateway(locale: string): GatewaySpies {
       newConversation,
     },
     ask,
+    confirmPin,
     switchContext,
     getStatus,
     getResult,

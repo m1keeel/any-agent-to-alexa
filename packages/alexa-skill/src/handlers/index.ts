@@ -1,7 +1,30 @@
 import type { ErrorHandler, HandlerInput, RequestHandler } from "ask-sdk-core";
 import type { Response } from "ask-sdk-model";
-import type { BridgeGateway } from "@any-agent-alexa/core";
+import { message, type BridgeGateway } from "@any-agent-alexa/core";
 import { stringsForLocale } from "../i18n.js";
+import {
+  HttpProgressiveResponseClient,
+  type ProgressiveResponseClient,
+} from "../progressive.js";
+
+export interface SkillProgressConfig {
+  enabled: boolean;
+  delayMs: number;
+  timeoutMs: number;
+}
+
+export interface SkillHandlerOptions {
+  /** Alexa Progressive Response settings. Defaults to enabled/1200/1500. */
+  progressiveResponse?: SkillProgressConfig;
+  /** Injectable progressive-response client for tests and embedding. */
+  progressiveClient?: ProgressiveResponseClient;
+}
+
+const DEFAULT_PROGRESS_CONFIG: SkillProgressConfig = {
+  enabled: true,
+  delayMs: 1200,
+  timeoutMs: 1500,
+};
 
 function requestType(input: HandlerInput): string {
   return input.requestEnvelope.request.type;
@@ -46,8 +69,14 @@ function respond(
   return builder.withShouldEndSession(endSession).getResponse();
 }
 
-async function askAgent(input: HandlerInput, gateway: BridgeGateway, defaultLocale: string): Promise<Response> {
-  const strings = stringsForLocale(localeOf(input, defaultLocale));
+async function askAgent(
+  input: HandlerInput,
+  gateway: BridgeGateway,
+  defaultLocale: string,
+  options: SkillHandlerOptions
+): Promise<Response> {
+  const locale = localeOf(input, defaultLocale);
+  const strings = stringsForLocale(locale);
   const query = slotValue(input, "query");
   if (query === undefined) {
     return respond(input, strings.askEmpty, strings.askEmptyReprompt);
@@ -61,13 +90,71 @@ async function askAgent(input: HandlerInput, gateway: BridgeGateway, defaultLoca
     return respond(input, strings.askEmpty, strings.askEmptyReprompt);
   }
 
-  const result = await gateway.ask({
+  const progressConfig = options.progressiveResponse ?? DEFAULT_PROGRESS_CONFIG;
+  const system = input.requestEnvelope.context?.System;
+  const apiEndpoint = system?.apiEndpoint;
+  const apiAccessToken = system?.apiAccessToken;
+  const requestId = input.requestEnvelope.request?.requestId;
+  const progressiveEnabled =
+    progressConfig.enabled &&
+    typeof apiEndpoint === "string" &&
+    apiEndpoint !== "" &&
+    typeof apiAccessToken === "string" &&
+    apiAccessToken !== "" &&
+    typeof requestId === "string" &&
+    requestId !== "";
+
+  const progressiveClient =
+    options.progressiveClient ??
+    new HttpProgressiveResponseClient({ timeoutMs: progressConfig.timeoutMs });
+  const genericAgent = locale.toLowerCase().startsWith("es") ? "el agente" : "the agent";
+  let latestProgressSpeech = message(locale, "progressiveWorking", {
+    agent: genericAgent,
+  });
+
+  let settled = false;
+  let progressiveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const askInput = {
     userId: userIdOf(input),
-    locale: localeOf(input, defaultLocale),
+    locale,
     query: parsed.prompt,
     ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
-  });
-  return respond(input, result.speechText);
+    ...(progressiveEnabled
+      ? {
+          onProgress: (info: { speechText: string }): void => {
+            latestProgressSpeech = info.speechText;
+          },
+        }
+      : {}),
+  };
+
+  if (progressiveEnabled) {
+    progressiveTimer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      void progressiveClient
+        .sendSpeakDirective({
+          apiEndpoint,
+          apiAccessToken,
+          requestId,
+          speechText: latestProgressSpeech,
+        })
+        .catch(() => false);
+    }, progressConfig.delayMs);
+    progressiveTimer.unref?.();
+  }
+
+  try {
+    const result = await gateway.ask(askInput);
+    return respond(input, result.speechText);
+  } finally {
+    settled = true;
+    if (progressiveTimer !== undefined) {
+      clearTimeout(progressiveTimer);
+    }
+  }
 }
 
 async function switchContext(
@@ -97,7 +184,8 @@ async function switchContext(
  */
 export function createSkillHandlers(
   gateway: BridgeGateway,
-  defaultLocale: string
+  defaultLocale: string,
+  options: SkillHandlerOptions = {}
 ): RequestHandler[] {
   const launchHandler: RequestHandler = {
     canHandle(input): boolean {
@@ -118,7 +206,7 @@ export function createSkillHandlers(
       return intentName(input) === "AskAgentIntent";
     },
     handle(input): Promise<Response> {
-      return askAgent(input, gateway, defaultLocale);
+      return askAgent(input, gateway, defaultLocale, options);
     },
   };
 
@@ -186,9 +274,19 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return intentName(input) === "ConfirmPinIntent";
     },
-    handle(input): Response {
-      const strings = stringsForLocale(localeOf(input, defaultLocale));
-      return respond(input, strings.confirmPinStub);
+    async handle(input): Promise<Response> {
+      const locale = localeOf(input, defaultLocale);
+      const strings = stringsForLocale(locale);
+      const pin = slotValue(input, "pin");
+      if (pin === undefined) {
+        return respond(input, strings.confirmPinEmpty, strings.confirmPinReprompt);
+      }
+      const result = await gateway.confirmPin({
+        userId: userIdOf(input),
+        locale,
+        pin,
+      });
+      return respond(input, result.speechText);
     },
   };
 

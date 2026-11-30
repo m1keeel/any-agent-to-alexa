@@ -1,10 +1,17 @@
 import { SkillBuilders } from "ask-sdk-core";
 import type { RequestEnvelope, ResponseEnvelope } from "ask-sdk-model";
-import type { BridgeGateway } from "@any-agent-alexa/core";
-import { createSkillErrorHandler, createSkillHandlers } from "./handlers/index.js";
+import type { BridgeGateway, ProgressiveResponseConfig } from "@any-agent-alexa/core";
+import {
+  createSkillErrorHandler,
+  createSkillHandlers,
+  type SkillHandlerOptions,
+} from "./handlers/index.js";
+import type { ProgressiveResponseClient } from "./progressive.js";
 
 export interface CreateBridgeSkillOptions {
   defaultLocale?: string;
+  progressiveResponse?: ProgressiveResponseConfig;
+  progressiveClient?: ProgressiveResponseClient;
 }
 
 /**
@@ -20,8 +27,22 @@ export function createBridgeSkill(
   options: CreateBridgeSkillOptions = {}
 ): AlexaSkill {
   const defaultLocale = options.defaultLocale ?? "es-ES";
+  const handlerOptions: SkillHandlerOptions = {
+    ...(options.progressiveResponse !== undefined
+      ? {
+          progressiveResponse: {
+            enabled: options.progressiveResponse.enabled,
+            delayMs: options.progressiveResponse.delayMs,
+            timeoutMs: options.progressiveResponse.timeoutMs,
+          },
+        }
+      : {}),
+    ...(options.progressiveClient !== undefined
+      ? { progressiveClient: options.progressiveClient }
+      : {}),
+  };
   const skill = SkillBuilders.custom()
-    .addRequestHandlers(...createSkillHandlers(gateway, defaultLocale))
+    .addRequestHandlers(...createSkillHandlers(gateway, defaultLocale, handlerOptions))
     .addErrorHandlers(createSkillErrorHandler(defaultLocale))
     .create();
 
