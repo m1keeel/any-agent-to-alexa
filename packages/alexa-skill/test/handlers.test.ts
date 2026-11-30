@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
+  dialogStrings,
   extractAgentHint,
   type AgentHintParseResult,
   type AskBridgeInput,
@@ -184,6 +185,7 @@ const EXPECTED_END: Record<string, boolean> = {
 };
 
 const GATEWAY_KEYS = new Set([
+  "launch",
   "askAgent",
   "switchContext",
   "newConversation",
@@ -192,7 +194,7 @@ const GATEWAY_KEYS = new Set([
   "cancel",
 ]);
 
-describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale) => {
+describe.each(["es-ES", "es-MX", "es-US", "en-US"])("Alexa skill handlers (%s)", (locale) => {
   const fixtures = loadFixtures(locale);
 
   for (const key of Object.keys(fixtures)) {
@@ -288,6 +290,61 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
     expect(endSession(response)).toBe(false);
   });
 
+  it("returns the live status on LaunchRequest when a job is running", async () => {
+    const spies = createGateway(locale);
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+
+    const response = await skill.invoke(fixtures["launch"]!);
+
+    expect(spies.getStatus).toHaveBeenCalledWith(
+      "amzn1.ask.account.test",
+      locale
+    );
+    expect(speechOf(response)).toBe(
+      locale.startsWith("es") ? "Sigue trabajando." : "Still working."
+    );
+    expect(endSession(response)).toBe(false);
+  });
+
+  it("returns the PIN challenge on LaunchRequest when approval is pending", async () => {
+    const spies = createGateway(locale);
+    const challenge = locale.startsWith("es")
+      ? "Di: confirmo con pin, seguido de tu código."
+      : "Say: confirm with pin, followed by your code.";
+    spies.getStatus.mockResolvedValueOnce({
+      found: true,
+      jobId: "job-1",
+      status: "needs_approval",
+      speechText: challenge,
+    });
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+
+    const response = await skill.invoke(fixtures["launch"]!);
+
+    expect(speechOf(response)).toBe(challenge);
+    expect(endSession(response)).toBe(false);
+  });
+
+  it.each([
+    { found: false },
+    { found: true, status: "completed", speechText: "Finished." },
+  ] as const)(
+    "returns the welcome greeting when LaunchRequest has no active job",
+    async (status) => {
+      const spies = createGateway(locale);
+      spies.getStatus.mockResolvedValueOnce({
+        jobId: "job-1",
+        ...status,
+      } as JobStatusResult);
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+
+      const response = await skill.invoke(fixtures["launch"]!);
+
+      expect(speechOf(response)).toBe(dialogStrings(locale).welcome);
+      expect(endSession(response)).toBe(false);
+    }
+  );
+
   it("starts an explicit new conversation and keeps the Alexa session open", async () => {
     const spies = createGateway(locale);
     const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
@@ -300,7 +357,7 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
     expect(endSession(response)).toBe(false);
   });
 
-  it("routes SwitchContextIntent slots to the gateway", async () => {
+  it("forwards SwitchContextIntent target slots as targetHint", async () => {
     const spies = createGateway(locale);
     const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
     const envelope = fixtures["switchContext"]!;
@@ -310,8 +367,30 @@ describe.each(["es-ES", "es-MX", "en-US"])("Alexa skill handlers (%s)", (locale)
     await skill.invoke(envelope);
     expect(spies.switchContext).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentHint: request.intent.slots["agent"]!.value,
-        workspaceHint: request.intent.slots["project"]!.value,
+        targetHint: request.intent.slots["target"]!.value,
+        locale,
+      })
+    );
+    expect(spies.switchContext.mock.calls[0]?.[0]).not.toHaveProperty("agentHint");
+    expect(spies.switchContext.mock.calls[0]?.[0]).not.toHaveProperty("workspaceHint");
+  });
+
+  it("still forwards legacy agent/project slots", async () => {
+    const spies = createGateway(locale);
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
+    const envelope = structuredClone(fixtures["switchContext"]!);
+    const request = envelope["request"] as {
+      intent: { slots: Record<string, { value: string }> };
+    };
+    request.intent.slots = {
+      agent: { name: "agent", value: "claude" },
+      project: { name: "project", value: "backend" },
+    };
+    await skill.invoke(envelope);
+    expect(spies.switchContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentHint: "claude",
+        workspaceHint: "backend",
         locale,
       })
     );

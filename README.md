@@ -53,7 +53,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 - *"cambia a Claude"* / *"switch to Claude"* changes the active agent without asking it anything.
 - *"nueva conversación"* / *"start a new conversation"* clears the stored agent session **and** the last-job pointer, then keeps the Alexa session open for a fresh ask.
 
-**What survives closing the skill:** jobs and their full/spoken results are never deleted, so `StatusIntent` and `ResultIntent` keep working. The active agent/workspace context also survives. Agent sessions survive by default across short Alexa turns, but `sessions.resetOnLaunch` (default `true`) clears them on every `LaunchRequest`, while `user_context.last_job_id` is preserved so *"léeme el resultado"* still returns the previous answer after re-opening the skill. An optional `sessions.ttlMs` lazily expires idle agent sessions.
+**What survives closing the skill:** jobs and their full/spoken results are never deleted, so `StatusIntent` and `ResultIntent` keep working. The active agent/workspace context also survives. Agent sessions survive by default across short Alexa turns because `sessions.resetOnLaunch` defaults to `false`; set it to `true` to clear them on `LaunchRequest` (never while a job is running or waiting for a PIN). `user_context.last_job_id` is preserved so *"léeme el resultado"* still returns the previous answer after re-opening the skill. An optional `sessions.ttlMs` lazily expires idle agent sessions.
 
 ---
 
@@ -96,7 +96,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 | Agent session | The agent's own session (`session_id`, ACP `sessionId`, OpenCode session) | SQLite `sessions`, per `(userId, agentId, workspaceId)` |
 | Job | Prompt, status, full result, spoken result | SQLite `jobs` |
 
-`LaunchRequest` starts a new conversation: with `sessions.resetOnLaunch: true` (default) it deletes the user's `sessions` rows but **keeps `last_job_id`**, so unrelated asks get a fresh agent session while *"read me the result"* still works after re-opening. `NewConversationIntent` additionally clears `last_job_id`. Jobs and stored results are never deleted. If `sessions.ttlMs > 0`, a stored agent session older than that is ignored and deleted at ask time (lazy check, no timers).
+`LaunchRequest` keeps the conversation going by default; with `sessions.resetOnLaunch: true` it deletes the user's `sessions` rows but **keeps `last_job_id`**, so unrelated asks get a fresh agent session while *"read me the result"* still works after re-opening. Sessions are never cleared while the user has a queued/running/`needs_approval` job. If the latest job is still active, `LaunchRequest` speaks its live status or PIN challenge instead of the generic welcome. `NewConversationIntent` explicitly clears both the agent session and `last_job_id`. Jobs and stored results are never deleted. If `sessions.ttlMs > 0`, a stored agent session older than that is ignored and deleted at ask time (lazy check, no timers).
 
 ### Wait-with-Budget
 
@@ -226,9 +226,9 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 ### Configure the Alexa skill
 
-1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX`).
+1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX` / `es-US`).
 2. Choose **Provision your own** hosting.
-3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, and `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot. The agent is parsed from the start of the transcript.
+3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot, and `SwitchContextIntent` uses a free-form `target` SearchQuery so custom agent/workspace aliases work without editing closed slot types. The agent is parsed from the start of the transcript or the `target` phrase.
 4. Set **Endpoint → HTTPS** to `https://<your-tailnet-host>/alexa` and choose a trusted-CA certificate.
 5. Enable **Development** testing for your account.
 6. Invoke the skill: *“Alexa, open my agent.”*

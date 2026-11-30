@@ -10,6 +10,8 @@ import {
   parseConfig,
   resolveConfigPath,
   SESSIONS_TTL_MAX_MS,
+  SupportedLocaleSchema,
+  speechLanguage,
 } from "../src/index.js";
 import { baseConfigInput } from "./helpers.js";
 
@@ -45,7 +47,7 @@ describe("BridgeConfigSchema", () => {
     expect(config.defaults.jobTimeoutMs).toBe(300000);
     expect(config.voice.maxSpokenChars).toBe(600);
     expect(config.voice.maxSentences).toBe(3);
-    expect(config.sessions.resetOnLaunch).toBe(true);
+    expect(config.sessions.resetOnLaunch).toBe(false);
     expect(config.sessions.ttlMs).toBe(0);
     expect(config.security).toEqual({
       approvalTtlMs: 180000,
@@ -117,6 +119,14 @@ describe("BridgeConfigSchema", () => {
     expect(parsed.voice.llmSummarizer.enabled).toBe(true);
     expect(parsed.voice.llmSummarizer.model).toBe("llama3.2");
     expect(parsed.voice.llmSummarizer.minCharsForLlm).toBe(300);
+  });
+
+  it("accepts es-US as a first-class locale and maps speech language", () => {
+    expect(SupportedLocaleSchema.parse("es-US")).toBe("es-US");
+    expect(SupportedLocaleSchema.safeParse("es-AR").success).toBe(false);
+    expect(speechLanguage("es-US")).toBe("es-US");
+    expect(speechLanguage("es_us")).toBe("es-US");
+    expect(speechLanguage("es-AR")).toBe("es-ES");
   });
 
   it("rejects unknown driver kinds", () => {
@@ -210,7 +220,7 @@ describe("loadConfig", () => {
     const path = writeConfig(baseConfigInput());
     const config = loadConfig({ path, env: {} });
     expect(config.storage.dbPath.startsWith("~")).toBe(false);
-    expect(config.storage.dbPath.endsWith(".any-agent-alexa/bridge.db")).toBe(true);
+    expect(config.storage.dbPath.endsWith(join(".any-agent-alexa", "bridge.db"))).toBe(true);
   });
 
   it("fails closed when the file is missing", () => {

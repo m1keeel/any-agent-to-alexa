@@ -6,6 +6,7 @@ import {
   SqliteStore,
   type AgentDriver,
   type BridgeConfig,
+  type JobRecord,
   type NormalizedEvent,
   type RunHandle,
   type RunInput,
@@ -77,6 +78,36 @@ function fakeDriver(
       return start(input, emit);
     },
   };
+}
+
+function insertJob(
+  store: SqliteStore,
+  status: JobRecord["status"],
+  userId = "u1"
+): JobRecord {
+  const now = new Date().toISOString();
+  const job: JobRecord = {
+    id: `job-${status}-${Math.random().toString(36).slice(2)}`,
+    userId,
+    agentId: "claude",
+    workspaceId: null,
+    externalSessionId: null,
+    prompt: "active job",
+    securityMode: "read-only",
+    status,
+    progressSummary: null,
+    lastToolName: null,
+    toolCallCount: 0,
+    rawResult: null,
+    spokenResult: null,
+    errorCode: null,
+    errorMessage: null,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+  store.insertJob(job);
+  return job;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -392,7 +423,10 @@ describe("JobManager", () => {
       emit({ type: "completed", rawText: `answer ${runs}` });
       return handle();
     });
-    const { manager, store } = setup({ driver });
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: true },
+    });
 
     const first = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
     expect(first.outcome).toBe("completed");
@@ -413,7 +447,10 @@ describe("JobManager", () => {
       emit({ type: "completed", rawText: "Previous answer." });
       return handle();
     });
-    const { manager, store } = setup({ driver });
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: true },
+    });
 
     const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
     expect(ask.outcome).toBe("completed");
@@ -450,6 +487,19 @@ describe("JobManager", () => {
     expect(store.getJob(ask.jobId ?? "")?.rawResult).toBe("Stored answer.");
   });
 
+  it("does not clear sessions on launch by default", async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: "completed", rawText: "ok" });
+      return handle();
+    });
+    const { manager, store } = setup({ driver });
+    store.upsertSession("u1", "claude", "", "kept-session");
+
+    const reset = await manager.startConversation("u1");
+    expect(reset.sessionsCleared).toBe(0);
+    expect(store.getSession("u1", "claude", "")).toBe("kept-session");
+  });
+
   it("honors sessions.resetOnLaunch=false", async () => {
     const driver = fakeDriver(async (_input, emit) => {
       emit({ type: "completed", rawText: "ok" });
@@ -464,6 +514,43 @@ describe("JobManager", () => {
     const reset = await manager.startConversation("u1");
     expect(reset.sessionsCleared).toBe(0);
     expect(store.getSession("u1", "claude", "")).toBe("kept-session");
+  });
+
+  it.each(["running", "needs_approval"] as const)(
+    "preserves sessions when resetOnLaunch=true and a %s job is active",
+    async (status) => {
+      const driver = fakeDriver(async (_input, emit) => {
+        emit({ type: "completed", rawText: "ok" });
+        return handle();
+      });
+      const { manager, store } = setup({
+        driver,
+        sessions: { resetOnLaunch: true },
+      });
+      store.upsertSession("u1", "claude", "", "kept-session");
+      insertJob(store, status);
+
+      const reset = await manager.startConversation("u1");
+      expect(reset.sessionsCleared).toBe(0);
+      expect(store.getSession("u1", "claude", "")).toBe("kept-session");
+    }
+  );
+
+  it("clears sessions on launch when resetOnLaunch=true and the latest job is terminal", async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: "completed", rawText: "ok" });
+      return handle();
+    });
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: true },
+    });
+    store.upsertSession("u1", "claude", "", "old-session");
+    insertJob(store, "completed");
+
+    const reset = await manager.startConversation("u1");
+    expect(reset.sessionsCleared).toBe(1);
+    expect(store.getSession("u1", "claude", "")).toBeNull();
   });
 
   it("ignores and deletes an expired agent session when ttlMs is set", async () => {

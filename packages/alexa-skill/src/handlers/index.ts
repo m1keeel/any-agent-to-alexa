@@ -163,9 +163,14 @@ async function switchContext(
   defaultLocale: string
 ): Promise<Response> {
   const strings = stringsForLocale(localeOf(input, defaultLocale));
+  const targetHint = slotValue(input, "target");
   const agentHint = slotValue(input, "agent");
   const workspaceHint = slotValue(input, "project");
-  if (agentHint === undefined && workspaceHint === undefined) {
+  if (
+    targetHint === undefined &&
+    agentHint === undefined &&
+    workspaceHint === undefined
+  ) {
     return respond(input, strings.switchEmpty, strings.switchEmptyReprompt);
   }
   const result = await gateway.switchContext({
@@ -173,6 +178,7 @@ async function switchContext(
     locale: localeOf(input, defaultLocale),
     ...(agentHint !== undefined ? { agentHint } : {}),
     ...(workspaceHint !== undefined ? { workspaceHint } : {}),
+    ...(targetHint !== undefined ? { targetHint } : {}),
   });
   return respond(input, result.speechText);
 }
@@ -192,11 +198,24 @@ export function createSkillHandlers(
       return requestType(input) === "LaunchRequest";
     },
     async handle(input): Promise<Response> {
-      const strings = stringsForLocale(localeOf(input, defaultLocale));
+      const locale = localeOf(input, defaultLocale);
+      const strings = stringsForLocale(locale);
       // LaunchRequest starts a new Alexa conversation. Depending on config,
       // the gateway clears stored agent sessions but keeps the last job so
       // "read me the result" still works after re-opening the skill.
-      await gateway.startConversation(userIdOf(input));
+      const userId = userIdOf(input);
+      await gateway.startConversation(userId);
+      const status = await gateway.getStatus(userId, locale);
+      if (
+        status.found &&
+        (status.status === "queued" ||
+          status.status === "running" ||
+          status.status === "needs_approval")
+      ) {
+        // Keep the session open so the user can immediately confirm a PIN,
+        // ask how it is going, or cancel the task.
+        return respond(input, status.speechText, strings.welcomeReprompt);
+      }
       return respond(input, strings.welcome, strings.welcomeReprompt);
     },
   };

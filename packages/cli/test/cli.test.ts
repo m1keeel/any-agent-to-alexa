@@ -262,22 +262,46 @@ describe("any-agent-alexa init", () => {
     expect(config.agents["http-agent"]?.driverConfig["mode"]).toBe("webhook");
   });
 
-  it("rejects an invalid --pin", async () => {
+  it("accepts es-US as the default locale", async () => {
     const dir = tempDir();
     const configPath = join(dir, "config.json");
-    const lines: string[] = [];
     const code = await runInit({
       configPath,
       nonInteractive: true,
-      appId: "app",
-      userId: "user",
-      agent: "codex",
-      pin: "12",
-      log: (line) => lines.push(line),
+      appId: "amzn1.ask.skill.test",
+      userId: "amzn1.ask.account.test",
+      agent: "generic-cli",
+      locale: "es-US",
+      log: () => undefined,
     });
-    expect(code).toBe(1);
-    expect(existsSync(configPath)).toBe(false);
-    expect(lines.join(" ")).toContain("4 to 8");
+    expect(code).toBe(0);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      alexa: { defaultLocale: string };
+    };
+    expect(config.alexa.defaultLocale).toBe("es-US");
+    expect(
+      existsSync(join(dir, "skill-package", "interactionModels", "custom", "es-US.json"))
+    ).toBe(true);
+  });
+
+  it("rejects an invalid --pin", async () => {
+    for (const pin of ["12", "12345", "12345678"]) {
+      const dir = tempDir();
+      const configPath = join(dir, "config.json");
+      const lines: string[] = [];
+      const code = await runInit({
+        configPath,
+        nonInteractive: true,
+        appId: "app",
+        userId: "user",
+        agent: "codex",
+        pin,
+        log: (line) => lines.push(line),
+      });
+      expect(code).toBe(1);
+      expect(existsSync(configPath)).toBe(false);
+      expect(lines.join(" ")).toContain("4 ASCII digits");
+    }
   });
 });
 
@@ -327,6 +351,8 @@ describe("any-agent-alexa set-pin", () => {
     const before = readFileSync(configPath, "utf8");
     expect(await runSetPin({ configPath, pin: "abc", log: () => undefined })).toBe(1);
     expect(await runSetPin({ configPath, pin: "123", log: () => undefined })).toBe(1);
+    expect(await runSetPin({ configPath, pin: "12345", log: () => undefined })).toBe(1);
+    expect(await runSetPin({ configPath, pin: "12345678", log: () => undefined })).toBe(1);
     expect(readFileSync(configPath, "utf8")).toBe(before);
     expect(
       await runSetPin({ configPath: join(dir, "missing.json"), pin: "1234", log: () => undefined })
@@ -336,12 +362,17 @@ describe("any-agent-alexa set-pin", () => {
   it("uses an injectable interactive prompt", async () => {
     const dir = tempDir();
     const configPath = writeCliConfig(dir);
+    let promptLabel = "";
     const code = await runSetPin({
       configPath,
       log: () => undefined,
-      prompt: async () => "9876",
+      prompt: async (label) => {
+        promptLabel = label;
+        return "9876";
+      },
     });
     expect(code).toBe(0);
+    expect(promptLabel).toContain("4-digit verbal PIN");
     const config = JSON.parse(readFileSync(configPath, "utf8")) as {
       security: { pinHash?: string; pinSalt?: string };
     };
@@ -390,6 +421,24 @@ describe("any-agent-alexa doctor", () => {
     expect(check?.detail).toContain("binary=");
     expect(check?.detail).toContain("version=2.0.14");
     expect(check?.detail).toContain("transport=acp");
+    expect(check?.detail.match(/selected ACP/g)).toHaveLength(1);
+  });
+
+  it("warns when requireMidRunPin is set on an OpenCode 2.x ACP agent", async () => {
+    const dir = tempDir();
+    const opencode = fileURLToPath(
+      new URL("../../drivers/test/fixtures/opencode-acp-mock.mjs", import.meta.url)
+    );
+    const configPath = writeOpenCodeConfig(dir, opencode, {
+      requireMidRunPin: true,
+    });
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "driver:opencode");
+
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toContain("WARN: OpenCode 2.x ACP");
+    expect(check?.detail).toContain("pre-flight verbal PIN");
+    expect(report.ok).toBe(true);
   });
 
   it("fails when explicit OpenCode version/transport conflicts with the binary", async () => {

@@ -56,10 +56,18 @@ export function isSpanishLocale(locale: string): boolean {
  * separately through the catalog.
  */
 export function speechLanguage(locale: string): SupportedLocale {
-  if (locale === "es-MX" || locale === "en-US" || locale === "es-ES") {
-    return locale;
+  const normalized = normalizeLocaleTag(locale);
+  if (normalized === "es-mx") {
+    return "es-MX";
   }
-  return primaryLanguageSubtag(normalizeLocaleTag(locale)) === "es"
-    ? "es-ES"
-    : "en-US";
+  if (normalized === "es-us") {
+    return "es-US";
+  }
+  if (normalized === "es-es") {
+    return "es-ES";
+  }
+  if (normalized === "en-us") {
+    return "en-US";
+  }
+  return primaryLanguageSubtag(normalized) === "es" ? "es-ES" : "en-US";
 }

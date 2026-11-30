@@ -131,6 +131,20 @@ lines.on("line", async (line) => {
       return;
     }
 
+    if (text.includes("readonly edit") || text.includes("readonly shell")) {
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-guard",
+          ...(text.includes("readonly edit")
+            ? { name: "write", title: "Write file", kind: "edit" }
+            : { name: "shell", title: "shell", kind: "execute" }),
+          status: "pending",
+        },
+      });
+      return;
+    }
     if (text.includes("write")) {
       const decision = await requestPermission("edit", "Edit file");
       finishPrompt(`Decision ${decision}`);

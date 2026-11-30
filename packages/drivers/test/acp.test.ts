@@ -53,7 +53,8 @@ describe("AcpDriver", () => {
       externalSessionId: "session-1",
     });
     expect(events.find((event) => event.type === "progress")).toMatchObject({
-      toolName: "Searching",
+      toolName: "search",
+      summary: "Searching",
     });
     expect(events.find((event) => event.type === "completed")).toEqual({
       type: "completed",
@@ -85,6 +86,26 @@ describe("AcpDriver", () => {
       rawText: "Decision reject-once",
     });
   });
+
+  it.each([
+    ["readonly edit", "Write file"],
+    ["readonly shell", "shell"],
+  ])(
+    "fails closed on a %s tool call in read-only mode",
+    async (prompt, expectedSummary) => {
+      const driver = new AcpDriver();
+      const { events } = await collect(driver, prompt);
+      await waitFor(() => events.some((event) => event.type === "needs_approval"));
+
+      expect(events.find((event) => event.type === "needs_approval")).toEqual({
+        type: "needs_approval",
+        approvalId: "call-guard",
+        summary: expectedSummary,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(events.some(settled)).toBe(false);
+    }
+  );
 
   it("allows write permissions automatically in auto mode", async () => {
     const driver = new AcpDriver();

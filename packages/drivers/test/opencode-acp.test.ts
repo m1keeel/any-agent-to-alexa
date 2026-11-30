@@ -1,6 +1,14 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { NormalizedEvent, RunInput } from "@any-agent-alexa/core";
+import {
+  AgentWorkspaceResolver,
+  JobManager,
+  SqliteStore,
+  formatToolProgressSpeech,
+  parseConfig,
+  type NormalizedEvent,
+  type RunInput,
+} from "@any-agent-alexa/core";
 import { OpenCodeDriver, parseOpenCodeVersion, type VersionDetectionResult } from "../src/index.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/opencode-acp-mock.mjs", import.meta.url));
@@ -62,7 +70,127 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
 const settled = (event: NormalizedEvent): boolean =>
   event.type === "completed" || event.type === "error";
 
+function managerFor2x(
+  securityMode: "read-only" | "auto" = "read-only"
+): { manager: JobManager; store: SqliteStore } {
+  const config = parseConfig(
+    {
+      version: 1,
+      alexa: {
+        applicationId: "amzn1.ask.skill.test",
+        allowedUserIds: ["u1"],
+        syncBudgetMs: 1000,
+      },
+      defaults: {
+        agentId: "opencode",
+        securityMode,
+        jobTimeoutMs: 5000,
+      },
+      agents: {
+        opencode: {
+          driver: "opencode",
+          displayName: "OpenCode",
+          aliases: ["opencode"],
+          enabled: true,
+          securityMode,
+          driverConfig: {
+            opencodeBinary: fixture,
+            acpInitTimeoutMs: 3000,
+          },
+        },
+      },
+      workspaces: {},
+    },
+    {}
+  );
+  const store = new SqliteStore(":memory:");
+  const resolver = new AgentWorkspaceResolver(config, store);
+  const manager = new JobManager({
+    config,
+    store,
+    resolver,
+    registry: { getDriver: () => driverFor() },
+  });
+  return { manager, store };
+}
+
 describe("OpenCode 2.x over ACP", () => {
+  it("emits one progress event for the OpenCode 2.4.3 tool-call sequence", async () => {
+    const { events } = await collect("tool sequence", { securityMode: "auto" });
+    await waitFor(() => events.some(settled));
+
+    const progress = events.filter(
+      (event): event is Extract<NormalizedEvent, { type: "progress" }> =>
+        event.type === "progress"
+    );
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toMatchObject({ toolName: "shell" });
+    expect(progress[0]?.summary).toContain("shell: /Users/mikel/any-agent-alexa-voice-lab");
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Tool sequence done",
+    });
+  });
+
+  it("persists one tool step and narrates a terminal command for the 2.4.3 sequence", async () => {
+    const { manager, store } = managerFor2x("auto");
+    try {
+      const result = await manager.ask({
+        userId: "u1",
+        locale: "en-US",
+        query: "tool sequence",
+      });
+      expect(result.outcome).toBe("completed");
+      const job = store.getJob(result.jobId ?? "");
+      expect(job?.toolCallCount).toBe(1);
+      expect(job?.lastToolName).toBe("shell");
+
+      const english = formatToolProgressSpeech({
+        locale: "en-US",
+        agentDisplayName: "OpenCode",
+        toolName: job?.lastToolName,
+        progressSummary: job?.progressSummary,
+        toolCallCount: job?.toolCallCount ?? 0,
+      });
+      expect(english).toContain("running a terminal command");
+      expect(english).not.toContain("Running tool");
+
+      const spanish = formatToolProgressSpeech({
+        locale: "es-ES",
+        agentDisplayName: "OpenCode",
+        toolName: job?.lastToolName,
+        progressSummary: job?.progressSummary,
+        toolCallCount: job?.toolCallCount ?? 0,
+      });
+      expect(spanish).toContain("ejecutando un comando en la terminal");
+      expect(spanish).not.toContain("Running tool");
+    } finally {
+      await manager.shutdown();
+      store.close();
+    }
+  });
+
+  it.each(["readonly write", "readonly shell"])(
+    "fails closed with READ_ONLY_WRITE_DENIED for a %s tool call",
+    async (query) => {
+      const { manager, store } = managerFor2x();
+      try {
+        const result = await manager.ask({
+          userId: "u1",
+          locale: "en-US",
+          query,
+        });
+        expect(result.outcome).toBe("error");
+        expect(result.errorCode).toBe("READ_ONLY_WRITE_DENIED");
+        const job = store.getJob(result.jobId ?? "");
+        expect(job?.status).toBe("failed");
+        expect(job?.errorCode).toBe("READ_ONLY_WRITE_DENIED");
+      } finally {
+        await manager.shutdown();
+        store.close();
+      }
+    }
+  );
+
   it("selects ACP automatically, creates a session and completes", async () => {
     const { events } = await collect("hello");
     await waitFor(() => events.some(settled));

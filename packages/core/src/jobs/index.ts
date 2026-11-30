@@ -934,11 +934,22 @@ export class JobManager implements BridgeGateway {
 
   /**
    * Starts a fresh Alexa conversation. Agent sessions are cleared only when
-   * `sessions.resetOnLaunch` is enabled; `lastJobId` is always preserved so
-   * `ResultIntent` can still read the previous answer after re-opening.
+   * `sessions.resetOnLaunch` is enabled and no job is active or awaiting
+   * approval; `lastJobId` is always preserved so `ResultIntent` can still read
+   * the previous answer after re-opening.
    */
   async startConversation(userId: string): Promise<ConversationResetResult> {
     if (!this.config.sessions.resetOnLaunch) {
+      return { sessionsCleared: 0, lastJobCleared: false };
+    }
+    // Never wipe agent sessions while a job is actively running or waiting for
+    // PIN confirmation on behalf of this user.
+    const activeJob = this.store.findLatestActiveJob(userId);
+    if (activeJob !== null) {
+      return { sessionsCleared: 0, lastJobCleared: false };
+    }
+    const pendingApproval = this.store.findLatestPendingApprovalForUser(userId);
+    if (pendingApproval !== null) {
       return { sessionsCleared: 0, lastJobCleared: false };
     }
     return {
@@ -1395,6 +1406,7 @@ export class JobManager implements BridgeGateway {
       userId: input.userId,
       ...(input.agentHint !== undefined ? { agentHint: input.agentHint } : {}),
       ...(input.workspaceHint !== undefined ? { workspaceHint: input.workspaceHint } : {}),
+      ...(input.targetHint !== undefined ? { targetHint: input.targetHint } : {}),
     });
     if (!resolution.ok) {
       return {

@@ -139,9 +139,9 @@ export async function runSetPin(options: SetPinOptions = {}): Promise<number> {
   let pin = options.pin?.trim();
   if (pin === undefined || pin === "") {
     if (options.prompt !== undefined) {
-      pin = (await options.prompt("Enter 4-8 digit verbal PIN")).trim();
+      pin = (await options.prompt("Enter 4-digit verbal PIN")).trim();
     } else if (process.stdin.isTTY === true) {
-      pin = (await readHiddenLine("Enter 4-8 digit verbal PIN")).trim();
+      pin = (await readHiddenLine("Enter 4-digit verbal PIN")).trim();
     } else {
       log("No PIN provided. Pass --pin <digits> or run this command interactively.");
       return 1;
@@ -149,7 +149,7 @@ export async function runSetPin(options: SetPinOptions = {}): Promise<number> {
   }
 
   if (!PIN_FORMAT_REGEX.test(pin)) {
-    log("Invalid PIN: expected 4 to 8 ASCII digits.");
+    log("Invalid PIN: expected 4 ASCII digits.");
     return 1;
   }
 

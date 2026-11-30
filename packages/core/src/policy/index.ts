@@ -3,8 +3,8 @@ import type { BridgeConfig } from "../config/index.js";
 import type { SecurityMode } from "../contracts/index.js";
 import { PolicyError } from "../errors.js";
 
-/** Verbal PINs are 4 to 8 ASCII digits. */
-export const PIN_FORMAT_REGEX = /^\d{4,8}$/;
+/** Verbal PINs are exactly 4 ASCII digits (matching AMAZON.FOUR_DIGIT_NUMBER). */
+export const PIN_FORMAT_REGEX = /^\d{4}$/;
 
 /** scrypt output length in bytes (hex encoded to 64 characters). */
 const PIN_HASH_BYTES = 32;
@@ -54,7 +54,7 @@ export function hashPin(
 ): { pinHash: string; pinSalt: string } {
   const normalized = pin.trim();
   if (!PIN_FORMAT_REGEX.test(normalized)) {
-    throw new PolicyError("PIN_INVALID_FORMAT", "PIN must be 4 to 8 digits");
+    throw new PolicyError("PIN_INVALID_FORMAT", "PIN must be exactly 4 digits");
   }
   const pinSalt = saltHex ?? randomBytes(16).toString("hex");
   const pinHash = scryptSync(normalized, Buffer.from(pinSalt, "hex"), PIN_HASH_BYTES).toString(

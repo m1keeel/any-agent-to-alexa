@@ -96,14 +96,14 @@ function isHermesNoProvider(text: string): boolean {
   return HERMES_NO_PROVIDER_PATTERN.test(text.trim());
 }
 
-function normalizeAcpToolTitle(title: string): { toolName: string; summary: string } {
+function normalizeAcpToolTitle(title: string): { toolName?: string; summary: string } {
   const match = ACP_TOOL_TITLE_PATTERN.exec(title.trim());
   if (match === null) {
-    return { toolName: title, summary: title };
+    return { summary: title };
   }
   const prefix = match[1];
   return {
-    toolName: prefix === undefined || prefix === "" ? title : prefix,
+    ...(prefix !== undefined && prefix !== "" ? { toolName: prefix } : {}),
     summary: title,
   };
 }
@@ -112,6 +112,131 @@ function asRecord(value: unknown): JsonRpcRecord | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as JsonRpcRecord)
     : null;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim() !== "") {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+interface AcpToolCallInfo {
+  toolCallId?: string;
+  status?: string;
+  kind?: string;
+  rawName?: string;
+  rawTitle?: string;
+  toolName?: string;
+  summary: string;
+  inputPreview?: string;
+  hasExplicitMetadata: boolean;
+}
+
+const ACP_IDENTIFIER_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+
+/**
+ * OpenCode 2.4.x carries tool metadata at the top level of `tool_call` /
+ * `tool_call_update` updates, while other ACP agents nest it under `toolCall`.
+ * This extractor accepts both shapes and merges raw input/locations into a
+ * speakable tool name and summary.
+ */
+function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
+  const nested = asRecord(update["toolCall"]);
+  const toolCallId = firstNonEmptyString(
+    update["toolCallId"],
+    update["id"],
+    nested?.["toolCallId"],
+    nested?.["id"]
+  );
+  const status = firstNonEmptyString(update["status"], nested?.["status"]);
+  const kind = firstNonEmptyString(update["kind"], nested?.["kind"]);
+  const rawName = firstNonEmptyString(
+    update["name"],
+    update["toolName"],
+    nested?.["name"],
+    nested?.["toolName"]
+  );
+  const rawTitle = firstNonEmptyString(update["title"], nested?.["title"]);
+  const rawInput =
+    asRecord(update["rawInput"]) ??
+    asRecord(update["input"]) ??
+    asRecord(nested?.["rawInput"]) ??
+    asRecord(nested?.["input"]);
+
+  const locations = Array.isArray(update["locations"])
+    ? update["locations"]
+    : Array.isArray(nested?.["locations"])
+      ? nested["locations"]
+      : undefined;
+  const firstLocation = asRecord(locations?.[0]);
+  const firstLocationPath = firstNonEmptyString(firstLocation?.["path"]);
+
+  const normalizedTitle =
+    rawTitle !== undefined ? normalizeAcpToolTitle(rawTitle) : undefined;
+  let toolName = normalizedTitle?.toolName ?? rawName ?? kind;
+  if (toolName === undefined && rawTitle !== undefined && ACP_IDENTIFIER_PATTERN.test(rawTitle)) {
+    toolName = rawTitle;
+  }
+
+  const inputPreview =
+    rawTitle === undefined || rawTitle === rawName || rawTitle === kind
+      ? firstNonEmptyString(
+          rawInput?.["command"],
+          rawInput?.["filePath"],
+          rawInput?.["path"],
+          rawInput?.["pattern"],
+          rawInput?.["query"],
+          rawInput?.["url"],
+          firstLocationPath
+        )?.slice(0, 120)
+      : undefined;
+
+  let summary =
+    rawTitle !== undefined && rawTitle !== rawName
+      ? normalizedTitle?.summary
+      : undefined;
+  if (summary === undefined && toolName !== undefined && inputPreview !== undefined) {
+    summary = `${toolName}: ${inputPreview}`;
+  }
+  if (summary === undefined) {
+    summary = rawTitle ?? toolName ?? "Running tool";
+  }
+
+  return {
+    ...(toolCallId !== undefined ? { toolCallId } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(rawName !== undefined ? { rawName } : {}),
+    ...(rawTitle !== undefined ? { rawTitle } : {}),
+    ...(toolName !== undefined ? { toolName } : {}),
+    ...(inputPreview !== undefined ? { inputPreview } : {}),
+    summary,
+    hasExplicitMetadata:
+      rawTitle !== undefined ||
+      rawName !== undefined ||
+      kind !== undefined ||
+      inputPreview !== undefined,
+  };
+}
+
+const ACP_WRITE_TOOL_NAME_PATTERN =
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command)$/;
+
+function isWriteOrExecuteAcpTool(kind?: string, toolName?: string): boolean {
+  const normalizedKind = kind?.toLowerCase();
+  if (
+    normalizedKind === "edit" ||
+    normalizedKind === "write" ||
+    normalizedKind === "delete" ||
+    normalizedKind === "move" ||
+    normalizedKind === "execute"
+  ) {
+    return true;
+  }
+  return toolName !== undefined && ACP_WRITE_TOOL_NAME_PATTERN.test(toolName.toLowerCase());
 }
 
 function isSessionInOtherFolder(error: unknown, sessionId: string, cwd: string): boolean {
@@ -280,6 +405,15 @@ export class AcpDriver implements AgentDriver {
       }
     >();
     let cancelPromise: Promise<void> | null = null;
+    const toolCalls = new Map<
+      string,
+      {
+        toolName?: string;
+        kind?: string;
+        summary?: string;
+        emittedCount: number;
+      }
+    >();
 
     const emitOnce = (event: NormalizedEvent): void => {
       if (!settled && !cancelled) {
@@ -478,14 +612,84 @@ export class AcpDriver implements AgentDriver {
         return;
       }
       if (updateType === "tool_call" || updateType === "tool_call_update") {
-        const title = typeof update["title"] === "string" ? update["title"] : undefined;
-        const kind = typeof update["kind"] === "string" ? update["kind"] : undefined;
-        const normalized = title !== undefined ? normalizeAcpToolTitle(title) : undefined;
-        const toolName = normalized?.toolName ?? kind;
+        const info = extractAcpToolCallInfo(update);
+        const previous =
+          info.toolCallId !== undefined ? toolCalls.get(info.toolCallId) : undefined;
+        const effectiveToolName = info.toolName ?? previous?.toolName;
+        const effectiveKind = info.kind ?? previous?.kind;
+        const effectiveSummary =
+          (info.hasExplicitMetadata ? info.summary : undefined) ??
+          previous?.summary ??
+          "Running tool";
+
+        const saveState = (emittedCount: number): void => {
+          if (info.toolCallId === undefined) {
+            return;
+          }
+          toolCalls.set(info.toolCallId, {
+            ...(effectiveToolName !== undefined ? { toolName: effectiveToolName } : {}),
+            ...(effectiveKind !== undefined ? { kind: effectiveKind } : {}),
+            summary: effectiveSummary,
+            emittedCount,
+          });
+        };
+
+        // Completion/failure is a status transition, not a new tool step.
+        if (
+          updateType === "tool_call_update" &&
+          previous !== undefined &&
+          (info.status === "completed" ||
+            info.status === "failed" ||
+            info.status === "cancelled")
+        ) {
+          saveState(previous.emittedCount);
+          return;
+        }
+
+        // Ask for approval (and fail closed) before any write/execute tool can
+        // run in read-only mode. OpenCode 2.x does not emit
+        // session/request_permission for these tools by default.
+        if (
+          input.securityMode === "read-only" &&
+          isWriteOrExecuteAcpTool(effectiveKind, effectiveToolName)
+        ) {
+          saveState(previous?.emittedCount ?? 0);
+          emitOnce({
+            type: "needs_approval",
+            approvalId: info.toolCallId ?? "acp-readonly-violation",
+            summary: effectiveSummary,
+          });
+          settled = true;
+          void terminateChild(child);
+          return;
+        }
+
+        // A distinct toolCallId must increment tool_call_count at most once.
+        // Subsequent updates for the same call only merge metadata (e.g. the
+        // first in_progress update supplying a real title after a bare call).
+        if (updateType === "tool_call_update" && previous !== undefined) {
+          if (
+            previous.emittedCount > 0 &&
+            (!info.hasExplicitMetadata ||
+              (effectiveToolName === previous.toolName &&
+                effectiveSummary === previous.summary) ||
+              (effectiveToolName === previous.toolName &&
+                previous.summary !== undefined &&
+                previous.summary !== "Running tool") ||
+              (previous.toolName !== undefined &&
+                previous.summary !== undefined &&
+                previous.summary !== "Running tool"))
+          ) {
+            saveState(previous.emittedCount);
+            return;
+          }
+        }
+
+        saveState((previous?.emittedCount ?? 0) + 1);
         emitOnce({
           type: "progress",
-          ...(toolName !== undefined ? { toolName } : {}),
-          summary: normalized?.summary ?? title ?? "Running tool",
+          ...(effectiveToolName !== undefined ? { toolName: effectiveToolName } : {}),
+          summary: effectiveSummary,
         });
       }
     };

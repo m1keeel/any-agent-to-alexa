@@ -204,3 +204,141 @@ describe("AgentWorkspaceResolver", () => {
     store.close();
   });
 });
+
+describe("AgentWorkspaceResolver targetHint", () => {
+  function targetConfig(): ReturnType<typeof makeConfig> {
+    return makeConfig((input) => {
+      input["agents"] = {
+        claude: {
+          driver: "claude-code",
+          displayName: "Claude Code",
+          aliases: ["claude"],
+          enabled: true,
+          driverConfig: {},
+        },
+        opencode: {
+          driver: "opencode",
+          displayName: "OpenCode",
+          aliases: ["open code"],
+          enabled: true,
+          driverConfig: {},
+        },
+        hermes: {
+          driver: "hermes",
+          displayName: "Hermes",
+          aliases: ["hermes"],
+          enabled: true,
+          driverConfig: {},
+        },
+        codex: {
+          driver: "codex",
+          displayName: "Codex",
+          aliases: ["codex", "backend"],
+          enabled: true,
+          driverConfig: {},
+        },
+      };
+      input["workspaces"] = {
+        backend: {
+          path: "/tmp/backend",
+          displayName: "Backend API",
+          aliases: ["backend", "api"],
+          defaultAgentId: "opencode",
+          securityModeOverrides: {},
+        },
+        lab: {
+          path: "/tmp/lab",
+          displayName: "Voice Lab",
+          aliases: ["lab"],
+          defaultAgentId: "claude",
+          securityModeOverrides: {},
+        },
+        remoto: {
+          path: "/tmp/remoto",
+          displayName: "Remoto",
+          aliases: ["remoto"],
+          defaultAgentId: "claude",
+          securityModeOverrides: {},
+        },
+        escritura: {
+          path: "/tmp/escritura",
+          displayName: "Escritura",
+          aliases: ["escritura"],
+          defaultAgentId: "claude",
+          securityModeOverrides: {},
+        },
+      };
+    });
+  }
+
+  it.each([
+    ["claude", "claude", null],
+    ["open code", "opencode", null],
+    ["lab", "claude", "lab"],
+    ["remoto", "claude", "remoto"],
+    ["escritura", "claude", "escritura"],
+    ["proyecto lab", "claude", "lab"],
+    ["el proyecto remoto", "claude", "remoto"],
+    ["project backend", "opencode", "backend"],
+    ["workspace api", "opencode", "backend"],
+    ["agente claude", "claude", null],
+    ["el agente hermes", "hermes", null],
+    ["agent codex", "codex", null],
+    ["Claude en lab", "claude", "lab"],
+    ["OpenCode en el proyecto remoto", "opencode", "remoto"],
+    ["Claude in backend", "claude", "backend"],
+  ])("resolves %s", (targetHint, agentId, workspaceId) => {
+    const config = targetConfig();
+    const store = new SqliteStore(":memory:");
+    const resolver = new AgentWorkspaceResolver(config, store);
+    expect(resolver.resolve({ userId: "u1", targetHint })).toEqual({
+      ok: true,
+      agentId,
+      workspaceId,
+    });
+    store.close();
+  });
+
+  it("fails closed for ambiguous and unknown targets", () => {
+    const config = targetConfig();
+    const store = new SqliteStore(":memory:");
+    const resolver = new AgentWorkspaceResolver(config, store);
+
+    expect(resolver.resolve({ userId: "u1", targetHint: "backend" })).toEqual({
+      ok: false,
+      errorCode: "AMBIGUOUS_MATCH",
+    });
+    expect(resolver.resolve({ userId: "u1", targetHint: "spotify" })).toEqual({
+      ok: false,
+      errorCode: "AGENT_NOT_FOUND",
+    });
+    expect(resolver.resolve({ userId: "u1", targetHint: "proyecto nowhere" })).toEqual({
+      ok: false,
+      errorCode: "WORKSPACE_NOT_FOUND",
+    });
+    expect(resolver.resolve({ userId: "u1", targetHint: "agente spotify" })).toEqual({
+      ok: false,
+      errorCode: "AGENT_NOT_FOUND",
+    });
+    expect(resolver.resolve({ userId: "u1", targetHint: "Claude en nowhere" })).toEqual({
+      ok: false,
+      errorCode: "WORKSPACE_NOT_FOUND",
+    });
+    store.close();
+  });
+
+  it("keeps explicit agentHint/workspaceHint precedence over targetHint", () => {
+    const config = targetConfig();
+    const store = new SqliteStore(":memory:");
+    const resolver = new AgentWorkspaceResolver(config, store);
+    expect(
+      resolver.resolve({
+        userId: "u1",
+        agentHint: "hermes",
+        workspaceHint: "lab",
+        targetHint: "codex",
+      })
+    ).toEqual({ ok: true, agentId: "hermes", workspaceId: "lab" });
+    store.close();
+  });
+});

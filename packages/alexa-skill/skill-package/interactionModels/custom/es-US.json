@@ -1,0 +1,95 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "mi agente",
+      "intents": [
+        {
+          "name": "AskAgentIntent",
+          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "dile a {query}",
+            "pregúntale a {query}",
+            "pregunta {query}",
+            "revisa {query}"
+          ]
+        },
+        {
+          "name": "SwitchContextIntent",
+          "slots": [{ "name": "target", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "cambia a {target}",
+            "cambia al agente {target}",
+            "cambia al proyecto {target}",
+            "usa el proyecto {target}",
+            "usa el agente {target}",
+            "trabaja en {target}"
+          ]
+        },
+        {
+          "name": "StatusIntent",
+          "samples": [
+            "cómo va",
+            "cómo va la tarea",
+            "cómo va mi tarea",
+            "cuál es el estado",
+            "ya terminó",
+            "estado de la tarea",
+            "qué pasó con la tarea"
+          ]
+        },
+        {
+          "name": "ResultIntent",
+          "samples": [
+            "léeme el resultado",
+            "dime el resultado",
+            "cuál es el resultado",
+            "el resultado",
+            "qué respondió",
+            "qué dijo"
+          ]
+        },
+        {
+          "name": "CancelIntent",
+          "samples": ["cancela la tarea", "detén la tarea", "cancela el trabajo"]
+        },
+        {
+          "name": "NewConversationIntent",
+          "samples": [
+            "nueva conversación",
+            "empieza de nuevo",
+            "borra la conversación anterior",
+            "empecemos otra vez"
+          ]
+        },
+        {
+          "name": "ConfirmPinIntent",
+          "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
+          "samples": [
+            "confirmo con pin {pin}",
+            "pin {pin}",
+            "confirmo el pin {pin}",
+            "el pin es {pin}",
+            "código {pin}"
+          ]
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": []
+    }
+  }
+}
