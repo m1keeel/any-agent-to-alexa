@@ -8,6 +8,7 @@ import {
   type AgentDriver,
   type AskBridgeInput,
   type BridgeConfig,
+  type DriverRegistryPort,
   type JobRecord,
   type NormalizedEvent,
   type RunHandle,
@@ -39,6 +40,7 @@ async function waitFor(
 
 interface SetupOptions {
   driver: AgentDriver;
+  registry?: DriverRegistryPort;
   pin?: string;
   securityMode?: "read-only" | "confirm-write" | "auto";
   syncBudgetMs?: number;
@@ -77,7 +79,7 @@ function setup(options: SetupOptions): {
     config,
     store,
     resolver,
-    registry: { getDriver: () => options.driver },
+    registry: options.registry ?? { getDriver: () => options.driver },
   });
   stores.push(store);
   managers.push(manager);
@@ -220,6 +222,13 @@ describe("Pre-flight confirm-write approval", () => {
     expect(store.getJob(ask.jobId ?? "")?.status).toBe("cancelled");
     expect(store.getPendingApproval(ask.approvalId ?? "")?.status).toBe("rejected");
 
+    const lockedStatus = await manager.getStatus("u1", "en-US");
+    expect(lockedStatus.status).toBe("cancelled");
+    expect(lockedStatus.speechText).toBe(message("en-US", "pinLockedOut"));
+    const lockedResult = await manager.getResult("u1", "en-US");
+    expect(lockedResult.status).toBe("cancelled");
+    expect(lockedResult.speechText).toBe(message("en-US", "pinLockedOut"));
+
     const afterLockout = await manager.confirmPin({
       userId: "u1",
       locale: "en-US",
@@ -265,6 +274,13 @@ describe("Pre-flight confirm-write approval", () => {
     expect(store.getPendingApproval(approval.id)?.status).toBe("expired");
     expect(store.getJob(job.id)?.status).toBe("cancelled");
     expect(store.getJob(job.id)?.errorCode).toBe("APPROVAL_EXPIRED");
+
+    const status = await manager.getStatus("u1", "en-US", job.id);
+    expect(status.status).toBe("cancelled");
+    expect(status.speechText).toBe(message("en-US", "approvalExpired"));
+    const resultAfter = await manager.getResult("u1", "en-US", job.id);
+    expect(resultAfter.status).toBe("cancelled");
+    expect(resultAfter.speechText).toBe(message("en-US", "approvalExpired"));
   });
 
   it("reports no pending approval when nothing is waiting", async () => {
@@ -389,6 +405,51 @@ describe("Admin approval resolution", () => {
     expect(result.approval?.status).toBe("rejected");
     expect(result.job?.status).toBe("cancelled");
     expect(store.getPendingApproval(ask.approvalId ?? "")?.status).toBe("rejected");
+
+    const status = await manager.getStatus("u1", "en-US");
+    expect(status.speechText).toBe(message("en-US", "approvalRejected"));
+    const readResult = await manager.getResult("u1", "en-US");
+    expect(readResult.speechText).toBe(message("en-US", "approvalRejected"));
+  });
+
+  it("refuses to approve an approval whose TTL has already elapsed", async () => {
+    let starts = 0;
+    const driver = fakeDriver(async () => {
+      starts += 1;
+      return { cancel: async () => undefined };
+    });
+    const { manager, store } = setup({
+      driver,
+      pin: "1234",
+      securityMode: "confirm-write",
+    });
+
+    const job = makeJob({ id: "admin-expired-job" });
+    store.insertJob(job);
+    const approval = {
+      id: "admin-expired-approval",
+      jobId: job.id,
+      userId: "u1",
+      agentId: "claude",
+      workspaceId: null,
+      kind: "preflight" as const,
+      driverApprovalId: null,
+      summary: "old request",
+      status: "pending" as const,
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      resolvedAt: null,
+    };
+    store.insertPendingApproval(approval);
+
+    const result = await manager.resolveApprovalById(approval.id, true);
+    expect(result.found).toBe(true);
+    expect(result.resolved).toBe(false);
+    expect(result.approval?.status).toBe("expired");
+    expect(result.job?.status).toBe("cancelled");
+    expect(result.job?.errorCode).toBe("APPROVAL_EXPIRED");
+    expect(starts).toBe(0);
+    expect(store.listPendingApprovals({ status: "pending" })).toHaveLength(0);
   });
 
   it("approves a pre-flight approval and starts the driver without a PIN", async () => {
@@ -468,6 +529,59 @@ describe("Admin approval resolution", () => {
     expect(resolved.resolved).toBe(true);
     expect(approved).toBe(true);
     expect(store.getJob(ask.jobId ?? "")?.status).toBe("completed");
+  });
+});
+
+describe("Driver config errors", () => {
+  it("fails the job instead of leaving an orphan when getDriver throws", async () => {
+    const registry: DriverRegistryPort = {
+      getDriver() {
+        throw new Error("Invalid generic-cli driverConfig: argsTemplate is required");
+      },
+    };
+    const { manager, store } = setup({
+      driver: fakeDriver(async () => ({ cancel: async () => undefined })),
+      registry,
+    });
+
+    const result = await manager.ask({
+      userId: "u1",
+      locale: "en-US",
+      query: "run with a broken config",
+    });
+    expect(result.outcome).toBe("error");
+    expect(result.errorCode).toBe("DRIVER_CONFIG_INVALID");
+    const job = store.getJob(result.jobId ?? "");
+    expect(job?.status).toBe("failed");
+    expect(job?.errorCode).toBe("DRIVER_CONFIG_INVALID");
+    expect(job?.completedAt).not.toBeNull();
+  });
+
+  it("fails a pre-flight approval when getDriver throws during confirmation", async () => {
+    const registry: DriverRegistryPort = {
+      getDriver() {
+        throw new Error("Invalid generic-cli driverConfig: argsTemplate is required");
+      },
+    };
+    const { manager, store } = setup({
+      driver: fakeDriver(async () => ({ cancel: async () => undefined })),
+      registry,
+      pin: "1234",
+      securityMode: "confirm-write",
+    });
+
+    const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "write it" });
+    expect(ask.outcome).toBe("needs_approval");
+
+    const confirmation = await manager.confirmPin({
+      userId: "u1",
+      locale: "en-US",
+      pin: "1234",
+    });
+    expect(confirmation.outcome).toBe("error");
+    expect(confirmation.errorCode).toBe("DRIVER_CONFIG_INVALID");
+    expect(store.getJob(ask.jobId ?? "")?.status).toBe("failed");
+    expect(store.getJob(ask.jobId ?? "")?.errorCode).toBe("DRIVER_CONFIG_INVALID");
   });
 });
 

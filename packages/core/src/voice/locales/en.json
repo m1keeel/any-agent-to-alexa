@@ -39,6 +39,7 @@
     "pinLockedOut": "Too many incorrect PIN attempts. The task was cancelled and PIN confirmation is temporarily locked.",
     "noPendingApproval": "There is no pending action waiting for PIN confirmation.",
     "approvalExpired": "The confirmation window expired and the task was cancelled. Please ask again.",
+    "approvalRejected": "The write request was rejected and the task was cancelled.",
     "readOnlyWriteDenied": "The agent tried to perform a write action, which is blocked in read-only mode.",
     "statusNeedsApproval": "{agent} is waiting for your verbal PIN confirmation. Say: confirm with pin, followed by your code.",
     "progressiveWorking": "Asking {agent}, one moment.",

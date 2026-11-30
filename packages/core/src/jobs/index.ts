@@ -97,9 +97,11 @@ function errorSpeech(locale: string, code: string): string {
     case "APPROVAL_EXPIRED":
       return message(locale, "approvalExpired");
     case "APPROVAL_REJECTED":
-      return message(locale, "noPendingApproval");
+      return message(locale, "approvalRejected");
     case "READ_ONLY_WRITE_DENIED":
       return message(locale, "readOnlyWriteDenied");
+    case "DRIVER_CONFIG_INVALID":
+      return message(locale, "driverStartFailed");
     case "HERMES_BINARY_NOT_FOUND":
       return message(locale, "hermesBinaryNotFound");
     case "HERMES_VERSION_UNSUPPORTED":
@@ -373,7 +375,37 @@ export class JobManager implements BridgeGateway {
       detail: query.slice(0, 500),
     });
 
-    const driver = this.registry.getDriver(agent.driver, agent.driverConfig);
+    let driver: AgentDriver | undefined;
+    try {
+      driver = this.registry.getDriver(agent.driver, agent.driverConfig);
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.store.updateJob(jobId, {
+        status: "failed",
+        errorCode: "DRIVER_CONFIG_INVALID",
+        errorMessage: detail,
+        completedAt: nowIso(),
+      });
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: "AskAgentIntent",
+        agentId,
+        workspaceId,
+        jobId,
+        action: "job_failed",
+        securityMode,
+        outcome: "failed",
+        detail: `DRIVER_CONFIG_INVALID: ${detail}`.slice(0, 500),
+      });
+      return {
+        outcome: "error",
+        jobId,
+        errorCode: "DRIVER_CONFIG_INVALID",
+        agentId,
+        agentDisplayName,
+        speechText: errorSpeech(locale, "DRIVER_CONFIG_INVALID"),
+      };
+    }
     if (driver === undefined) {
       this.store.updateJob(jobId, {
         status: "failed",
@@ -637,6 +669,37 @@ export class JobManager implements BridgeGateway {
       return { found: true, resolved: false, approval, job };
     }
 
+    // Approval TTL is lazy: a row can still be "pending" long after its
+    // expiresAt. Never let the Admin API bypass the confirmation window.
+    if (Date.parse(approval.expiresAt) <= Date.now()) {
+      this.store.updatePendingApprovalStatus(approval.id, "expired");
+      this.respondHeldApproval(approval, false);
+      if (job !== null && !isTerminal(job.status)) {
+        await this.cancelJobWithCode(
+          job,
+          "AdminApi",
+          "APPROVAL_EXPIRED",
+          "Approval window expired"
+        );
+      }
+      this.store.insertAuditLog({
+        userId: approval.userId,
+        intentName: "AdminApi",
+        agentId: approval.agentId,
+        workspaceId: approval.workspaceId,
+        jobId: approval.jobId,
+        action: "approval_expired",
+        outcome: "expired",
+        detail: approval.id,
+      });
+      return {
+        found: true,
+        resolved: false,
+        approval: this.store.getPendingApproval(approvalId) ?? approval,
+        job: this.store.getJob(approval.jobId),
+      };
+    }
+
     if (!approved) {
       this.store.updatePendingApprovalStatus(approval.id, "rejected");
       this.respondHeldApproval(approval, false);
@@ -746,7 +809,35 @@ export class JobManager implements BridgeGateway {
           speechText: errorSpeech(locale, "AGENT_NOT_FOUND"),
         };
       }
-      const driver = this.registry.getDriver(agent.driver, agent.driverConfig);
+      let driver: AgentDriver | undefined;
+      try {
+        driver = this.registry.getDriver(agent.driver, agent.driverConfig);
+      } catch (error) {
+        const detail = (error as Error).message;
+        this.store.updateJob(job.id, {
+          status: "failed",
+          errorCode: "DRIVER_CONFIG_INVALID",
+          errorMessage: detail,
+          completedAt: nowIso(),
+        });
+        this.store.insertAuditLog({
+          userId: job.userId,
+          intentName,
+          agentId: job.agentId,
+          workspaceId: job.workspaceId,
+          jobId: job.id,
+          action: "job_failed",
+          securityMode: job.securityMode,
+          outcome: "failed",
+          detail: `DRIVER_CONFIG_INVALID: ${detail}`.slice(0, 500),
+        });
+        return {
+          outcome: "error",
+          jobId: job.id,
+          errorCode: "DRIVER_CONFIG_INVALID",
+          speechText: errorSpeech(locale, "DRIVER_CONFIG_INVALID"),
+        };
+      }
       if (driver === undefined) {
         this.store.updateJob(job.id, {
           status: "failed",
@@ -1227,12 +1318,7 @@ export class JobManager implements BridgeGateway {
         ...base,
         outcome: "error",
         errorCode: latest.errorCode ?? "JOB_CANCELLED",
-        speechText:
-          latest.errorCode === "APPROVAL_EXPIRED"
-            ? message(locale, "approvalExpired")
-            : latest.errorCode === "PIN_LOCKED_OUT"
-              ? message(locale, "pinLockedOut")
-              : message(locale, "cancelled"),
+        speechText: this.cancelledSpeech(latest, locale),
       };
     }
     if (latest.status === "needs_approval") {
@@ -1380,6 +1466,24 @@ export class JobManager implements BridgeGateway {
     return message(locale, "working");
   }
 
+  /**
+   * Cancellation speech keeps the specific reason (expired approval, PIN
+   * lockout, admin rejection) while falling back to the generic message for a
+   * user-requested cancel.
+   */
+  private cancelledSpeech(job: JobRecord, locale: string): string {
+    switch (job.errorCode) {
+      case "APPROVAL_EXPIRED":
+        return message(locale, "approvalExpired");
+      case "APPROVAL_REJECTED":
+        return message(locale, "approvalRejected");
+      case "PIN_LOCKED_OUT":
+        return message(locale, "pinLockedOut");
+      default:
+        return message(locale, "cancelled");
+    }
+  }
+
   async getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult> {
     const effectiveLocale = locale || this.config.alexa.defaultLocale;
     const job = this.resolveJob(userId, jobId);
@@ -1438,7 +1542,7 @@ export class JobManager implements BridgeGateway {
         break;
       }
       case "cancelled": {
-        result.speechText = message(effectiveLocale, "cancelled");
+        result.speechText = this.cancelledSpeech(job, effectiveLocale);
         break;
       }
     }
@@ -1504,7 +1608,7 @@ export class JobManager implements BridgeGateway {
       status: job.status,
       speechText:
         job.status === "cancelled"
-          ? message(effectiveLocale, "cancelled")
+          ? this.cancelledSpeech(job, effectiveLocale)
           : job.errorCode !== null
             ? errorSpeech(effectiveLocale, job.errorCode)
             : message(effectiveLocale, "failed"),
