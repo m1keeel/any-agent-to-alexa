@@ -180,6 +180,18 @@ export interface ConversationResetResult {
 export interface BridgeGateway {
   ask(input: AskBridgeInput): Promise<AskBridgeResult>;
   confirmPin(input: ConfirmPinInput): Promise<ConfirmPinResult>;
+  /**
+   * Optional loopback-admin surface. Implementations that expose approvals
+   * through HTTP may also expose them in-process.
+   */
+  resolveApproval?(
+    approvalId: string,
+    approved: boolean
+  ): Promise<ResolveApprovalResult>;
+  listApprovals?(options?: {
+    status?: ApprovalStatus;
+    limit?: number;
+  }): PendingApprovalRecord[];
   switchContext(input: SwitchContextInput): Promise<SwitchContextResult>;
   getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;
   getResult(userId: string, locale: string, jobId?: string): Promise<JobStatusResult>;

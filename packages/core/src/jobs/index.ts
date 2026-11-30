@@ -3,6 +3,7 @@ import type { BridgeConfig } from "../config/index.js";
 import type {
   AgentDriver,
   AgentHintParseResult,
+  ApprovalStatus,
   AskBridgeInput,
   AskBridgeResult,
   BridgeGateway,
@@ -607,6 +608,21 @@ export class JobManager implements BridgeGateway {
   // -------------------------------------------------------------------------
   // Admin API approval resolution
   // -------------------------------------------------------------------------
+
+  /** In-process alias for `resolveApprovalById` (optional gateway surface). */
+  async resolveApproval(
+    approvalId: string,
+    approved: boolean
+  ): Promise<ResolveApprovalResult> {
+    return await this.resolveApprovalById(approvalId, approved);
+  }
+
+  /** Lists persisted approvals (optional gateway surface). */
+  listApprovals(
+    options: { status?: ApprovalStatus; limit?: number } = {}
+  ): PendingApprovalRecord[] {
+    return this.store.listPendingApprovals(options);
+  }
 
   async resolveApprovalById(
     approvalId: string,
