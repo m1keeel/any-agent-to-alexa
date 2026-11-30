@@ -50,7 +50,13 @@
         {
           "name": "ConfirmPinIntent",
           "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
-          "samples": ["confirmo con pin {pin}", "pin {pin}", "confirmo el pin {pin}"]
+          "samples": [
+            "confirmo con pin {pin}",
+            "pin {pin}",
+            "confirmo el pin {pin}",
+            "el pin es {pin}",
+            "código {pin}"
+          ]
         },
         {
           "name": "AMAZON.HelpIntent",
@@ -77,6 +83,9 @@
             { "name": { "value": "opencode" } },
             { "name": { "value": "acp" } },
             { "name": { "value": "hermes" } },
+            { "name": { "value": "codex" } },
+            { "name": { "value": "openclaw" } },
+            { "name": { "value": "http" } },
             { "name": { "value": "agente" } }
           ]
         },

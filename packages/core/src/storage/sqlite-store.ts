@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  ApprovalStatus,
   AuditLogInput,
   JobRecord,
   JobStatus,
@@ -87,6 +88,25 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
 `;
 
+const SCHEMA_V2 = `
+ALTER TABLE jobs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE pending_approvals ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_approvals ADD COLUMN workspace_id TEXT;
+ALTER TABLE pending_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'preflight';
+ALTER TABLE pending_approvals ADD COLUMN driver_approval_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_pending_approvals_user_status
+  ON pending_approvals(user_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS pin_attempts (
+  user_id TEXT PRIMARY KEY,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT,
+  updated_at TEXT NOT NULL
+);
+`;
+
 export interface ListJobsOptions {
   limit?: number;
   status?: JobStatus;
@@ -124,6 +144,7 @@ function rowToJob(row: Record<string, unknown>): JobRecord {
     status: String(row["status"]) as JobStatus,
     progressSummary: text(row["progress_summary"]),
     lastToolName: text(row["last_tool_name"]),
+    toolCallCount: Number(row["tool_call_count"] ?? 0),
     rawResult: text(row["raw_result"]),
     spokenResult: text(row["spoken_result"]),
     errorCode: text(row["error_code"]),
@@ -131,6 +152,24 @@ function rowToJob(row: Record<string, unknown>): JobRecord {
     createdAt: String(row["created_at"]),
     updatedAt: String(row["updated_at"]),
     completedAt: text(row["completed_at"]),
+  };
+}
+
+function rowToApproval(row: Record<string, unknown>): PendingApprovalRecord {
+  const kind = String(row["kind"] ?? "preflight");
+  return {
+    id: String(row["id"]),
+    jobId: String(row["job_id"]),
+    userId: String(row["user_id"]),
+    agentId: String(row["agent_id"] ?? ""),
+    workspaceId: text(row["workspace_id"]),
+    kind: kind === "midrun" ? "midrun" : "preflight",
+    driverApprovalId: text(row["driver_approval_id"]),
+    summary: String(row["summary"]),
+    status: String(row["status"] ?? "pending") as ApprovalStatus,
+    expiresAt: String(row["expires_at"]),
+    createdAt: String(row["created_at"]),
+    resolvedAt: text(row["resolved_at"]),
   };
 }
 
@@ -174,6 +213,16 @@ export class SqliteStore {
           .prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
           .run(1, this.now());
       }
+
+      const v2 = this.db
+        .prepare("SELECT version FROM schema_migrations WHERE version = 2")
+        .get();
+      if (v2 === undefined) {
+        this.db.exec(SCHEMA_V2);
+        this.db
+          .prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+          .run(2, this.now());
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -183,10 +232,19 @@ export class SqliteStore {
 
   /**
    * Startup crash recovery: any job left queued/running/needs_approval by a
-   * previous daemon process is marked as failed (`DAEMON_RESTARTED`).
+   * previous daemon process is marked as failed (`DAEMON_RESTARTED`) and any
+   * dangling pending approval is cancelled.
    */
   recoverInterruptedJobs(): number {
     const now = this.now();
+    this.db
+      .prepare(
+        `UPDATE pending_approvals
+            SET status = 'cancelled',
+                resolved_at = ?
+          WHERE status = 'pending'`
+      )
+      .run(now);
     const result = this.db
       .prepare(
         `UPDATE jobs
@@ -215,9 +273,10 @@ export class SqliteStore {
       .prepare(
         `INSERT INTO jobs (
            id, user_id, agent_id, workspace_id, external_session_id, prompt,
-           security_mode, status, progress_summary, last_tool_name, raw_result,
-           spoken_result, error_code, error_message, created_at, updated_at, completed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           security_mode, status, progress_summary, last_tool_name, tool_call_count,
+           raw_result, spoken_result, error_code, error_message, created_at, updated_at,
+           completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         job.id,
@@ -230,6 +289,7 @@ export class SqliteStore {
         job.status,
         job.progressSummary,
         job.lastToolName,
+        job.toolCallCount,
         job.rawResult,
         job.spokenResult,
         job.errorCode,
@@ -296,6 +356,7 @@ export class SqliteStore {
         | "externalSessionId"
         | "progressSummary"
         | "lastToolName"
+        | "toolCallCount"
         | "rawResult"
         | "spokenResult"
         | "errorCode"
@@ -309,6 +370,7 @@ export class SqliteStore {
       externalSessionId: "external_session_id",
       progressSummary: "progress_summary",
       lastToolName: "last_tool_name",
+      toolCallCount: "tool_call_count",
       rawResult: "raw_result",
       spokenResult: "spoken_result",
       errorCode: "error_code",
@@ -316,7 +378,7 @@ export class SqliteStore {
       completedAt: "completed_at",
     };
     const assignments: string[] = [];
-    const values: (string | null)[] = [];
+    const values: (string | number | null)[] = [];
     for (const [key, column] of Object.entries(columns) as [
       keyof typeof columns,
       string,
@@ -343,6 +405,27 @@ export class SqliteStore {
           WHERE id = ?`
       )
       .run(summary, toolName ?? null, this.now(), jobId);
+  }
+
+  /**
+   * Records a tool/step progress event, incrementing the persisted counter and
+   * returning the new total so voice narration can include the step count.
+   */
+  incrementJobToolProgress(jobId: string, summary: string, toolName?: string): number {
+    this.db
+      .prepare(
+        `UPDATE jobs
+            SET tool_call_count = tool_call_count + 1,
+                progress_summary = ?,
+                last_tool_name = ?,
+                updated_at = ?
+          WHERE id = ?`
+      )
+      .run(summary, toolName ?? null, this.now(), jobId);
+    const row = this.db
+      .prepare("SELECT tool_call_count FROM jobs WHERE id = ?")
+      .get(jobId);
+    return Number(row?.["tool_call_count"] ?? 0);
   }
 
   updateJobSessionId(jobId: string, externalSessionId: string): void {
@@ -478,19 +561,25 @@ export class SqliteStore {
   }
 
   // -------------------------------------------------------------------------
-  // Pending approvals (Phase 2 table kept ready; Phase 1 fails closed)
+  // Pending approvals
   // -------------------------------------------------------------------------
 
   insertPendingApproval(approval: PendingApprovalRecord): void {
     this.db
       .prepare(
-        `INSERT INTO pending_approvals (id, job_id, user_id, summary, status, expires_at, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO pending_approvals (
+           id, job_id, user_id, agent_id, workspace_id, kind, driver_approval_id,
+           summary, status, expires_at, created_at, resolved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         approval.id,
         approval.jobId,
         approval.userId,
+        approval.agentId,
+        approval.workspaceId,
+        approval.kind,
+        approval.driverApprovalId,
         approval.summary,
         approval.status,
         approval.expiresAt,
@@ -503,19 +592,156 @@ export class SqliteStore {
     const row = this.db
       .prepare("SELECT * FROM pending_approvals WHERE id = ?")
       .get(approvalId);
+    return row === undefined ? null : rowToApproval(row);
+  }
+
+  findLatestPendingApprovalForUser(userId: string): PendingApprovalRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM pending_approvals
+          WHERE user_id = ? AND status = 'pending'
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 1`
+      )
+      .get(userId);
+    return row === undefined ? null : rowToApproval(row);
+  }
+
+  findLatestPendingApprovalForJob(jobId: string): PendingApprovalRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM pending_approvals
+          WHERE job_id = ? AND status = 'pending'
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 1`
+      )
+      .get(jobId);
+    return row === undefined ? null : rowToApproval(row);
+  }
+
+  listPendingApprovals(
+    options: { status?: ApprovalStatus; limit?: number } = {}
+  ): PendingApprovalRecord[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
+    const rows =
+      options.status !== undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM pending_approvals
+                WHERE status = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?`
+            )
+            .all(options.status, limit)
+        : this.db
+            .prepare(
+              `SELECT * FROM pending_approvals
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?`
+            )
+            .all(limit);
+    return rows.map((row) => rowToApproval(row));
+  }
+
+  updatePendingApprovalStatus(
+    id: string,
+    status: ApprovalStatus,
+    resolvedAt?: string
+  ): void {
+    this.db
+      .prepare("UPDATE pending_approvals SET status = ?, resolved_at = ? WHERE id = ?")
+      .run(status, resolvedAt ?? this.now(), id);
+  }
+
+  cancelPendingApprovalsForJob(jobId: string): number {
+    const result = this.db
+      .prepare(
+        `UPDATE pending_approvals
+            SET status = 'cancelled', resolved_at = ?
+          WHERE job_id = ? AND status = 'pending'`
+      )
+      .run(this.now(), jobId);
+    return Number(result.changes);
+  }
+
+  // -------------------------------------------------------------------------
+  // PIN attempt tracking & lockout
+  // -------------------------------------------------------------------------
+
+  getPinAttemptState(userId: string): {
+    failedAttempts: number;
+    lockedUntil: string | null;
+  } {
+    const row = this.db
+      .prepare(
+        "SELECT failed_attempts, locked_until FROM pin_attempts WHERE user_id = ?"
+      )
+      .get(userId);
     if (row === undefined) {
-      return null;
+      return { failedAttempts: 0, lockedUntil: null };
+    }
+
+    const lockedUntil = text(row["locked_until"]);
+    if (lockedUntil !== null) {
+      const until = Date.parse(lockedUntil);
+      // An expired lockout starts a fresh attempt window without a timer.
+      if (!Number.isFinite(until) || until <= Date.parse(this.now())) {
+        this.resetPinAttempts(userId);
+        return { failedAttempts: 0, lockedUntil: null };
+      }
     }
     return {
-      id: String(row["id"]),
-      jobId: String(row["job_id"]),
-      userId: String(row["user_id"]),
-      summary: String(row["summary"]),
-      status: String(row["status"]),
-      expiresAt: String(row["expires_at"]),
-      createdAt: String(row["created_at"]),
-      resolvedAt: text(row["resolved_at"]),
+      failedAttempts: Number(row["failed_attempts"] ?? 0),
+      lockedUntil,
     };
+  }
+
+  recordPinFailure(
+    userId: string,
+    maxAttempts: number,
+    lockoutDurationMs: number
+  ): {
+    failedAttempts: number;
+    lockedOut: boolean;
+    lockedUntil: string | null;
+    remainingAttempts: number;
+  } {
+    const current = this.getPinAttemptState(userId);
+    if (current.lockedUntil !== null) {
+      return {
+        failedAttempts: current.failedAttempts,
+        lockedOut: true,
+        lockedUntil: current.lockedUntil,
+        remainingAttempts: 0,
+      };
+    }
+
+    const failedAttempts = current.failedAttempts + 1;
+    const lockedOut = failedAttempts >= maxAttempts;
+    const lockedUntil = lockedOut
+      ? new Date(Date.parse(this.now()) + lockoutDurationMs).toISOString()
+      : null;
+    this.db
+      .prepare(
+        `INSERT INTO pin_attempts (user_id, failed_attempts, locked_until, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (user_id)
+         DO UPDATE SET failed_attempts = excluded.failed_attempts,
+                       locked_until = excluded.locked_until,
+                       updated_at = excluded.updated_at`
+      )
+      .run(userId, lockedOut ? maxAttempts : failedAttempts, lockedUntil, this.now());
+
+    return {
+      failedAttempts: lockedOut ? maxAttempts : failedAttempts,
+      lockedOut,
+      lockedUntil,
+      remainingAttempts: lockedOut ? 0 : Math.max(0, maxAttempts - failedAttempts),
+    };
+  }
+
+  resetPinAttempts(userId: string): void {
+    this.db.prepare("DELETE FROM pin_attempts WHERE user_id = ?").run(userId);
   }
 
   // -------------------------------------------------------------------------

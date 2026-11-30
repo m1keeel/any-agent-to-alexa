@@ -43,6 +43,8 @@ export const OpenCodeConfigSchema = z.object({
   env: z.record(z.string()).optional(),
   /** ACP initialize timeout for 2.x launches and healthchecks. */
   acpInitTimeoutMs: z.number().int().positive().default(10000),
+  /** Hold 1.x write permissions for a mid-run verbal PIN. */
+  requireMidRunPin: z.boolean().default(false),
 });
 
 export type OpenCodeConfig = z.infer<typeof OpenCodeConfigSchema>;
@@ -136,6 +138,7 @@ export class OpenCodeDriver implements AgentDriver {
       args: ["acp"],
       env: this.acpEnv(config),
       initTimeoutMs: config.acpInitTimeoutMs,
+      requireMidRunPin: config.requireMidRunPin,
     };
   }
 
@@ -251,6 +254,7 @@ export class OpenCodeDriver implements AgentDriver {
     let settled = false;
     let cancelled = false;
     let sessionId = input.externalSessionId;
+    const pendingPermissions = new Set<string>();
 
     const emitOnce = (event: NormalizedEvent): void => {
       if (!settled && !cancelled) {
@@ -395,8 +399,21 @@ export class OpenCodeDriver implements AgentDriver {
         await postPermission(permissionId, true);
         return;
       }
-      await postPermission(permissionId, false);
-      emitOnce({ type: "needs_approval", approvalId: permissionId, summary: title });
+      if (input.securityMode === "read-only") {
+        // Reject the subprocess immediately and let JobManager fail closed.
+        pendingPermissions.add(permissionId);
+        await postPermission(permissionId, false);
+        emitOnce({ type: "needs_approval", approvalId: permissionId, summary: title });
+        return;
+      }
+      // confirm-write: the pre-flight PIN already authorized the turn. Holding
+      // for a second PIN is opt-in through requireMidRunPin.
+      if (config.requireMidRunPin) {
+        pendingPermissions.add(permissionId);
+        emitOnce({ type: "needs_approval", approvalId: permissionId, summary: title });
+        return;
+      }
+      await postPermission(permissionId, true);
     };
 
     const handleEvent = async (payload: JsonRecord): Promise<void> => {
@@ -462,6 +479,7 @@ export class OpenCodeDriver implements AgentDriver {
         if (settled || cancelled) {
           return;
         }
+        pendingPermissions.clear();
         emitOnce({ type: "completed", rawText: assembledText() });
         settled = true;
         sseAbort.abort();
@@ -469,6 +487,7 @@ export class OpenCodeDriver implements AgentDriver {
       }
 
       if (type === "session.error") {
+        pendingPermissions.clear();
         const errorValue = properties["error"];
         const errorRecord = asRecord(errorValue);
         const message =
@@ -595,6 +614,10 @@ export class OpenCodeDriver implements AgentDriver {
         cancelled = true;
         sseAbort.abort();
         cancelPromise = (async () => {
+          for (const permissionId of [...pendingPermissions]) {
+            pendingPermissions.delete(permissionId);
+            await postPermission(permissionId, false);
+          }
           try {
             await this.fetchImpl(
               `${baseUrl}/session/${encodeURIComponent(activeSessionId)}/abort`,
@@ -610,6 +633,10 @@ export class OpenCodeDriver implements AgentDriver {
           settled = true;
         })();
         return cancelPromise;
+      },
+      respondApproval: async (approvalId: string, approved: boolean): Promise<void> => {
+        pendingPermissions.delete(approvalId);
+        await postPermission(approvalId, approved);
       },
     };
 

@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  PIN_FORMAT_REGEX,
   PolicyEngine,
   PolicyError,
-  assertPhase1PolicyAllowed,
+  hashPin,
   resolveEffectiveSecurityMode,
+  verifyPin,
 } from "../src/index.js";
 import { makeConfig } from "./helpers.js";
 
-function policyConfig(): ReturnType<typeof makeConfig> {
+function policyConfig(options: { pin?: string } = {}): ReturnType<typeof makeConfig> {
   return makeConfig((input) => {
     input["defaults"] = { securityMode: "read-only" };
     input["agents"] = {
@@ -43,6 +45,9 @@ function policyConfig(): ReturnType<typeof makeConfig> {
         securityModeOverrides: { reader: "auto", auto: "confirm-write" },
       },
     };
+    if (options.pin !== undefined) {
+      input["security"] = hashPin(options.pin);
+    }
   });
 }
 
@@ -63,22 +68,69 @@ describe("PolicyEngine", () => {
     expect(resolveEffectiveSecurityMode(config, "claude", null)).toBe("read-only");
   });
 
-  it("allows read-only and auto", () => {
-    expect(() => assertPhase1PolicyAllowed("read-only")).not.toThrow();
-    expect(() => assertPhase1PolicyAllowed("auto")).not.toThrow();
+  it("allows read-only, confirm-write and auto in Phase 2", () => {
+    const engine = new PolicyEngine(policyConfig({ pin: "1234" }));
+    expect(engine.isAllowed("read-only")).toBe(true);
+    expect(engine.isAllowed("confirm-write")).toBe(true);
+    expect(engine.isAllowed("auto")).toBe(true);
+  });
+});
+
+describe("PIN hashing", () => {
+  it("accepts 4 to 8 digits and rejects other formats", () => {
+    expect(PIN_FORMAT_REGEX.test("1234")).toBe(true);
+    expect(PIN_FORMAT_REGEX.test("12345678")).toBe(true);
+    expect(PIN_FORMAT_REGEX.test("123")).toBe(false);
+    expect(PIN_FORMAT_REGEX.test("123456789")).toBe(false);
+    expect(PIN_FORMAT_REGEX.test("12a4")).toBe(false);
+    expect(PIN_FORMAT_REGEX.test(" 1234 ")).toBe(false);
   });
 
-  it("fails closed for confirm-write in Phase 1", () => {
+  it("hashes with a random salt and verifies only the right PIN", () => {
+    const first = hashPin("4321");
+    const second = hashPin("4321");
+    expect(first.pinHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.pinSalt).toMatch(/^[0-9a-f]{32}$/);
+    expect(second.pinSalt).not.toBe(first.pinSalt);
+    expect(second.pinHash).not.toBe(first.pinHash);
+
+    expect(verifyPin("4321", first.pinHash, first.pinSalt)).toBe(true);
+    expect(verifyPin(" 4321 ", first.pinHash, first.pinSalt)).toBe(true);
+    expect(verifyPin("1234", first.pinHash, first.pinSalt)).toBe(false);
+    expect(verifyPin("12", first.pinHash, first.pinSalt)).toBe(false);
+    expect(verifyPin("4321", "not-hex", first.pinSalt)).toBe(false);
+  });
+
+  it("uses an explicitly supplied salt deterministically", () => {
+    const salt = "00".repeat(16);
+    const a = hashPin("9876", salt);
+    const b = hashPin("9876", salt);
+    expect(a).toEqual(b);
+  });
+
+  it("throws PIN_INVALID_FORMAT for invalid PINs", () => {
     try {
-      assertPhase1PolicyAllowed("confirm-write");
-      expect.unreachable("expected confirm-write to fail");
+      hashPin("12");
+      expect.unreachable("expected invalid PIN to throw");
     } catch (error) {
       expect(error).toBeInstanceOf(PolicyError);
-      expect((error as PolicyError).code).toBe("POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1");
-      expect((error as PolicyError).message).toContain("Phase 2");
+      expect((error as PolicyError).code).toBe("PIN_INVALID_FORMAT");
     }
-    const engine = new PolicyEngine(policyConfig());
-    expect(engine.isAllowed("confirm-write")).toBe(false);
-    expect(() => engine.assertAllowed("confirm-write")).toThrow(PolicyError);
+  });
+});
+
+describe("PolicyEngine PIN helpers", () => {
+  it("reports whether a PIN is configured", () => {
+    expect(new PolicyEngine(policyConfig()).hasConfiguredPin()).toBe(false);
+    expect(new PolicyEngine(policyConfig({ pin: "1234" })).hasConfiguredPin()).toBe(true);
+  });
+
+  it("verifies the configured user PIN and fails closed without one", () => {
+    const withPin = new PolicyEngine(policyConfig({ pin: "2468" }));
+    expect(withPin.verifyUserPin("2468")).toBe(true);
+    expect(withPin.verifyUserPin("1357")).toBe(false);
+
+    const withoutPin = new PolicyEngine(policyConfig());
+    expect(withoutPin.verifyUserPin("2468")).toBe(false);
   });
 });

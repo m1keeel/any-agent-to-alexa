@@ -14,9 +14,10 @@ import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { SqliteStore, type JobRecord } from "@any-agent-alexa/core";
+import { SqliteStore, hashPin, verifyPin, type JobRecord } from "@any-agent-alexa/core";
 import { runInit } from "../src/commands/init.js";
 import { runStart } from "../src/commands/start.js";
+import { runSetPin } from "../src/commands/set-pin.js";
 import { diagnose, runDoctor } from "../src/commands/doctor.js";
 
 const dirs: string[] = [];
@@ -61,6 +62,9 @@ function writeCliConfig(
     securityMode?: string;
     serverPort?: number;
     localPort?: number;
+    pin?: string;
+    driver?: "generic-cli" | "hermes";
+    driverConfig?: Record<string, unknown>;
   } = {}
 ): string {
   const dbPath = join(dir, "bridge.db");
@@ -76,13 +80,14 @@ function writeCliConfig(
     },
     storage: { dbPath },
     defaults: { agentId: "claude", securityMode: options.securityMode ?? "read-only" },
+    ...(options.pin !== undefined ? { security: hashPin(options.pin) } : {}),
     agents: {
       claude: {
-        driver: "generic-cli",
+        driver: options.driver ?? "generic-cli",
         displayName: "Claude",
         aliases: ["claude"],
         enabled: true,
-        driverConfig: {
+        driverConfig: options.driverConfig ?? {
           command: options.command ?? process.execPath,
           argsTemplate: ["{{prompt}}"],
         },
@@ -205,10 +210,144 @@ describe("any-agent-alexa init", () => {
       nonInteractive: true,
       appId: "app",
       userId: "user",
-      agent: "codex",
+      agent: "bogus",
       log: () => undefined,
     });
     expect(code).toBe(1);
+  });
+
+  it("configures the Phase 2 codex driver with a hashed PIN", async () => {
+    const dir = tempDir();
+    const configPath = join(dir, "config.json");
+    const code = await runInit({
+      configPath,
+      nonInteractive: true,
+      appId: "amzn1.ask.skill.test",
+      userId: "amzn1.ask.account.test",
+      agent: "codex",
+      pin: "1234",
+      log: () => undefined,
+    });
+    expect(code).toBe(0);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      agents: Record<string, { driver: string; displayName: string }>;
+      security: { pinHash?: string; pinSalt?: string };
+    };
+    expect(config.agents["codex"]?.driver).toBe("codex");
+    expect(config.agents["codex"]?.displayName).toBe("Codex");
+    expect(config.security.pinHash).toBeDefined();
+    expect(config.security.pinSalt).toBeDefined();
+    expect(verifyPin("1234", config.security.pinHash ?? "", config.security.pinSalt ?? "")).toBe(
+      true
+    );
+  });
+
+  it("configures the http-agent (OpenClaw) template", async () => {
+    const dir = tempDir();
+    const configPath = join(dir, "config.json");
+    expect(
+      await runInit({
+        configPath,
+        nonInteractive: true,
+        appId: "app",
+        userId: "user",
+        agent: "http-agent",
+        log: () => undefined,
+      })
+    ).toBe(0);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      agents: Record<string, { driver: string; driverConfig: Record<string, string> }>;
+    };
+    expect(config.agents["http-agent"]?.driver).toBe("http-agent");
+    expect(config.agents["http-agent"]?.driverConfig["mode"]).toBe("webhook");
+  });
+
+  it("rejects an invalid --pin", async () => {
+    const dir = tempDir();
+    const configPath = join(dir, "config.json");
+    const lines: string[] = [];
+    const code = await runInit({
+      configPath,
+      nonInteractive: true,
+      appId: "app",
+      userId: "user",
+      agent: "codex",
+      pin: "12",
+      log: (line) => lines.push(line),
+    });
+    expect(code).toBe(1);
+    expect(existsSync(configPath)).toBe(false);
+    expect(lines.join(" ")).toContain("4 to 8");
+  });
+});
+
+describe("any-agent-alexa set-pin", () => {
+  it("stores only a salted scrypt hash with 0600 permissions", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir);
+    const code = await runSetPin({
+      configPath,
+      pin: "4321",
+      log: () => undefined,
+    });
+    expect(code).toBe(0);
+    expect(fileMode(configPath)).toBe(0o600);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      security: { pinHash?: string; pinSalt?: string; approvalTtlMs?: number };
+      alexa: { applicationId: string };
+    };
+    expect(config.alexa.applicationId).toBe("amzn1.ask.skill.test");
+    expect(config.security.pinHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(config.security.pinSalt).toMatch(/^[0-9a-f]{32}$/);
+    expect(config.security.approvalTtlMs).toBeUndefined();
+    expect(verifyPin("4321", config.security.pinHash ?? "", config.security.pinSalt ?? "")).toBe(
+      true
+    );
+    expect(verifyPin("1234", config.security.pinHash ?? "", config.security.pinSalt ?? "")).toBe(
+      false
+    );
+  });
+
+  it("clears the PIN without disturbing other config", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir, { pin: "1234" });
+    expect(await runSetPin({ configPath, clear: true, log: () => undefined })).toBe(0);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      security?: { pinHash?: string; pinSalt?: string };
+      alexa: { applicationId: string };
+    };
+    expect(config.alexa.applicationId).toBe("amzn1.ask.skill.test");
+    expect(config.security?.pinHash).toBeUndefined();
+    expect(config.security?.pinSalt).toBeUndefined();
+  });
+
+  it("rejects invalid PINs and missing config files", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir);
+    const before = readFileSync(configPath, "utf8");
+    expect(await runSetPin({ configPath, pin: "abc", log: () => undefined })).toBe(1);
+    expect(await runSetPin({ configPath, pin: "123", log: () => undefined })).toBe(1);
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+    expect(
+      await runSetPin({ configPath: join(dir, "missing.json"), pin: "1234", log: () => undefined })
+    ).toBe(1);
+  });
+
+  it("uses an injectable interactive prompt", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir);
+    const code = await runSetPin({
+      configPath,
+      log: () => undefined,
+      prompt: async () => "9876",
+    });
+    expect(code).toBe(0);
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+      security: { pinHash?: string; pinSalt?: string };
+    };
+    expect(verifyPin("9876", config.security.pinHash ?? "", config.security.pinSalt ?? "")).toBe(
+      true
+    );
   });
 });
 
@@ -350,6 +489,7 @@ describe("any-agent-alexa doctor", () => {
       status: "running",
       progressSummary: null,
       lastToolName: null,
+      toolCallCount: 0,
       rawResult: null,
       spokenResult: null,
       errorCode: null,
@@ -409,6 +549,43 @@ describe("any-agent-alexa doctor", () => {
     expect(report.checks.find((check) => check.name === "security:confirm-write")?.status).toBe(
       "fail"
     );
+    expect(
+      report.checks.find((check) => check.name === "security:confirm-write")?.detail
+    ).toContain("set-pin");
+  });
+
+  it("passes confirm-write when a verbal PIN is configured", async () => {
+    const dir = tempDir();
+    const configPath = writeCliConfig(dir, {
+      securityMode: "confirm-write",
+      pin: "1234",
+    });
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "security:confirm-write");
+    expect(check?.status).toBe("pass");
+    expect(check?.detail).toContain("verbal PIN configured");
+    expect(report.ok).toBe(true);
+  });
+
+  it("reports the detected Hermes binary, version and transport", async () => {
+    const dir = tempDir();
+    const hermes = fileURLToPath(
+      new URL("../../drivers/test/fixtures/hermes-mock.mjs", import.meta.url)
+    );
+    const configPath = writeCliConfig(dir, {
+      driver: "hermes",
+      driverConfig: {
+        hermesBinary: hermes,
+        transport: "acp",
+        acpInitTimeoutMs: 3000,
+      },
+    });
+    const report = await diagnose({ configPath });
+    const check = report.checks.find((entry) => entry.name === "driver:claude");
+    expect(check?.status).toBe("pass");
+    expect(check?.detail).toContain("binary=");
+    expect(check?.detail).toContain("version=0.24.1");
+    expect(check?.detail).toContain("transport=acp");
   });
 
   it("fails when the driver binary is missing", async () => {

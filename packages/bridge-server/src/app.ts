@@ -5,10 +5,13 @@ import Fastify, {
 } from "fastify";
 import type { BridgeConfig } from "@any-agent-alexa/core";
 import {
+  type ApprovalStatus,
   type DriverRegistryPort,
   type HealthcheckResult,
   type JobRecord,
   type JobStatus,
+  type PendingApprovalRecord,
+  type ResolveApprovalResult,
   type SqliteStore,
 } from "@any-agent-alexa/core";
 import type { AlexaRequestVerifier, AlexaSkill } from "@any-agent-alexa/alexa-skill";
@@ -19,6 +22,10 @@ export interface CreateBridgeServersOptions {
   jobManager: {
     countActiveJobs(): number;
     cancelJobById(jobId: string): Promise<{ found: boolean; cancelled: boolean }>;
+    resolveApprovalById(
+      approvalId: string,
+      approved: boolean
+    ): Promise<ResolveApprovalResult>;
   };
   registry: DriverRegistryPort;
   skill: AlexaSkill;
@@ -41,6 +48,14 @@ const JOB_STATUSES: readonly JobStatus[] = [
   "needs_approval",
   "completed",
   "failed",
+  "cancelled",
+];
+
+const APPROVAL_STATUSES: readonly ApprovalStatus[] = [
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
   "cancelled",
 ];
 
@@ -227,6 +242,55 @@ export function createBridgeServers(options: CreateBridgeServersOptions): Bridge
         return reply.code(404).send({ error: "not_found", jobId: request.params.id });
       }
       return { cancelled: result.cancelled, jobId: request.params.id };
+    }
+  );
+
+  localApp.get<{ Querystring: { status?: string; limit?: string } }>(
+    "/api/approvals",
+    async (request, reply) => {
+      const rawLimit = request.query.limit;
+      const limit =
+        rawLimit === undefined
+          ? 20
+          : /^\d+$/.test(rawLimit)
+            ? Number.parseInt(rawLimit, 10)
+            : Number.NaN;
+      if (!Number.isFinite(limit) || limit < 1) {
+        return reply.code(400).send({ error: "invalid_limit" });
+      }
+      const status = request.query.status;
+      if (
+        status !== undefined &&
+        !APPROVAL_STATUSES.includes(status as ApprovalStatus)
+      ) {
+        return reply.code(400).send({ error: "invalid_status" });
+      }
+      const approvals: PendingApprovalRecord[] = store.listPendingApprovals({
+        limit,
+        ...(status !== undefined ? { status: status as ApprovalStatus } : {}),
+      });
+      return { approvals };
+    }
+  );
+
+  localApp.post<{ Params: { id: string }; Body: { approved?: unknown } }>(
+    "/api/approvals/:id/resolve",
+    async (request, reply) => {
+      const approved = request.body?.approved;
+      if (typeof approved !== "boolean") {
+        return reply.code(400).send({ error: "invalid_body" });
+      }
+      const result = await jobManager.resolveApprovalById(request.params.id, approved);
+      if (!result.found) {
+        return reply
+          .code(404)
+          .send({ error: "not_found", approvalId: request.params.id });
+      }
+      return {
+        resolved: result.resolved,
+        approval: result.approval,
+        job: result.job,
+      };
     }
   );
 

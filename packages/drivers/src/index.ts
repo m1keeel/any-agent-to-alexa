@@ -46,6 +46,34 @@ export {
   type GenericCliConfig,
 } from "./generic-cli/index.js";
 export {
+  CodexConfigSchema,
+  CodexDriver,
+  buildCodexArgs,
+  type CodexConfig,
+} from "./codex/index.js";
+export {
+  HermesConfigSchema,
+  HermesDriver,
+  HERMES_MINIMUM_VERSION,
+  assertHermesVersion,
+  compareHermesVersions,
+  detectHermesVersion,
+  inspectHermesConfig,
+  isSupportedHermesVersion,
+  parseHermesVersion,
+  resolveHermesBinary,
+  type HermesConfig,
+  type HermesDriverOptions,
+  type HermesInspection,
+  type HermesVersionDetectionResult,
+} from "./hermes/index.js";
+export {
+  HttpAgentConfigSchema,
+  HttpAgentDriver,
+  type HttpAgentConfig,
+  type HttpAgentDriverOptions,
+} from "./http-agent/index.js";
+export {
   DRIVER_KINDS,
   DriverRegistry,
   createDefaultRegistry,

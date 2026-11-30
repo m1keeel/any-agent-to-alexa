@@ -1,7 +1,14 @@
 export {
   VoiceFormatter,
+  voiceFormatterFromConfig,
   type VoiceFormatterOptions,
 } from "./voice-formatter.js";
+export {
+  classifyToolCategory,
+  formatToolProgressSpeech,
+  type ToolCategory,
+  type ToolProgressInput,
+} from "./tool-progress.js";
 export {
   DEFAULT_FALLBACK_LOCALE,
   VoiceLocaleCatalogSchema,

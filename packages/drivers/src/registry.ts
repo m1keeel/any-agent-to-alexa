@@ -2,10 +2,21 @@ import { DriverError, type AgentDriver, type DriverRegistryPort } from "@any-age
 import type { ZodType } from "zod";
 import { AcpConfigSchema, AcpDriver } from "./acp/index.js";
 import { ClaudeCodeConfigSchema, ClaudeCodeDriver } from "./claude-code/index.js";
+import { CodexConfigSchema, CodexDriver } from "./codex/index.js";
 import { GenericCliConfigSchema, GenericCliDriver } from "./generic-cli/index.js";
+import { HermesConfigSchema, HermesDriver } from "./hermes/index.js";
+import { HttpAgentConfigSchema, HttpAgentDriver } from "./http-agent/index.js";
 import { OpenCodeConfigSchema, OpenCodeDriver } from "./opencode/index.js";
 
-export const DRIVER_KINDS = ["claude-code", "acp", "opencode", "generic-cli"] as const;
+export const DRIVER_KINDS = [
+  "claude-code",
+  "acp",
+  "opencode",
+  "generic-cli",
+  "codex",
+  "hermes",
+  "http-agent",
+] as const;
 export type DriverKind = (typeof DRIVER_KINDS)[number];
 
 const CONFIG_SCHEMAS: Record<DriverKind, ZodType> = {
@@ -13,11 +24,15 @@ const CONFIG_SCHEMAS: Record<DriverKind, ZodType> = {
   acp: AcpConfigSchema,
   opencode: OpenCodeConfigSchema,
   "generic-cli": GenericCliConfigSchema,
+  codex: CodexConfigSchema,
+  hermes: HermesConfigSchema,
+  "http-agent": HttpAgentConfigSchema,
 };
 
 /**
- * Registry of Phase 1 drivers. `generic-cli` capabilities depend on its config
- * (resume support), so a configured instance is returned when config is passed.
+ * Registry of all Phase 2 drivers. `generic-cli` capabilities depend on its
+ * config (resume support), so a configured instance is returned when config is
+ * passed.
  */
 export class DriverRegistry implements DriverRegistryPort {
   private readonly drivers = new Map<string, AgentDriver>();
@@ -27,6 +42,9 @@ export class DriverRegistry implements DriverRegistryPort {
     this.register(new AcpDriver());
     this.register(new OpenCodeDriver());
     this.register(new GenericCliDriver());
+    this.register(new CodexDriver());
+    this.register(new HermesDriver());
+    this.register(new HttpAgentDriver());
   }
 
   register(driver: AgentDriver): void {

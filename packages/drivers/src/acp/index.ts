@@ -40,6 +40,14 @@ export const AcpConfigSchema = z.object({
   mcpServers: z.array(AcpMcpServerSchema).default([]),
   initTimeoutMs: z.number().int().positive().default(10000),
   healthcheckArgs: z.array(z.string()).optional(),
+  /**
+   * When true, write/execute permission requests received while running in
+   * `confirm-write` are held for a mid-run verbal PIN instead of being
+   * auto-allowed after the pre-flight PIN.
+   */
+  requireMidRunPin: z.boolean().default(false),
+  /** Backward-compatible alias for `requireMidRunPin`. */
+  pauseOnWriteInConfirmMode: z.boolean().optional(),
 });
 
 export type AcpConfig = z.infer<typeof AcpConfigSchema>;
@@ -76,6 +84,29 @@ const OPENCODE_PROVIDER_LIMIT_NAMES = [
 
 const FREE_MODEL_TRAINING_PATTERN =
   /free models? (?:may|can) train on request data|free endpoints? that train|allow free endpoints that train/i;
+
+/** Hermes emits `<tool>: <preview>` titles (e.g. "terminal: pytest -q"). */
+const ACP_TOOL_TITLE_PATTERN = /^([a-z][a-z0-9_]*)(?::\s+([\s\S]+)|$)/;
+const HERMES_NO_PROVIDER_PATTERN =
+  /^(?:\u26A0\uFE0F )?Hermes is not connected to any AI provider yet\./;
+const HERMES_NO_PROVIDER_MESSAGE =
+  "Hermes is not connected to any AI provider yet. Run 'hermes model' to configure a provider.";
+
+function isHermesNoProvider(text: string): boolean {
+  return HERMES_NO_PROVIDER_PATTERN.test(text.trim());
+}
+
+function normalizeAcpToolTitle(title: string): { toolName: string; summary: string } {
+  const match = ACP_TOOL_TITLE_PATTERN.exec(title.trim());
+  if (match === null) {
+    return { toolName: title, summary: title };
+  }
+  const prefix = match[1];
+  return {
+    toolName: prefix === undefined || prefix === "" ? title : prefix,
+    summary: title,
+  };
+}
 
 function asRecord(value: unknown): JsonRpcRecord | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -240,6 +271,14 @@ export class AcpDriver implements AgentDriver {
     let accumulatedText = "";
     let nextRequestId = 2;
     const pending = new Map<number, PendingRequest>();
+    const pendingApprovals = new Map<
+      string,
+      {
+        rpcId: unknown;
+        allowOption?: JsonRpcRecord;
+        rejectOption?: JsonRpcRecord;
+      }
+    >();
     let cancelPromise: Promise<void> | null = null;
 
     const emitOnce = (event: NormalizedEvent): void => {
@@ -313,6 +352,27 @@ export class AcpDriver implements AgentDriver {
       }
     };
 
+    const resolveHeldApproval = (approvalId: string, approved: boolean): void => {
+      const held = pendingApprovals.get(approvalId);
+      if (held === undefined) {
+        return;
+      }
+      pendingApprovals.delete(approvalId);
+      const option = approved ? held.allowOption : held.rejectOption;
+      const optionId = option?.["optionId"];
+      if (typeof optionId === "string") {
+        respondResult(held.rpcId, { outcome: { outcome: "selected", optionId } });
+      } else {
+        respondResult(held.rpcId, { outcome: { outcome: "cancelled" } });
+      }
+    };
+
+    const rejectAllHeldApprovals = (): void => {
+      for (const [approvalId] of [...pendingApprovals]) {
+        resolveHeldApproval(approvalId, false);
+      }
+    };
+
     const handlePermissionRequest = (id: unknown, params: JsonRpcRecord): void => {
       const toolCall = asRecord(params["toolCall"]);
       const toolKind = typeof toolCall?.["kind"] === "string" ? toolCall["kind"] : undefined;
@@ -352,14 +412,37 @@ export class AcpDriver implements AgentDriver {
         return;
       }
 
-      selectOption(rejectOption);
       if (input.securityMode === "read-only") {
+        // The subprocess is told "no" immediately; JobManager fails closed when
+        // it receives the matching needs_approval event.
+        selectOption(rejectOption);
         emitOnce({
           type: "needs_approval",
           approvalId: String(id),
           summary: title,
         });
+        return;
       }
+
+      // confirm-write: the pre-flight PIN already authorized this turn, so the
+      // default is to allow. Opt-in `requireMidRunPin` holds the request open
+      // for a second verbal PIN via RunHandle.respondApproval.
+      const requireMidRunPin =
+        config.requireMidRunPin || config.pauseOnWriteInConfirmMode === true;
+      if (requireMidRunPin) {
+        pendingApprovals.set(String(id), {
+          rpcId: id,
+          ...(allowOption !== undefined ? { allowOption } : {}),
+          ...(rejectOption !== undefined ? { rejectOption } : {}),
+        });
+        emitOnce({
+          type: "needs_approval",
+          approvalId: String(id),
+          summary: title,
+        });
+        return;
+      }
+      selectOption(allowOption);
     };
 
     const handleSessionUpdate = (update: JsonRpcRecord): void => {
@@ -383,16 +466,26 @@ export class AcpDriver implements AgentDriver {
         } else if (typeof update["text"] === "string") {
           accumulatedText += update["text"];
         }
+        if (isHermesNoProvider(accumulatedText) && !settled) {
+          emitOnce({
+            type: "error",
+            code: "HERMES_NO_PROVIDER",
+            message: HERMES_NO_PROVIDER_MESSAGE,
+            recoverable: true,
+          });
+          settled = true;
+        }
         return;
       }
       if (updateType === "tool_call" || updateType === "tool_call_update") {
         const title = typeof update["title"] === "string" ? update["title"] : undefined;
         const kind = typeof update["kind"] === "string" ? update["kind"] : undefined;
-        const toolName = title ?? kind;
+        const normalized = title !== undefined ? normalizeAcpToolTitle(title) : undefined;
+        const toolName = normalized?.toolName ?? kind;
         emitOnce({
           type: "progress",
           ...(toolName !== undefined ? { toolName } : {}),
-          summary: title ?? "Running tool",
+          summary: normalized?.summary ?? title ?? "Running tool",
         });
       }
     };
@@ -479,6 +572,7 @@ export class AcpDriver implements AgentDriver {
           `ACP process exited with code ${String(code)}. ${stderr}`.trim()
         );
       }
+      rejectAllHeldApprovals();
       rejectAllPending(`ACP process exited with code ${String(code)}`);
     });
 
@@ -602,7 +696,16 @@ export class AcpDriver implements AgentDriver {
           });
           settled = true;
         } else if (stopReason === "end_turn") {
-          emitOnce({ type: "completed", rawText: accumulatedText });
+          if (isHermesNoProvider(accumulatedText)) {
+            emitOnce({
+              type: "error",
+              code: "HERMES_NO_PROVIDER",
+              message: HERMES_NO_PROVIDER_MESSAGE,
+              recoverable: true,
+            });
+          } else {
+            emitOnce({ type: "completed", rawText: accumulatedText });
+          }
           settled = true;
         } else {
           emitOnce({
@@ -619,6 +722,16 @@ export class AcpDriver implements AgentDriver {
               type: "error",
               code: providerFailure.code,
               message: providerFailure.message,
+              recoverable: true,
+            });
+            settled = true;
+          } else if (
+            isHermesNoProvider(error instanceof Error ? error.message : String(error))
+          ) {
+            emitOnce({
+              type: "error",
+              code: "HERMES_NO_PROVIDER",
+              message: HERMES_NO_PROVIDER_MESSAGE,
               recoverable: true,
             });
             settled = true;
@@ -646,6 +759,7 @@ export class AcpDriver implements AgentDriver {
         }
         cancelled = true;
         cancelPromise = (async () => {
+          rejectAllHeldApprovals();
           if (sessionId !== undefined) {
             write({
               jsonrpc: "2.0",
@@ -662,6 +776,9 @@ export class AcpDriver implements AgentDriver {
           settled = true;
         })();
         return cancelPromise;
+      },
+      respondApproval: async (approvalId: string, approved: boolean): Promise<void> => {
+        resolveHeldApproval(approvalId, approved);
       },
     };
 

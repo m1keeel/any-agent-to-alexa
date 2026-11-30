@@ -98,6 +98,60 @@ describe("AcpDriver", () => {
     });
   });
 
+  it("holds confirm-write permissions for a mid-run PIN and resolves them on approval", async () => {
+    const driver = new AcpDriver();
+    const events: NormalizedEvent[] = [];
+    const handle = await driver.startRun(
+      input("please write the file", { securityMode: "confirm-write" }),
+      { command: fixture, initTimeoutMs: 3000, requireMidRunPin: true },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+    expect(events.find((event) => event.type === "needs_approval")).toEqual({
+      type: "needs_approval",
+      approvalId: "900",
+      summary: "Edit file",
+    });
+    expect(events.some(settled)).toBe(false);
+
+    await handle.respondApproval?.("900", true);
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Decision allow-once",
+    });
+  });
+
+  it("rejects a held confirm-write permission when the PIN is denied", async () => {
+    const driver = new AcpDriver();
+    const events: NormalizedEvent[] = [];
+    const handle = await driver.startRun(
+      input("please write the file", { securityMode: "confirm-write" }),
+      { command: fixture, initTimeoutMs: 3000, requireMidRunPin: true },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+    await handle.respondApproval?.("900", false);
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Decision reject-once",
+    });
+  });
+
+  it("auto-allows write permissions after pre-flight confirm-write approval", async () => {
+    const driver = new AcpDriver();
+    const events: NormalizedEvent[] = [];
+    await driver.startRun(
+      input("please write the file", { securityMode: "confirm-write" }),
+      { command: fixture, initTimeoutMs: 3000 },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "needs_approval")).toBe(false);
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      rawText: "Decision allow-once",
+    });
+  });
+
   it("resumes an existing session without emitting a new session binding", async () => {
     const driver = new AcpDriver();
     const { events } = await collect(driver, "resume please", {

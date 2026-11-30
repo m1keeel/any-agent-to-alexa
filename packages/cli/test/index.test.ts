@@ -55,6 +55,7 @@ describe("CLI program", () => {
       "init",
       "start",
       "doctor",
+      "set-pin",
     ]);
 
     const init = program.commands.find((command) => command.name() === "init");
@@ -68,6 +69,7 @@ describe("CLI program", () => {
         "--user-id",
         "--workspace",
         "--force",
+        "--pin",
       ])
     );
 

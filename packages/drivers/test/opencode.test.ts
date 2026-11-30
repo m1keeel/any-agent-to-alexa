@@ -378,6 +378,56 @@ describe("OpenCodeDriver", () => {
     expect(events.some((event) => event.type === "needs_approval")).toBe(false);
   });
 
+  it("holds confirm-write permissions for a mid-run PIN and resolves them via respondApproval", async () => {
+    const server = await createOpenCodeServer();
+    servers.push(server);
+    const driver = httpDriver();
+    const events: NormalizedEvent[] = [];
+    const handle = await driver.startRun(
+      input({ prompt: "write a file", securityMode: "confirm-write" }),
+      { baseUrl: server.baseUrl, requireMidRunPin: true },
+      (event) => events.push(event)
+    );
+
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+    expect(server.state.permissions[0]?.response).toBeUndefined();
+
+    await handle.respondApproval?.("perm-1", true);
+    await waitFor(() => server.state.permissions[0]?.response === "once");
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "needs_approval")).toBe(true);
+  });
+
+  it("resolves held confirm-write permissions as rejected", async () => {
+    const server = await createOpenCodeServer();
+    servers.push(server);
+    const driver = httpDriver();
+    const events: NormalizedEvent[] = [];
+    const handle = await driver.startRun(
+      input({ prompt: "write a file", securityMode: "confirm-write" }),
+      { baseUrl: server.baseUrl, requireMidRunPin: true },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some((event) => event.type === "needs_approval"));
+    await handle.respondApproval?.("perm-1", false);
+    await waitFor(() => server.state.permissions[0]?.response === "reject");
+  });
+
+  it("auto-allows write permissions after pre-flight confirm-write approval", async () => {
+    const server = await createOpenCodeServer();
+    servers.push(server);
+    const driver = httpDriver();
+    const events: NormalizedEvent[] = [];
+    await driver.startRun(
+      input({ prompt: "write a file", securityMode: "confirm-write" }),
+      { baseUrl: server.baseUrl },
+      (event) => events.push(event)
+    );
+    await waitFor(() => server.state.permissions[0]?.response === "once");
+    await waitFor(() => events.some(settled));
+    expect(events.some((event) => event.type === "needs_approval")).toBe(false);
+  });
+
   it("reuses an external session id without creating a new session", async () => {
     const server = await createOpenCodeServer();
     servers.push(server);

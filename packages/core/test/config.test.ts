@@ -47,6 +47,85 @@ describe("BridgeConfigSchema", () => {
     expect(config.voice.maxSentences).toBe(3);
     expect(config.sessions.resetOnLaunch).toBe(true);
     expect(config.sessions.ttlMs).toBe(0);
+    expect(config.security).toEqual({
+      approvalTtlMs: 180000,
+      maxPinAttempts: 3,
+      lockoutDurationMs: 300000,
+    });
+    expect(config.alexa.progressiveResponse).toEqual({
+      enabled: true,
+      delayMs: 1200,
+      timeoutMs: 1500,
+    });
+    expect(config.voice.llmSummarizer).toEqual({
+      enabled: false,
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyEnv: "OPENAI_API_KEY",
+      model: "gpt-4o-mini",
+      timeoutMs: 1500,
+      minCharsForLlm: 240,
+    });
+  });
+
+  it("requires pinHash and pinSalt to be configured together", () => {
+    const hashOnly = baseConfigInput();
+    hashOnly["security"] = { pinHash: "a".repeat(64) };
+    expect(BridgeConfigSchema.safeParse(hashOnly).success).toBe(false);
+
+    const saltOnly = baseConfigInput();
+    saltOnly["security"] = { pinSalt: "b".repeat(32) };
+    expect(BridgeConfigSchema.safeParse(saltOnly).success).toBe(false);
+
+    const both = baseConfigInput();
+    both["security"] = { pinHash: "a".repeat(64), pinSalt: "b".repeat(32) };
+    expect(BridgeConfigSchema.safeParse(both).success).toBe(true);
+  });
+
+  it("validates PIN hash/salt shapes and security bounds", () => {
+    const badHash = baseConfigInput();
+    badHash["security"] = { pinHash: "xyz", pinSalt: "b".repeat(32) };
+    expect(BridgeConfigSchema.safeParse(badHash).success).toBe(false);
+
+    const tooShortTtl = baseConfigInput();
+    tooShortTtl["security"] = { approvalTtlMs: 1000 };
+    expect(BridgeConfigSchema.safeParse(tooShortTtl).success).toBe(false);
+
+    const tooManyAttempts = baseConfigInput();
+    tooManyAttempts["security"] = { maxPinAttempts: 11 };
+    expect(BridgeConfigSchema.safeParse(tooManyAttempts).success).toBe(false);
+  });
+
+  it("accepts the Phase 2 progressive response and LLM summarizer settings", () => {
+    const input = baseConfigInput();
+    (input["alexa"] as Record<string, unknown>)["progressiveResponse"] = {
+      enabled: false,
+      delayMs: 500,
+      timeoutMs: 800,
+    };
+    (input["voice"] as Record<string, unknown>) = {
+      llmSummarizer: {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:11434/v1",
+        apiKeyEnv: "OLLAMA_API_KEY",
+        model: "llama3.2",
+        timeoutMs: 900,
+        minCharsForLlm: 300,
+      },
+    };
+    const parsed = parseConfig(input, {});
+    expect(parsed.alexa.progressiveResponse.enabled).toBe(false);
+    expect(parsed.voice.llmSummarizer.enabled).toBe(true);
+    expect(parsed.voice.llmSummarizer.model).toBe("llama3.2");
+    expect(parsed.voice.llmSummarizer.minCharsForLlm).toBe(300);
+  });
+
+  it("rejects unknown driver kinds", () => {
+    const input = baseConfigInput();
+    (input["agents"] as Record<string, Record<string, unknown>>)["future"] = {
+      driver: "unknown-agent",
+      displayName: "Future",
+    };
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
   });
 
   it("validates session TTL bounds and defaults fail-safe", () => {

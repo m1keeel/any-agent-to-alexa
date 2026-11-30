@@ -12,6 +12,12 @@ export {
   type AlexaSkill,
   type CreateBridgeSkillOptions,
 } from "./skill.js";
-export { createSkillErrorHandler, createSkillHandlers } from "./handlers/index.js";
+export {
+  HttpProgressiveResponseClient,
+  type ProgressiveDirectiveInput,
+  type HttpProgressiveResponseClientOptions,
+  type ProgressiveResponseClient,
+} from "./progressive.js";
+export { createSkillErrorHandler, createSkillHandlers, type SkillHandlerOptions, type SkillProgressConfig } from "./handlers/index.js";
 export { stringsForLocale, type SpeechStrings } from "./i18n.js";
 export { getSkillPackageDir } from "./skill-package-path.js";

@@ -189,7 +189,7 @@ describe("JobManager", () => {
     expect(store.listJobs()).toHaveLength(1);
   });
 
-  it("fails closed when a driver requests approval", async () => {
+  it("fails closed when a read-only driver requests approval", async () => {
     let cancelCalls = 0;
     const driver = fakeDriver(async (_input, emit) => {
       setTimeout(() => {
@@ -207,10 +207,10 @@ describe("JobManager", () => {
       query: "write a file",
     });
     expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1");
+    expect(result.errorCode).toBe("READ_ONLY_WRITE_DENIED");
     const job = store.getJob(result.jobId ?? "");
     expect(job?.status).toBe("failed");
-    expect(job?.errorCode).toBe("APPROVAL_REQUIRED_UNSUPPORTED_IN_PHASE1");
+    expect(job?.errorCode).toBe("READ_ONLY_WRITE_DENIED");
     expect(cancelCalls).toBeGreaterThan(0);
   });
 
@@ -249,7 +249,7 @@ describe("JobManager", () => {
     expect(startCalls).toBe(0);
   });
 
-  it("rejects confirm-write before creating a job", async () => {
+  it("rejects confirm-write without a configured PIN before creating a job", async () => {
     let startCalls = 0;
     const driver = fakeDriver(async () => {
       startCalls += 1;
@@ -269,7 +269,7 @@ describe("JobManager", () => {
       query: "escribe un archivo",
     });
     expect(result.outcome).toBe("rejected");
-    expect(result.errorCode).toBe("POLICY_CONFIRM_WRITE_UNSUPPORTED_IN_PHASE1");
+    expect(result.errorCode).toBe("PIN_NOT_CONFIGURED");
     expect(startCalls).toBe(0);
     expect(store.listJobs()).toHaveLength(0);
     const audit = store.listAuditLogs();

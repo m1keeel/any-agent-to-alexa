@@ -9,7 +9,15 @@ export const SupportedLocaleSchema = z.enum(["es-ES", "es-MX", "en-US"]);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 
-export const DriverKindSchema = z.enum(["acp", "claude-code", "opencode", "generic-cli"]);
+export const DriverKindSchema = z.enum([
+  "acp",
+  "claude-code",
+  "opencode",
+  "generic-cli",
+  "codex",
+  "hermes",
+  "http-agent",
+]);
 
 export const AgentConfigSchema = z.object({
   driver: DriverKindSchema,
@@ -45,6 +53,59 @@ const LocalApiConfigSchema = z.object({
   token: z.string().min(16).optional(),
 });
 
+export const ProgressiveResponseConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Delay (ms) before sending VoicePlayer.Speak if the run is still in flight. */
+  delayMs: z.number().int().min(300).max(4000).default(1200),
+  /** Timeout (ms) for the outbound HTTPS call to Alexa /v1/directives. */
+  timeoutMs: z.number().int().min(300).max(3000).default(1500),
+});
+
+export const SecurityConfigSchema = z
+  .object({
+    /** Hex-encoded scrypt hash of the verbal PIN. */
+    pinHash: z
+      .string()
+      .regex(/^[0-9a-f]{64,128}$/i)
+      .optional(),
+    /** Hex-encoded 16-byte random salt used with scryptSync. */
+    pinSalt: z
+      .string()
+      .regex(/^[0-9a-f]{32,64}$/i)
+      .optional(),
+    /** Time window (ms) before a pending approval expires. Default 180000 (3 min). */
+    approvalTtlMs: z.number().int().min(30000).max(900000).default(180000),
+    /** Maximum consecutive wrong PIN attempts before lockout. Default 3. */
+    maxPinAttempts: z.number().int().min(1).max(10).default(3),
+    /** Lockout duration (ms) after reaching maxPinAttempts. Default 300000 (5 min). */
+    lockoutDurationMs: z.number().int().min(30000).max(3600000).default(300000),
+  })
+  .superRefine((security, ctx) => {
+    if ((security.pinHash === undefined) !== (security.pinSalt === undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["pinHash"],
+        message: "security.pinHash and security.pinSalt must either both be set or both be omitted",
+      });
+    }
+  });
+
+export const LlmSummarizerConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** OpenAI-compatible base URL (e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1). */
+  baseUrl: z.string().url().default("https://api.openai.com/v1"),
+  /** Direct API key (optional if apiKeyEnv is used or local Ollama requires none). */
+  apiKey: z.string().min(1).optional(),
+  /** Environment variable holding the API key. Default "OPENAI_API_KEY". */
+  apiKeyEnv: z.string().min(1).default("OPENAI_API_KEY"),
+  /** Model ID for fast voice summarization. */
+  model: z.string().min(1).default("gpt-4o-mini"),
+  /** Strict timeout (ms) before falling back to Level-0 formatter. */
+  timeoutMs: z.number().int().min(300).max(4000).default(1500),
+  /** Minimum character length before invoking the LLM summarizer. Default 240. */
+  minCharsForLlm: z.number().int().min(50).max(2000).default(240),
+});
+
 const AlexaConfigSchema = z
   .object({
     applicationId: z
@@ -57,6 +118,7 @@ const AlexaConfigSchema = z
     defaultLocale: SupportedLocaleSchema.default("es-ES"),
     syncBudgetMs: z.number().int().min(1000).max(6500).default(5000),
     devBypassSignature: z.boolean().default(false),
+    progressiveResponse: ProgressiveResponseConfigSchema.default({}),
   })
   .superRefine((alexa, ctx) => {
     if (alexa.applicationId.trim() === "") {
@@ -83,6 +145,7 @@ const VoiceConfigSchema = z.object({
   maxSpokenChars: z.number().int().min(100).max(2000).default(600),
   maxSentences: z.number().int().min(1).max(10).default(3),
   includePromptHint: z.boolean().default(true),
+  llmSummarizer: LlmSummarizerConfigSchema.default({}),
 });
 
 /** 30 days, in milliseconds. Long-lived agent sessions may be resumed until then. */
@@ -111,6 +174,7 @@ export const BridgeConfigSchema = z
     defaults: DefaultsConfigSchema.default({}),
     voice: VoiceConfigSchema.default({}),
     sessions: SessionsConfigSchema.default({}),
+    security: SecurityConfigSchema.default({}),
     agents: z.record(AgentConfigSchema),
     workspaces: z.record(WorkspaceConfigSchema).default({}),
   })
@@ -170,6 +234,10 @@ export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
 export type AlexaConfig = z.infer<typeof AlexaConfigSchema>;
 export type SessionsConfig = z.infer<typeof SessionsConfigSchema>;
+export type SecurityConfig = z.infer<typeof SecurityConfigSchema>;
+export type ProgressiveResponseConfig = z.infer<typeof ProgressiveResponseConfigSchema>;
+export type LlmSummarizerConfig = z.infer<typeof LlmSummarizerConfigSchema>;
+export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
 export const DEFAULT_CONFIG_PATH = "~/.any-agent-alexa/config.json";
 

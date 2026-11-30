@@ -3,18 +3,21 @@ import { DriverError } from "@any-agent-alexa/core";
 import { DriverRegistry } from "../src/index.js";
 
 describe("DriverRegistry", () => {
-  it("registers all Phase 1 driver kinds", () => {
+  it("registers all Phase 2 driver kinds", () => {
     const registry = new DriverRegistry();
     expect(registry.registeredKinds().sort()).toEqual([
       "acp",
       "claude-code",
+      "codex",
       "generic-cli",
+      "hermes",
+      "http-agent",
       "opencode",
     ]);
     for (const kind of registry.registeredKinds()) {
       expect(registry.getDriver(kind)?.kind).toBe(kind);
     }
-    expect(registry.getDriver("codex")).toBeUndefined();
+    expect(registry.getDriver("bogus")).toBeUndefined();
   });
 
   it("validates and normalizes driver config with Zod defaults", () => {
@@ -35,6 +38,22 @@ describe("DriverRegistry", () => {
     expect(opencode["version"]).toBe("auto");
     expect(opencode["transport"]).toBe("auto");
     expect(opencode["acpInitTimeoutMs"]).toBe(10000);
+
+    const codex = registry.validateDriverConfig("codex", {});
+    expect(codex["command"]).toBe("codex");
+    expect(codex["writeSandbox"]).toBe("workspace-write");
+    expect(codex["skipGitRepoCheck"]).toBe(true);
+
+    const hermes = registry.validateDriverConfig("hermes", {});
+    expect(hermes["hermesBinary"]).toBe("hermes");
+    expect(hermes["transport"]).toBe("acp");
+    expect(hermes["acpInitTimeoutMs"]).toBe(15000);
+
+    const httpAgent = registry.validateDriverConfig("http-agent", {
+      baseUrl: "http://127.0.0.1:8080",
+    });
+    expect(httpAgent["mode"]).toBe("webhook");
+    expect(httpAgent["requestPath"]).toBe("/v1/ask");
   });
 
   it("rejects invalid configs with DRIVER_CONFIG_INVALID", () => {
@@ -51,7 +70,7 @@ describe("DriverRegistry", () => {
 
   it("rejects unknown driver kinds", () => {
     const registry = new DriverRegistry();
-    expect(() => registry.validateDriverConfig("codex", {})).toThrowError(
+    expect(() => registry.validateDriverConfig("bogus", {})).toThrowError(
       expect.objectContaining({ code: "DRIVER_NOT_FOUND" })
     );
   });
