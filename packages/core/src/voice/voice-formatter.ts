@@ -1,4 +1,4 @@
-import { isSpanishLocale, message } from "./messages.js";
+import { formatterText, message } from "./messages.js";
 
 export interface VoiceFormatterOptions {
   /** Maximum number of spoken characters (100..2000). Default 600. */
@@ -22,9 +22,7 @@ export class VoiceFormatter {
   }
 
   buildPrompt(userPrompt: string, locale: string): string {
-    const instruction = isSpanishLocale(locale)
-      ? "Responde para ser leído en voz alta por un altavoz: usa una a tres frases cortas en prosa natural, sin markdown, sin bloques de código, sin URLs completas y sin rutas de archivo largas. Da primero la conclusión. Si el usuario pide detalle técnico, resúmelo brevemente en palabras."
-      : "Answer as text that will be read aloud by a speaker: use one to three short sentences of natural prose, with no markdown, no code blocks, no full URLs and no long file paths. Lead with the conclusion. If the user asks for technical detail, summarize it briefly in words.";
+    const instruction = formatterText(locale, "promptInstruction");
     return `${instruction}\n\n${userPrompt}`;
   }
 
@@ -33,16 +31,13 @@ export class VoiceFormatter {
     preFormattedSummary?: string,
     locale = "es-ES"
   ): string {
-    const spanish = isSpanishLocale(locale);
     const source = preFormattedSummary?.trim() || rawText;
 
     let text = source;
     const hadCodeBlock = /```[\s\S]*?```/.test(text);
     text = text.replace(/```[\s\S]*?```/g, " ");
     if (hadCodeBlock && text.trim() === "") {
-      return spanish
-        ? "He generado un bloque de código. Consúltalo en el historial de tareas."
-        : "I generated a code block. Check it in the task history.";
+      return formatterText(locale, "codeBlockOnly");
     }
 
     text = text
@@ -56,8 +51,8 @@ export class VoiceFormatter {
       .replace(/^\s*\d+[.)]\s+/gm, "")
       .replace(/^\s*([-*_])\1{2,}\s*$/gm, " ");
 
-    const linkLabel = spanish ? "un enlace" : "a link";
-    text = text.replace(/https?:\/\/[^\s<>"'\])]+/g, linkLabel);
+    const linkLabel = formatterText(locale, "linkLabel");
+    text = text.replace(/https?:\/\/[^\s<>"'\])]+/g, () => linkLabel);
 
     text = text.replace(/[A-Za-z]:\\(?:[^\\\s]+\\){1,}[^\\\s]+/g, (value) =>
       basename(value)
