@@ -3,6 +3,10 @@
 import { createInterface } from "node:readline";
 
 const argv = process.argv.slice(2);
+if (process.env.HERMES_REQUIRE_TOKEN === "1" && process.env.HERMES_TEST_TOKEN === undefined) {
+  process.stderr.write("missing HERMES_TEST_TOKEN\n");
+  process.exit(1);
+}
 if (argv.includes("--version")) {
   process.stdout.write(`hermes ${process.env.HERMES_MOCK_VERSION ?? "0.24.1"}\n`);
   process.exit(0);

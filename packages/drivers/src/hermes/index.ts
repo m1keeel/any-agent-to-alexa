@@ -36,7 +36,8 @@ export type HermesConfig = z.infer<typeof HermesConfigSchema>;
 export interface HermesDriverOptions {
   /** Injectable version detector for offline tests. */
   detectVersion?: (
-    binary: string
+    binary: string,
+    env?: NodeJS.ProcessEnv
   ) => Promise<HermesVersionDetectionResult>;
   /** Injectable binary resolver for offline tests. */
   resolveBinary?: (configuredBinary: string) => string;
@@ -77,7 +78,8 @@ export class HermesDriver implements AgentDriver {
   };
 
   private readonly detectVersion: (
-    binary: string
+    binary: string,
+    env?: NodeJS.ProcessEnv
   ) => Promise<HermesVersionDetectionResult>;
   private readonly resolveBinary: (configuredBinary: string) => string;
   private readonly acpDriver = new AcpDriver();
@@ -85,7 +87,9 @@ export class HermesDriver implements AgentDriver {
 
   constructor(options: HermesDriverOptions = {}) {
     this.detectVersion =
-      options.detectVersion ?? ((binary: string) => detectHermesVersion(binary));
+      options.detectVersion ??
+      ((binary: string, env?: NodeJS.ProcessEnv) =>
+        detectHermesVersion(binary, env !== undefined ? { env } : {}));
     this.resolveBinary =
       options.resolveBinary ??
       ((configuredBinary: string) =>
@@ -122,7 +126,7 @@ export class HermesDriver implements AgentDriver {
       };
     }
     const binary = this.resolveBinary(config.hermesBinary);
-    const detection = await this.detectVersion(binary);
+    const detection = await this.detectVersion(binary, config.env);
     return {
       ok: detection.ok,
       transport: "acp",
@@ -149,7 +153,7 @@ export class HermesDriver implements AgentDriver {
     }
 
     const binary = this.resolveBinary(hermes.hermesBinary);
-    const detection = await this.detectVersion(binary);
+    const detection = await this.detectVersion(binary, hermes.env);
     if (!detection.ok) {
       return { ok: false, detail: detailFromDetection(detection) };
     }
@@ -177,7 +181,7 @@ export class HermesDriver implements AgentDriver {
     }
 
     const binary = this.resolveBinary(config.hermesBinary);
-    const detection = await this.detectVersion(binary);
+    const detection = await this.detectVersion(binary, config.env);
     if (!detection.ok) {
       throw new DriverError(
         detection.code ?? "HERMES_VERSION_DETECTION_FAILED",

@@ -65,15 +65,47 @@ function textFromContent(content: unknown): string {
   return parts.join("");
 }
 
+const UNSAFE_CODEX_SANDBOX_ARGS = new Set([
+  "--sandbox",
+  "-s",
+  "--full-auto",
+  "--dangerously-bypass-approvals-and-sandbox",
+]);
+
+function isUnsafeReadOnlyCodexArg(arg: string): boolean {
+  const lowered = arg.toLowerCase();
+  if (UNSAFE_CODEX_SANDBOX_ARGS.has(lowered)) {
+    return true;
+  }
+  return (
+    lowered.startsWith("--sandbox=") ||
+    lowered.startsWith("-s=") ||
+    lowered.startsWith("--ask-for-approval")
+  );
+}
+
 /** Builds the exact Codex argv. Prompts are always separate argv entries. */
 export function buildCodexArgs(
   input: Pick<RunInput, "prompt" | "externalSessionId" | "securityMode">,
   config: CodexConfig
 ): string[] {
-  const flags: string[] = [
+  if (input.securityMode === "read-only") {
+    const unsafe = config.extraArgs.find(isUnsafeReadOnlyCodexArg);
+    if (unsafe !== undefined) {
+      throw new DriverError(
+        "CODEX_UNSAFE_EXTRA_ARGS",
+        `Codex extraArgs must not override the read-only sandbox: ${unsafe}`
+      );
+    }
+  }
+
+  // Extra args deliberately come before the security flags so the configured
+  // sandbox always wins even in write-capable modes.
+  const flags: string[] = [...config.extraArgs];
+  flags.push(
     "--sandbox",
-    input.securityMode === "read-only" ? "read-only" : config.writeSandbox,
-  ];
+    input.securityMode === "read-only" ? "read-only" : config.writeSandbox
+  );
   if (config.model !== undefined) {
     flags.push("--model", config.model);
   }
@@ -83,7 +115,6 @@ export function buildCodexArgs(
   if (config.skipGitRepoCheck) {
     flags.push("--skip-git-repo-check");
   }
-  flags.push(...config.extraArgs);
 
   if (input.externalSessionId !== undefined) {
     return ["exec", "resume", "--json", ...flags, input.externalSessionId, input.prompt];

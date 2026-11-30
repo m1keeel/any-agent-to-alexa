@@ -38,6 +38,22 @@ describe("DriverRegistry", () => {
     expect(opencode["version"]).toBe("auto");
     expect(opencode["transport"]).toBe("auto");
     expect(opencode["acpInitTimeoutMs"]).toBe(10000);
+
+    const codex = registry.validateDriverConfig("codex", {});
+    expect(codex["command"]).toBe("codex");
+    expect(codex["writeSandbox"]).toBe("workspace-write");
+    expect(codex["skipGitRepoCheck"]).toBe(true);
+
+    const hermes = registry.validateDriverConfig("hermes", {});
+    expect(hermes["hermesBinary"]).toBe("hermes");
+    expect(hermes["transport"]).toBe("acp");
+    expect(hermes["acpInitTimeoutMs"]).toBe(15000);
+
+    const httpAgent = registry.validateDriverConfig("http-agent", {
+      baseUrl: "http://127.0.0.1:8080",
+    });
+    expect(httpAgent["mode"]).toBe("webhook");
+    expect(httpAgent["requestPath"]).toBe("/v1/ask");
   });
 
   it("rejects invalid configs with DRIVER_CONFIG_INVALID", () => {

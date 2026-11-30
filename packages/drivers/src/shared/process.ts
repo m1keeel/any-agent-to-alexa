@@ -31,7 +31,7 @@ export function ensureWorkspaceDirectory(cwd: string | undefined): void {
  * are removed and only the explicitly configured `driverConfig.env` entries
  * are merged on top of the inherited environment.
  */
-export function buildSpawnEnv(configured?: Record<string, string>): NodeJS.ProcessEnv {
+export function buildSpawnEnv(configured?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env["ANY_AGENT_ALEXA_CONFIG"];
   delete env["ALLOWED_ALEXA_USER_IDS"];
@@ -40,12 +40,15 @@ export function buildSpawnEnv(configured?: Record<string, string>): NodeJS.Proce
 }
 
 /** Returns true when the command can be resolved on PATH or as a file path. */
-export function isExecutableAvailable(command: string): boolean {
+export function isExecutableAvailable(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
   const candidates: string[] = [];
   if (isAbsolute(command) || command.includes("/") || command.includes("\\")) {
     candidates.push(command);
   } else {
-    const pathValue = process.env["PATH"] ?? "";
+    const pathValue = env["PATH"] ?? "";
     for (const directory of pathValue.split(delimiter)) {
       if (directory !== "") {
         candidates.push(join(directory, command));

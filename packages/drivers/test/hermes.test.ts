@@ -87,6 +87,19 @@ describe("Hermes version helpers", () => {
     expect(result.version).toBe("0.22.0");
   });
 
+  it("forwards options.env to `hermes acp --version`", async () => {
+    const missing = await detectHermesVersion(fixture, {
+      env: { HERMES_REQUIRE_TOKEN: "1" },
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.message).toContain("HERMES_TEST_TOKEN");
+
+    const present = await detectHermesVersion(fixture, {
+      env: { HERMES_REQUIRE_TOKEN: "1", HERMES_TEST_TOKEN: "available" },
+    });
+    expect(present).toMatchObject({ ok: true, version: "0.24.1" });
+  });
+
   it("reports missing binaries", async () => {
     const result = await detectHermesVersion("/missing/hermes");
     expect(result.ok).toBe(false);
@@ -163,6 +176,48 @@ describe("HermesDriver ACP transport", () => {
     await expect(
       driver.startRun(input(), { hermesBinary: fixture, transport: "acp" }, () => {})
     ).rejects.toMatchObject({ code: "HERMES_VERSION_UNSUPPORTED" });
+  });
+
+  it("passes config.env to version detection and the ACP run", async () => {
+    const driver = new HermesDriver();
+    const denied = await driver.inspect({
+      hermesBinary: fixture,
+      transport: "acp",
+      env: { HERMES_REQUIRE_TOKEN: "1" },
+    });
+    expect(denied.ok).toBe(false);
+
+    const inspected = await driver.inspect({
+      hermesBinary: fixture,
+      transport: "acp",
+      env: { HERMES_REQUIRE_TOKEN: "1", HERMES_TEST_TOKEN: "available" },
+    });
+    expect(inspected).toMatchObject({ ok: true, version: "0.24.1" });
+
+    const health = await driver.healthcheck({
+      hermesBinary: fixture,
+      transport: "acp",
+      acpInitTimeoutMs: 3000,
+      env: { HERMES_REQUIRE_TOKEN: "1", HERMES_TEST_TOKEN: "available" },
+    });
+    expect(health.ok).toBe(true);
+
+    const events: NormalizedEvent[] = [];
+    await driver.startRun(
+      input(),
+      {
+        hermesBinary: fixture,
+        transport: "acp",
+        acpInitTimeoutMs: 3000,
+        env: { HERMES_REQUIRE_TOKEN: "1", HERMES_TEST_TOKEN: "available" },
+      },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some(settled));
+    expect(events.find((event) => event.type === "completed")).toEqual({
+      type: "completed",
+      rawText: "Hermes answer",
+    });
   });
 
   it("healthchecks the binary, version and bounded ACP handshake", async () => {

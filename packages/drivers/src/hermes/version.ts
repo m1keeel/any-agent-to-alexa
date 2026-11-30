@@ -67,7 +67,10 @@ export function resolveHermesBinary(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = homedir()
 ): string {
-  if (isExecutableAvailable(configuredBinary)) {
+  // Honor a caller-provided PATH while keeping other inherited variables.
+  const lookupEnv: NodeJS.ProcessEnv =
+    Object.keys(env).length === 0 ? process.env : { ...process.env, ...env };
+  if (isExecutableAvailable(configuredBinary, lookupEnv)) {
     return configuredBinary;
   }
   const hermesHome = env["HERMES_HOME"] ?? join(homeDir, ".hermes");
@@ -76,7 +79,7 @@ export function resolveHermesBinary(
     join(hermesHome, "bin", "hermes"),
   ];
   for (const candidate of candidates) {
-    if (isExecutableAvailable(candidate)) {
+    if (isExecutableAvailable(candidate, lookupEnv)) {
       return candidate;
     }
   }
@@ -92,7 +95,8 @@ export async function detectHermesVersion(
   binary: string,
   options: DetectHermesVersionOptions = {}
 ): Promise<HermesVersionDetectionResult> {
-  if (!isExecutableAvailable(binary)) {
+  const spawnEnv = buildSpawnEnv(options.env);
+  if (!isExecutableAvailable(binary, spawnEnv)) {
     return {
       ok: false,
       code: "HERMES_BINARY_NOT_FOUND",
@@ -109,7 +113,7 @@ export async function detectHermesVersion(
     try {
       child = spawn(binary, ["acp", "--version"], {
         shell: false,
-        env: buildSpawnEnv(),
+        env: spawnEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {

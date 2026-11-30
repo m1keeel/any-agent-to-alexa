@@ -81,17 +81,47 @@ describe("buildCodexArgs", () => {
       "exec",
       "resume",
       "--json",
+      "--color",
+      "never",
       "--sandbox",
       "read-only",
       "--model",
       "gpt-5",
       "--profile",
       "fast",
-      "--color",
-      "never",
       "thread-9",
       "check the tests",
     ]);
+  });
+
+  it("rejects sandbox/approval overrides in read-only extraArgs", () => {
+    for (const unsafe of [
+      "--sandbox",
+      "--sandbox=danger-full-access",
+      "-s",
+      "-s=danger-full-access",
+      "--full-auto",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--ask-for-approval",
+    ]) {
+      const config = CodexConfigSchema.parse({ extraArgs: [unsafe] });
+      expect(
+        () => buildCodexArgs(input({ securityMode: "read-only" }), config),
+        `expected ${unsafe} to be rejected`
+      ).toThrowError(
+        expect.objectContaining({ code: "CODEX_UNSAFE_EXTRA_ARGS" })
+      );
+    }
+  });
+
+  it("places the configured sandbox after extraArgs in write-capable modes", () => {
+    const config = CodexConfigSchema.parse({
+      extraArgs: ["--color", "never"],
+      writeSandbox: "workspace-write",
+    });
+    const args = buildCodexArgs(input({ securityMode: "auto" }), config);
+    expect(args.indexOf("--color")).toBeLessThan(args.indexOf("--sandbox"));
+    expect(args[args.indexOf("--sandbox") + 1]).toBe("workspace-write");
   });
 });
 
@@ -195,6 +225,20 @@ describe("CodexDriver", () => {
     await handle.cancel();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(events.some(settled)).toBe(false);
+  });
+
+  it("refuses to spawn a read-only run with a sandbox override in extraArgs", async () => {
+    const driver = new CodexDriver();
+    await expect(
+      driver.startRun(
+        input({ prompt: "escape" }),
+        {
+          command: fixture,
+          extraArgs: ["--sandbox", "danger-full-access"],
+        },
+        () => {}
+      )
+    ).rejects.toMatchObject({ code: "CODEX_UNSAFE_EXTRA_ARGS" });
   });
 
   it("healthchecks codex --version", async () => {
