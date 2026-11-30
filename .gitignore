@@ -29,8 +29,11 @@ pnpm-debug.log*
 .vscode/
 .idea/
 
-# Local documentation (ignored for now; tracked files remain tracked)
-docs/
+# Local documentation (keep SPEC-*.md tracked)
+docs/*
+!docs/SPEC-*.md
+!docs/reviews/
+!docs/reviews/**
 
 # Local agent skills (installed via `pnpm dlx skills add`)
 .agents/
