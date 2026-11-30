@@ -1,10 +1,23 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { parseConfig, resolveConfigPath } from "@any-agent-alexa/core";
+import {
+  hashPin,
+  PIN_FORMAT_REGEX,
+  parseConfig,
+  resolveConfigPath,
+} from "@any-agent-alexa/core";
 import { getSkillPackageDir } from "@any-agent-alexa/alexa-skill";
 
-const AGENTS = ["claude-code", "opencode", "acp", "generic-cli"] as const;
+const AGENTS = [
+  "claude-code",
+  "opencode",
+  "codex",
+  "hermes",
+  "http-agent",
+  "acp",
+  "generic-cli",
+] as const;
 type AgentKind = (typeof AGENTS)[number];
 
 const LOCALES = ["es-ES", "es-MX", "en-US"] as const;
@@ -19,6 +32,8 @@ export interface InitOptions {
   userId?: string;
   workspace?: string;
   force?: boolean;
+  /** Optional verbal PIN to hash into `config.security` during init. */
+  pin?: string;
   /** Test/embedding hook; defaults to console.log. */
   log?: (line: string) => void;
 }
@@ -44,6 +59,21 @@ function agentTemplate(kind: AgentKind): AgentTemplate {
       return { displayName: "Claude Code", aliases: ["claude"], driverConfig: {} };
     case "opencode":
       return { displayName: "OpenCode", aliases: ["open code"], driverConfig: {} };
+    case "codex":
+      return { displayName: "Codex", aliases: ["codex"], driverConfig: {} };
+    case "hermes":
+      return {
+        displayName: "Hermes",
+        aliases: ["hermes"],
+        driverConfig: { hermesBinary: "hermes", transport: "acp" },
+      };
+    case "http-agent":
+      return {
+        displayName: "HTTP Agent",
+        aliases: ["http", "openclaw", "open claw"],
+        driverConfig: { baseUrl: "http://127.0.0.1:8080", mode: "webhook" },
+        note: "Edit the http-agent driverConfig.baseUrl/headers to point at OpenClaw or your remote agent.",
+      };
     case "acp":
       return {
         displayName: "ACP Agent",
@@ -101,7 +131,11 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
     try {
       appId = await askText(rl, "Alexa Skill applicationId", appId || undefined);
       userId = await askText(rl, "Allowed Alexa userId", userId || undefined);
-      agent = await askText(rl, "Default agent driver (claude-code/opencode/acp/generic-cli)", agent);
+      agent = await askText(
+        rl,
+        "Default agent driver (claude-code/opencode/codex/hermes/http-agent/acp/generic-cli)",
+        agent
+      );
       locale = await askText(rl, "Default locale (es-ES/es-MX/en-US)", locale);
       workspace = await askText(
         rl,
@@ -126,6 +160,21 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
   if (!isLocale(locale)) {
     log(`Invalid --locale "${locale}". Expected one of: ${LOCALES.join(", ")}.`);
     return 1;
+  }
+
+  let security: Record<string, string> | undefined;
+  const pin = options.pin?.trim();
+  if (pin !== undefined && pin !== "") {
+    if (!PIN_FORMAT_REGEX.test(pin)) {
+      log("Invalid --pin: expected 4 to 8 ASCII digits.");
+      return 1;
+    }
+    try {
+      security = hashPin(pin);
+    } catch (error) {
+      log((error as Error).message);
+      return 1;
+    }
   }
 
   const template = agentTemplate(agent);
@@ -156,6 +205,7 @@ export async function runInit(options: InitOptions = {}): Promise<number> {
       : {},
     defaults,
     voice: {},
+    ...(security !== undefined ? { security } : {}),
     agents: {
       [agent]: {
         driver: agent,

@@ -7,7 +7,11 @@ import {
   SqliteStore,
   type BridgeConfig,
 } from "@any-agent-alexa/core";
-import { createDefaultRegistry, inspectOpenCodeConfig } from "@any-agent-alexa/drivers";
+import {
+  createDefaultRegistry,
+  inspectHermesConfig,
+  inspectOpenCodeConfig,
+} from "@any-agent-alexa/drivers";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 
@@ -131,11 +135,21 @@ function checkSecurity(config: BridgeConfig): DoctorCheck[] {
     }
   }
   if (confirmWriteAgents.size > 0) {
-    checks.push({
-      name: "security:confirm-write",
-      status: "fail",
-      detail: `confirm-write is blocked in Phase 1: ${[...confirmWriteAgents].join(", ")}`,
-    });
+    const hasPin = Boolean(config.security.pinHash && config.security.pinSalt);
+    const usage = [...confirmWriteAgents].join(", ");
+    if (hasPin) {
+      checks.push({
+        name: "security:confirm-write",
+        status: "pass",
+        detail: `confirm-write enabled with verbal PIN configured: ${usage}`,
+      });
+    } else {
+      checks.push({
+        name: "security:confirm-write",
+        status: "fail",
+        detail: `confirm-write is used by ${usage}, but no verbal PIN is configured. Run 'any-agent-alexa set-pin'.`,
+      });
+    }
   } else {
     checks.push({
       name: "security:confirm-write",
@@ -214,26 +228,41 @@ async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
         continue;
       }
 
-      const inspection =
+      const openCodeInspection =
         agent.driver === "opencode" ? await inspectOpenCodeConfig(agent.driverConfig) : null;
-      if (inspection !== null && !inspection.ok) {
+      if (openCodeInspection !== null && !openCodeInspection.ok) {
         checks.push({
           name,
           status:
-            inspection.code === "OPENCODE_VERSION_UNSUPPORTED" &&
-            inspection.detected !== undefined
+            openCodeInspection.code === "OPENCODE_VERSION_UNSUPPORTED" &&
+            openCodeInspection.detected !== undefined
               ? "warn"
               : "fail",
-          detail: `${inspection.code}: ${inspection.message}`,
+          detail: `${openCodeInspection.code}: ${openCodeInspection.message}`,
+        });
+        continue;
+      }
+
+      const hermesInspection =
+        agent.driver === "hermes" ? await inspectHermesConfig(agent.driverConfig) : null;
+      if (hermesInspection !== null && !hermesInspection.ok) {
+        checks.push({
+          name,
+          status: "fail",
+          detail: `${hermesInspection.code ?? "HERMES_INSPECTION_FAILED"}: ${
+            hermesInspection.message ?? "Hermes inspection failed"
+          }`,
         });
         continue;
       }
 
       const result = await driver.healthcheck(agent.driverConfig);
       const selectionDetail =
-        inspection !== null && inspection.ok
-          ? `binary=${inspection.binary}, version=${inspection.version}, transport=${inspection.transport}; ${inspection.reason}; `
-          : "";
+        openCodeInspection !== null && openCodeInspection.ok
+          ? `binary=${openCodeInspection.binary}, version=${openCodeInspection.version}, transport=${openCodeInspection.transport}; ${openCodeInspection.reason}; `
+          : hermesInspection !== null && hermesInspection.ok
+            ? `binary=${hermesInspection.binary}, version=${hermesInspection.version ?? "http"}, transport=${hermesInspection.transport}; `
+            : "";
       checks.push({
         name,
         status: result.ok ? "pass" : "fail",

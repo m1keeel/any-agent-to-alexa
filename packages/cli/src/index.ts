@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { runInit } from "./commands/init.js";
 import { runStart } from "./commands/start.js";
 import { runDoctor } from "./commands/doctor.js";
+import { runSetPin } from "./commands/set-pin.js";
 
 export const CLI_VERSION = "0.1.0";
 
@@ -17,6 +18,7 @@ interface InitCliOptions {
   userId?: string;
   workspace?: string;
   force?: boolean;
+  pin?: string;
 }
 
 interface StartCliOptions {
@@ -28,6 +30,12 @@ interface StartCliOptions {
 interface DoctorCliOptions {
   config?: string;
   json?: boolean;
+}
+
+interface SetPinCliOptions {
+  config?: string;
+  pin?: string;
+  clear?: boolean;
 }
 
 function parseIntOption(value: string | undefined): number | undefined {
@@ -56,6 +64,7 @@ export function buildProgram(): Command {
     .option("--user-id <id>", "allowed Alexa userId")
     .option("--workspace <path>", "default workspace path")
     .option("--force", "overwrite an existing config")
+    .option("--pin <digits>", "4-8 digit verbal PIN for confirm-write agents")
     .action(async (options: InitCliOptions) => {
       process.exitCode = await runInit({
         ...(options.config !== undefined ? { configPath: options.config } : {}),
@@ -65,6 +74,7 @@ export function buildProgram(): Command {
         ...(options.appId !== undefined ? { appId: options.appId } : {}),
         ...(options.userId !== undefined ? { userId: options.userId } : {}),
         ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
+        ...(options.pin !== undefined ? { pin: options.pin } : {}),
         force: options.force === true,
       });
     });
@@ -94,6 +104,20 @@ export function buildProgram(): Command {
       process.exitCode = await runDoctor({
         ...(options.config !== undefined ? { configPath: options.config } : {}),
         json: options.json === true,
+      });
+    });
+
+  program
+    .command("set-pin")
+    .description("Set or clear the verbal PIN used by confirm-write agents")
+    .option("-c, --config <path>", "config file path")
+    .option("--pin <digits>", "4-8 digit PIN (non-interactive setup)")
+    .option("--clear", "remove pinHash and pinSalt from the config")
+    .action(async (options: SetPinCliOptions) => {
+      process.exitCode = await runSetPin({
+        ...(options.config !== undefined ? { configPath: options.config } : {}),
+        ...(options.pin !== undefined ? { pin: options.pin } : {}),
+        clear: options.clear === true,
       });
     });
 
@@ -128,3 +152,4 @@ if (invokedDirectly()) {
 export { runInit } from "./commands/init.js";
 export { runStart } from "./commands/start.js";
 export { runDoctor, diagnose } from "./commands/doctor.js";
+export { runSetPin, type SetPinOptions } from "./commands/set-pin.js";
