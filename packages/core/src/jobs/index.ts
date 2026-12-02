@@ -25,7 +25,7 @@ import type {
   SwitchContextResult,
 } from "../contracts/index.js";
 import { DriverError } from "../errors.js";
-import { PolicyEngine } from "../policy/index.js";
+import { PolicyEngine, suggestWritableWorkspace } from "../policy/index.js";
 import { AgentWorkspaceResolver } from "../router/index.js";
 import { extractAgentHint } from "../router/agent-hint.js";
 import type { SqliteStore } from "../storage/index.js";
@@ -1321,7 +1321,10 @@ export class JobManager implements BridgeGateway {
         ...base,
         outcome: "error",
         errorCode: latest.errorCode ?? "JOB_FAILED",
-        speechText: errorSpeech(locale, latest.errorCode ?? "JOB_FAILED"),
+        speechText:
+          latest.errorCode === "READ_ONLY_WRITE_DENIED"
+            ? this.readOnlyDeniedSpeech(latest, locale)
+            : errorSpeech(locale, latest.errorCode ?? "JOB_FAILED"),
       };
     }
     if (latest.status === "cancelled") {
@@ -1496,6 +1499,31 @@ export class JobManager implements BridgeGateway {
     }
   }
 
+  /**
+   * Workspace-aware speech for a failed `READ_ONLY_WRITE_DENIED` job. Only the
+   * spoken text changes: the persisted error code, security mode and active
+   * context remain untouched. Missing workspace context keeps the generic
+   * fallback, and filesystem paths are never spoken.
+   */
+  private readOnlyDeniedSpeech(job: JobRecord, locale: string): string {
+    if (job.workspaceId === null) {
+      return message(locale, "readOnlyWriteDenied");
+    }
+    const workspace = this.config.workspaces[job.workspaceId];
+    if (workspace === undefined) {
+      return message(locale, "readOnlyWriteDenied");
+    }
+    const workspaceName = workspace.displayName.trim();
+    const suggestion = suggestWritableWorkspace(this.config, job.agentId, job.workspaceId);
+    if (suggestion !== null) {
+      return message(locale, "readOnlyWriteDeniedSuggestWorkspace", {
+        workspace: workspaceName,
+        suggestion: suggestion.spokenName,
+      });
+    }
+    return message(locale, "readOnlyWriteDeniedWorkspace", { workspace: workspaceName });
+  }
+
   async getStatus(userId: string, locale: string, jobId?: string): Promise<JobStatusResult> {
     const effectiveLocale = locale || this.config.alexa.defaultLocale;
     const job = this.resolveJob(userId, jobId);
@@ -1548,9 +1576,11 @@ export class JobManager implements BridgeGateway {
       }
       case "failed": {
         result.speechText =
-          job.errorCode !== null
-            ? errorSpeech(effectiveLocale, job.errorCode)
-            : message(effectiveLocale, "failed");
+          job.errorCode === "READ_ONLY_WRITE_DENIED"
+            ? this.readOnlyDeniedSpeech(job, effectiveLocale)
+            : job.errorCode !== null
+              ? errorSpeech(effectiveLocale, job.errorCode)
+              : message(effectiveLocale, "failed");
         break;
       }
       case "cancelled": {
@@ -1621,9 +1651,11 @@ export class JobManager implements BridgeGateway {
       speechText:
         job.status === "cancelled"
           ? this.cancelledSpeech(job, effectiveLocale)
-          : job.errorCode !== null
-            ? errorSpeech(effectiveLocale, job.errorCode)
-            : message(effectiveLocale, "failed"),
+          : job.errorCode === "READ_ONLY_WRITE_DENIED"
+            ? this.readOnlyDeniedSpeech(job, effectiveLocale)
+            : job.errorCode !== null
+              ? errorSpeech(effectiveLocale, job.errorCode)
+              : message(effectiveLocale, "failed"),
       ...(agentDisplayName !== undefined ? { agentDisplayName } : {}),
     };
   }

@@ -41,6 +41,8 @@
     "approvalExpired": "The confirmation window expired and the task was cancelled. Please ask again.",
     "approvalRejected": "The write request was rejected and the task was cancelled.",
     "readOnlyWriteDenied": "The agent tried to perform a write action, which is blocked in read-only mode.",
+    "readOnlyWriteDeniedWorkspace": "The workspace {workspace} is configured as read-only.",
+    "readOnlyWriteDeniedSuggestWorkspace": "The workspace {workspace} is configured as read-only. Say: use project {suggestion}, to work with write permissions.",
     "statusNeedsApproval": "{agent} is waiting for your verbal PIN confirmation. Say: confirm with pin, followed by your code.",
     "progressiveWorking": "Asking {agent}, one moment.",
     "progressTerminal": "{agent} is running a terminal command",

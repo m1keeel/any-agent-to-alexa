@@ -5,7 +5,9 @@ import {
   PolicyError,
   hashPin,
   resolveEffectiveSecurityMode,
+  suggestWritableWorkspace,
   verifyPin,
+  type BridgeConfig,
 } from "../src/index.js";
 import { makeConfig } from "./helpers.js";
 
@@ -145,5 +147,209 @@ describe("PolicyEngine PIN helpers", () => {
 
     const withoutPin = new PolicyEngine(policyConfig());
     expect(withoutPin.verifyUserPin("2468")).toBe(false);
+  });
+});
+
+type TestAgentMode = "read-only" | "confirm-write" | "auto";
+
+function testAgent(securityMode?: TestAgentMode): Record<string, unknown> {
+  return {
+    driver: "claude-code",
+    displayName: "Test Agent",
+    aliases: [],
+    enabled: true,
+    ...(securityMode !== undefined ? { securityMode } : {}),
+    driverConfig: {},
+  };
+}
+
+function testWorkspace(
+  path: string,
+  displayName: string,
+  options: { aliases?: string[]; overrides?: Record<string, TestAgentMode> } = {}
+): Record<string, unknown> {
+  return {
+    path,
+    displayName,
+    aliases: options.aliases ?? [],
+    securityModeOverrides: options.overrides ?? {},
+  };
+}
+
+function suggestionConfig(
+  agents: Record<string, unknown>,
+  workspaces: Record<string, unknown>
+): BridgeConfig {
+  return makeConfig((input) => {
+    input["defaults"] = { securityMode: "read-only" };
+    input["agents"] = agents;
+    input["workspaces"] = workspaces;
+  });
+}
+
+describe("suggestWritableWorkspace", () => {
+  it("excludes the current workspace and speaks the first non-empty trimmed alias", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        lab: testWorkspace("/srv/lab", "Lab", { aliases: ["lab"] }),
+        dev: testWorkspace("/srv/dev", "Development", {
+          aliases: ["", "  dev  ", "other"],
+        }),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "lab")).toEqual({
+      id: "dev",
+      spokenName: "dev",
+    });
+  });
+
+  it("excludes candidates resolving to read-only through workspace, agent or default settings", () => {
+    const overrideAndAgentConfig = suggestionConfig(
+      { writer: testAgent("confirm-write"), reader: testAgent("read-only") },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        overridden: testWorkspace("/repo/overridden", "Overridden", {
+          overrides: { writer: "read-only" },
+        }),
+      }
+    );
+    // Workspace override: the only alternative resolves to read-only.
+    expect(suggestWritableWorkspace(overrideAndAgentConfig, "writer", "current")).toBeNull();
+    // Agent setting: `reader` is read-only everywhere.
+    expect(suggestWritableWorkspace(overrideAndAgentConfig, "reader", "current")).toBeNull();
+
+    // Default: an agent without a mode inherits the read-only default.
+    const defaultConfig = suggestionConfig(
+      { unset: testAgent() },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        plain: testWorkspace("/repo/plain", "Plain"),
+      }
+    );
+    expect(suggestWritableWorkspace(defaultConfig, "unset", "current")).toBeNull();
+  });
+
+  it("prefers confirm-write over auto even when auto comes first in configuration order", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("read-only") },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        autoFirst: testWorkspace("/repo/auto", "Auto", {
+          overrides: { writer: "auto" },
+        }),
+        confirmSecond: testWorkspace("/repo/confirm", "Confirm", {
+          overrides: { writer: "confirm-write" },
+        }),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "current")).toEqual({
+      id: "confirmSecond",
+      spokenName: "Confirm",
+    });
+  });
+
+  it("prefers equal, ancestor or descendant paths over unrelated paths", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        current: testWorkspace("/repo/app", "App"),
+        unrelated: testWorkspace("/other/thing", "Unrelated"),
+        descendant: testWorkspace("/repo/app/packages/core", "Core"),
+        ancestor: testWorkspace("/repo", "Repo"),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "current")).toEqual({
+      id: "descendant",
+      spokenName: "Core",
+    });
+  });
+
+  it("does not treat a shared string prefix as a path relationship", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        current: testWorkspace("/repo/app", "App"),
+        prefixTwin: testWorkspace("/repo/app2", "App Two"),
+        descendant: testWorkspace("/repo/app/sub", "Sub"),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "current")).toEqual({
+      id: "descendant",
+      spokenName: "Sub",
+    });
+  });
+
+  it("falls back to configuration order when mode and relationship tie", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        first: testWorkspace("/elsewhere/first", "First"),
+        second: testWorkspace("/elsewhere/second", "Second"),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "current")).toEqual({
+      id: "first",
+      spokenName: "First",
+    });
+  });
+
+  it("falls back to the trimmed display name when aliases are empty", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        named: testWorkspace("/repo/named", "  Named Workspace  ", {
+          aliases: ["   ", ""],
+        }),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", "current")).toEqual({
+      id: "named",
+      spokenName: "Named Workspace",
+    });
+  });
+
+  it("returns null when there is no eligible alternative", () => {
+    const onlyCurrent = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      { current: testWorkspace("/repo/current", "Current") }
+    );
+    expect(suggestWritableWorkspace(onlyCurrent, "writer", "current")).toBeNull();
+
+    const onlyReadOnly = suggestionConfig(
+      { writer: testAgent("read-only") },
+      {
+        current: testWorkspace("/repo/current", "Current"),
+        docs: testWorkspace("/repo/docs", "Docs"),
+      }
+    );
+    expect(suggestWritableWorkspace(onlyReadOnly, "writer", "current")).toBeNull();
+  });
+
+  it("handles a null or missing current workspace without throwing", () => {
+    const config = suggestionConfig(
+      { writer: testAgent("confirm-write") },
+      {
+        first: testWorkspace("/repo/first", "First"),
+        second: testWorkspace("/repo/second", "Second"),
+      }
+    );
+
+    expect(suggestWritableWorkspace(config, "writer", null)).toEqual({
+      id: "first",
+      spokenName: "First",
+    });
+    expect(suggestWritableWorkspace(config, "writer", "missing")).toEqual({
+      id: "first",
+      spokenName: "First",
+    });
   });
 });
