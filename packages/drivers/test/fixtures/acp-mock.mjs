@@ -3,6 +3,7 @@
 import { createInterface } from "node:readline";
 
 const lines = createInterface({ input: process.stdin, terminal: false });
+const replayMode = process.env.ACP_MOCK_REPLAY === "1";
 let pendingPromptId = null;
 let activeSessionId = "session-1";
 let permissionResolver = null;
@@ -82,7 +83,9 @@ lines.on("line", async (line) => {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
-        sessionCapabilities: { resume: true },
+        // Replay mode models agents that can load history but cannot resume
+        // without replaying it. Default mode keeps the resume capability.
+        sessionCapabilities: replayMode ? {} : { resume: true },
       },
     });
     return;
@@ -96,6 +99,27 @@ lines.on("line", async (line) => {
 
   if (message.method === "session/resume" || message.method === "session/load") {
     activeSessionId = message.params?.sessionId ?? activeSessionId;
+    if (replayMode && message.method === "session/load") {
+      // Reproduce agents that replay prior history before answering
+      // `session/load`; the driver must ignore it until `session/prompt`.
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "OLD_RESPONSE_MUST_NOT_APPEAR" },
+        },
+      });
+      notification("session/update", {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "replayed-tool",
+          title: "REPLAYED_TOOL_MUST_NOT_APPEAR",
+          kind: "search",
+          status: "pending",
+        },
+      });
+    }
     respond(message.id, {});
     return;
   }
