@@ -1,5 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import type { BridgeConfig } from "../config/index.js";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { BridgeConfig, WorkspaceConfig } from "../config/index.js";
 import type { SecurityMode } from "../contracts/index.js";
 import { PolicyError } from "../errors.js";
 
@@ -113,4 +114,82 @@ export class PolicyEngine {
     }
     return verifyPin(pin, pinHash, pinSalt);
   }
+}
+
+export interface WritableWorkspaceSuggestion {
+  id: string;
+  spokenName: string;
+}
+
+/**
+ * True when `child` is equal to or nested inside `parent`. Uses only path
+ * arithmetic (`relative`) so `/repo/app2` is not treated as inside `/repo/app`.
+ */
+function isWithin(parent: string, child: string): boolean {
+  const relativePath = relative(resolve(parent), resolve(child));
+  if (relativePath === "") {
+    return true;
+  }
+  return (
+    relativePath !== ".." &&
+    !relativePath.startsWith(`..${sep}`) &&
+    !isAbsolute(relativePath)
+  );
+}
+
+function pathsRelated(first: string, second: string): boolean {
+  return isWithin(first, second) || isWithin(second, first);
+}
+
+/** First non-empty alias (trimmed), otherwise the trimmed display name. */
+function workspaceSpokenName(workspace: WorkspaceConfig): string {
+  for (const alias of workspace.aliases) {
+    const trimmed = alias.trim();
+    if (trimmed !== "") {
+      return trimmed;
+    }
+  }
+  return workspace.displayName.trim();
+}
+
+function writableModeRank(mode: SecurityMode): number {
+  return mode === "confirm-write" ? 0 : 1;
+}
+
+/**
+ * Deterministically picks the best writable workspace to suggest after a
+ * `READ_ONLY_WRITE_DENIED` failure. Pure: no filesystem, network or database
+ * access, and it never returns the workspace the failed job already used.
+ *
+ * Ranking: `confirm-write` before `auto`, then a path relationship (equal,
+ * ancestor or descendant) with the failed workspace, then configuration order.
+ * The suggestion is spoken guidance only; it never mutates router context.
+ */
+export function suggestWritableWorkspace(
+  config: BridgeConfig,
+  agentId: string,
+  currentWorkspaceId: string | null
+): WritableWorkspaceSuggestion | null {
+  const currentPath =
+    currentWorkspaceId !== null ? config.workspaces[currentWorkspaceId]?.path : undefined;
+
+  const best = Object.entries(config.workspaces)
+    .map(([id, workspace], order) => ({
+      id,
+      spokenName: workspaceSpokenName(workspace),
+      mode: resolveEffectiveSecurityMode(config, agentId, id),
+      related: currentPath !== undefined && pathsRelated(currentPath, workspace.path),
+      order,
+    }))
+    .filter((candidate) => candidate.id !== currentWorkspaceId)
+    .filter((candidate) => candidate.mode !== "read-only")
+    .sort(
+      (first, second) =>
+        writableModeRank(first.mode) - writableModeRank(second.mode) ||
+        Number(second.related) - Number(first.related) ||
+        first.order - second.order
+    )
+    .at(0);
+
+  return best === undefined ? null : { id: best.id, spokenName: best.spokenName };
 }

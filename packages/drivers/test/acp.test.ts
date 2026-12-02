@@ -199,6 +199,46 @@ describe("AcpDriver", () => {
     });
   });
 
+  it("ignores session/load history replay received before the new prompt", async () => {
+    const driver = new AcpDriver();
+    const events: NormalizedEvent[] = [];
+    await driver.startRun(
+      input("hello", { externalSessionId: "existing-session" }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        env: { ACP_MOCK_REPLAY: "1" },
+      },
+      (event) => events.push(event)
+    );
+    await waitFor(() => events.some(settled));
+
+    const completed = events.filter(
+      (event): event is Extract<NormalizedEvent, { type: "completed" }> =>
+        event.type === "completed"
+    );
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.rawText).toBe("Hello from ACP");
+
+    const progress = events.filter(
+      (event): event is Extract<NormalizedEvent, { type: "progress" }> =>
+        event.type === "progress"
+    );
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toMatchObject({
+      toolName: "search",
+      summary: "Searching",
+    });
+
+    expect(events.some((event) => event.type === "needs_approval")).toBe(false);
+    expect(events.some((event) => event.type === "session_bound")).toBe(false);
+    expect(events.some((event) => event.type === "error")).toBe(false);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("OLD_RESPONSE_MUST_NOT_APPEAR");
+    expect(serialized).not.toContain("REPLAYED_TOOL_MUST_NOT_APPEAR");
+  });
+
   it("maps max_tokens stop reasons to a completed event", async () => {
     const driver = new AcpDriver();
     const { events } = await collect(driver, "maxtokens");

@@ -41,6 +41,8 @@
     "approvalExpired": "El tiempo de confirmación ha expirado y la tarea fue cancelada. Vuelve a intentarlo.",
     "approvalRejected": "La solicitud de escritura fue rechazada y la tarea fue cancelada.",
     "readOnlyWriteDenied": "El agente intentó realizar una acción de escritura, lo cual está bloqueado en modo de solo lectura.",
+    "readOnlyWriteDeniedWorkspace": "El workspace {workspace} está configurado en solo lectura.",
+    "readOnlyWriteDeniedSuggestWorkspace": "El workspace {workspace} está configurado en solo lectura. Di: usa el proyecto {suggestion}, para trabajar con permisos de escritura.",
     "statusNeedsApproval": "{agent} está esperando tu confirmación con PIN verbal. Di: confirmo con pin, seguido de tu código.",
     "progressiveWorking": "Consultando a {agent}, un momento.",
     "progressTerminal": "{agent} está ejecutando un comando en la terminal",

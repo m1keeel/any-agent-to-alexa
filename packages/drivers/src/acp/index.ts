@@ -401,6 +401,8 @@ export class AcpDriver implements AgentDriver {
     let stderr = "";
     let sessionId: string | undefined;
     let accumulatedText = "";
+    /** Turn boundary: `session/load` replay is ignored until the prompt starts. */
+    let promptStarted = false;
     let nextRequestId = 2;
     const pending = new Map<number, PendingRequest>();
     const pendingApprovals = new Map<
@@ -602,6 +604,11 @@ export class AcpDriver implements AgentDriver {
         return;
       }
       if (updateType === "agent_message_chunk" || updateType === "agent_message") {
+        // Agents may replay prior turns as ordinary updates while answering
+        // `session/load`. Ignore everything before the new `session/prompt`.
+        if (!promptStarted) {
+          return;
+        }
         const content = asRecord(update["content"]);
         if (content?.["type"] === "text" && typeof content["text"] === "string") {
           accumulatedText += content["text"];
@@ -620,6 +627,11 @@ export class AcpDriver implements AgentDriver {
         return;
       }
       if (updateType === "tool_call" || updateType === "tool_call_update") {
+        // Replayed tool calls must not emit progress, touch tool state, or
+        // trigger the read-only guard for the new turn.
+        if (!promptStarted) {
+          return;
+        }
         const info = extractAcpToolCallInfo(update);
         const previous =
           info.toolCallId !== undefined ? toolCalls.get(info.toolCallId) : undefined;
@@ -857,6 +869,12 @@ export class AcpDriver implements AgentDriver {
         if (settled || cancelled || sessionId === undefined) {
           return;
         }
+
+        // Open a clean turn right before the prompt: any history replayed by
+        // `session/load` has already been ignored, and prompt notifications may
+        // arrive before the `session/prompt` response.
+        accumulatedText = "";
+        promptStarted = true;
 
         const promptResult = asRecord(
           await request("session/prompt", {
