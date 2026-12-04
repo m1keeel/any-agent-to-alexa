@@ -291,4 +291,4 @@ Add unit tests in `packages/core/test/voice.test.ts` (catalog, resolution, regis
    - Registering a new language (e.g., `"pt"`) makes `message("pt-BR", ...)` and `VoiceFormatter.buildPrompt(..., "pt-BR")` return the Portuguese strings; `stringsForLocale("pt-BR")` is covered in `packages/alexa-skill/test/i18n.test.ts`.
    - Registering a partial regional override (e.g., `"es-MX"` overriding only `messages.cancelDone`) returns the override for `"es-MX"`, falls back to `"es"` for all other keys, and leaves `"es-ES"` untouched.
 4. **Regression Parity:**
-   - All pre-existing tests across `core`, `drivers`, `alexa-skill`, `bridge-server`, and `cli` still pass unchanged; the full suite currently runs `22` test files and `356` tests.
+   - All pre-existing tests across `core`, `drivers`, `alexa-skill`, `bridge-server`, and `cli` still pass unchanged.
