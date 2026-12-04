@@ -10,6 +10,7 @@ import {
 } from "@any-agent-alexa/core";
 import { AcpDriver } from "../acp/index.js";
 import { initializeAcp } from "../acp/handshake.js";
+import { rejectLegacyPauseOnWriteKey } from "../shared/index.js";
 import {
   OpenCodeTransportPreferenceSchema,
   OpenCodeVersionPreferenceSchema,
@@ -18,42 +19,42 @@ import {
 } from "./selection.js";
 import { detectOpenCodeVersion, type VersionDetectionResult } from "./version.js";
 
-export const OpenCodeConfigSchema = z.object({
-  baseUrl: z.string().url().default("http://127.0.0.1:4096"),
-  directory: z.string().min(1).optional(),
-  auth: z
-    .object({
-      username: z.string().optional(),
-      password: z.string().optional(),
-      bearerToken: z.string().optional(),
-    })
-    .optional(),
-  agent: z.string().min(1).optional(),
-  model: z
-    .object({
-      providerID: z.string().min(1),
-      modelID: z.string().min(1),
-    })
-    .optional(),
-  /** OpenCode executable, or the installer's `opencode2` 2.x alias. */
-  opencodeBinary: z.string().min(1).default("opencode"),
-  version: OpenCodeVersionPreferenceSchema.default("auto"),
-  transport: OpenCodeTransportPreferenceSchema.default("auto"),
-  /** Extra environment variables for the ACP subprocess. */
-  env: z.record(z.string()).optional(),
-  /** ACP initialize timeout for 2.x launches and healthchecks. */
-  acpInitTimeoutMs: z.number().int().positive().default(10000),
-  /**
-   * In OpenCode 1.x HTTP this holds `permission.updated` events for a second
-   * verbal PIN. In OpenCode 2.x ACP turns are authorized by the pre-flight
-   * verbal PIN because OpenCode 2.x does not emit
-   * `session/request_permission` by default; the flag is intentionally ignored
-   * there (and `doctor` warns when it is set).
-   */
-  requireMidRunPin: z.boolean().default(false),
-  /** @deprecated Use requireMidRunPin. Legacy alias kept for config compatibility. */
-  pauseOnWriteInConfirmMode: z.boolean().optional(),
-});
+export const OpenCodeConfigSchema = rejectLegacyPauseOnWriteKey(
+  z.object({
+    baseUrl: z.string().url().default("http://127.0.0.1:4096"),
+    directory: z.string().min(1).optional(),
+    auth: z
+      .object({
+        username: z.string().optional(),
+        password: z.string().optional(),
+        bearerToken: z.string().optional(),
+      })
+      .optional(),
+    agent: z.string().min(1).optional(),
+    model: z
+      .object({
+        providerID: z.string().min(1),
+        modelID: z.string().min(1),
+      })
+      .optional(),
+    /** OpenCode executable, or the installer's `opencode2` 2.x alias. */
+    opencodeBinary: z.string().min(1).default("opencode"),
+    version: OpenCodeVersionPreferenceSchema.default("auto"),
+    transport: OpenCodeTransportPreferenceSchema.default("auto"),
+    /** Extra environment variables for the ACP subprocess. */
+    env: z.record(z.string()).optional(),
+    /** ACP initialize timeout for 2.x launches and healthchecks. */
+    acpInitTimeoutMs: z.number().int().positive().default(10000),
+    /**
+     * In OpenCode 1.x HTTP this holds `permission.updated` events for a second
+     * verbal PIN. In OpenCode 2.x ACP turns are authorized by the pre-flight
+     * verbal PIN because OpenCode 2.x does not emit
+     * `session/request_permission` by default; the flag is intentionally ignored
+     * there (and `doctor` warns when it is set).
+     */
+    requireMidRunPin: z.boolean().default(false),
+  })
+);
 
 export type OpenCodeConfig = z.infer<typeof OpenCodeConfigSchema>;
 

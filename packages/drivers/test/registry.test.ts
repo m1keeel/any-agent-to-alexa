@@ -68,6 +68,24 @@ describe("DriverRegistry", () => {
     }
   });
 
+  it("rejects the removed pauseOnWriteInConfirmMode key instead of disabling the mid-run PIN", () => {
+    const registry = new DriverRegistry();
+    for (const kind of ["acp", "opencode"]) {
+      try {
+        registry.validateDriverConfig(kind, {
+          ...(kind === "acp" ? { command: "acp-agent" } : {}),
+          pauseOnWriteInConfirmMode: true,
+        });
+        expect.unreachable(`expected ${kind} legacy config to fail`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(DriverError);
+        expect((error as DriverError).code).toBe("DRIVER_CONFIG_INVALID");
+        expect((error as DriverError).message).toContain("pauseOnWriteInConfirmMode");
+        expect((error as DriverError).message).toContain("rename it to requireMidRunPin");
+      }
+    }
+  });
+
   it("rejects unknown driver kinds", () => {
     const registry = new DriverRegistry();
     expect(() => registry.validateDriverConfig("bogus", {})).toThrowError(

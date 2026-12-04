@@ -441,23 +441,6 @@ describe("any-agent-alexa doctor", () => {
     expect(report.ok).toBe(true);
   });
 
-  it("warns for the legacy pauseOnWriteInConfirmMode alias on OpenCode 2.x ACP", async () => {
-    const dir = tempDir();
-    const opencode = fileURLToPath(
-      new URL("../../drivers/test/fixtures/opencode-acp-mock.mjs", import.meta.url)
-    );
-    const configPath = writeOpenCodeConfig(dir, opencode, {
-      pauseOnWriteInConfirmMode: true,
-    });
-    const report = await diagnose({ configPath });
-    const check = report.checks.find((entry) => entry.name === "driver:opencode");
-
-    expect(check?.status).toBe("warn");
-    expect(check?.detail).toContain("WARN: OpenCode 2.x ACP");
-    expect(check?.detail).toContain("pre-flight verbal PIN");
-    expect(report.ok).toBe(true);
-  });
-
   it("fails when explicit OpenCode version/transport conflicts with the binary", async () => {
     const dir = tempDir();
     const opencode = fileURLToPath(
