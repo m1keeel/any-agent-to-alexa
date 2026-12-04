@@ -392,8 +392,8 @@ Package coverage:
   commands, redaction, plans/backups/conflicts, setup-state persistence, and
   English next steps.
 
-`packages/*/tsconfig.json` includes only `src/**/*.ts`, so `pnpm typecheck` does
-not typecheck test files; Vitest transpiles them without typechecking.
+`packages/*/tsconfig.json` covers `src/` only, so `pnpm typecheck` does not
+typecheck test files; Vitest transpiles them without typechecking.
 
 ### Publishing
 
