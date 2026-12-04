@@ -508,6 +508,26 @@ describe("OpenCodeDriver", () => {
     expect(events.filter((event) => event.type === "error")).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "rejects the removed pauseOnWriteInConfirmMode key before network calls (%s)",
+    async (legacyValue) => {
+      const driver = httpDriver({
+        fetchImpl: async () => {
+          throw new Error("fetch must not run for a rejected config");
+        },
+      });
+      const config = { pauseOnWriteInConfirmMode: legacyValue };
+
+      const health = await driver.healthcheck(config);
+      expect(health.ok).toBe(false);
+      expect(health.detail).toContain("rename it to requireMidRunPin");
+
+      await expect(
+        driver.startRun(input({ externalSessionId: "existing" }), config, () => {})
+      ).rejects.toThrow(/rename it to requireMidRunPin/);
+    }
+  );
+
   it("rejects invalid config before network calls", async () => {
     const driver = httpDriver();
     await expect(

@@ -441,6 +441,26 @@ describe("any-agent-alexa doctor", () => {
     expect(report.ok).toBe(true);
   });
 
+  it.each([true, false])(
+    "fails closed when an OpenCode config still uses pauseOnWriteInConfirmMode: %s",
+    async (legacyValue) => {
+      const dir = tempDir();
+      const opencode = fileURLToPath(
+        new URL("../../drivers/test/fixtures/opencode-acp-mock.mjs", import.meta.url)
+      );
+      const configPath = writeOpenCodeConfig(dir, opencode, {
+        pauseOnWriteInConfirmMode: legacyValue,
+      });
+      const report = await diagnose({ configPath });
+      const check = report.checks.find((entry) => entry.name === "driver:opencode");
+
+      expect(report.ok).toBe(false);
+      expect(check?.status).toBe("fail");
+      expect(check?.detail).toContain("pauseOnWriteInConfirmMode");
+      expect(check?.detail).toContain("rename it to requireMidRunPin");
+    }
+  );
+
   it("fails when explicit OpenCode version/transport conflicts with the binary", async () => {
     const dir = tempDir();
     const opencode = fileURLToPath(
