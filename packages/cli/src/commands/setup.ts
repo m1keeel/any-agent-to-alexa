@@ -1,5 +1,5 @@
-import { existsSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, statSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
 import {
   AlexaEndpointUrlSchema,
   ConfigError,
@@ -12,22 +12,25 @@ import {
   normalizeInvocationName,
   type SecurityMode,
   type SupportedLocale,
-} from "@any-agent-alexa/core";
-import { createDefaultRegistry, isExecutableAvailable } from "@any-agent-alexa/drivers";
-import { agentTemplateFor, isAgentKind } from "../catalog/agents.js";
-import { isSupportedLocale } from "../catalog/locales.js";
+} from '@any-agent-alexa/core'
+import {
+  createDefaultRegistry,
+  isExecutableAvailable,
+} from '@any-agent-alexa/drivers'
+import { agentTemplateFor, isAgentKind } from '../catalog/agents.js'
+import { isSupportedLocale } from '../catalog/locales.js'
 import {
   buildTransactionPlan,
   applyTransaction,
   type ConfigAction,
-} from "../config/transaction.js";
+} from '../config/transaction.js'
 import {
   loadSetupState,
   makeSetupState,
   serializeSetupState,
   type SetupStage,
   type SetupState,
-} from "../config/setup-state.js";
+} from '../config/setup-state.js'
 import {
   assembleFinalConfig,
   cloneRecord,
@@ -37,14 +40,14 @@ import {
   projectPackage,
   rawSettings,
   type JsonRecord,
-} from "../setup/planner.js";
+} from '../setup/planner.js'
 import {
   initialConsoleInstructions,
   finalStartInstructions,
-} from "../setup/next-steps.js";
-import { runSetupPromptJourney } from "../setup/prompts.js";
-import { runPairingFlow } from "../setup/pairing.js";
-import { diagnose } from "../commands/doctor.js";
+} from '../setup/next-steps.js'
+import { runSetupPromptJourney } from '../setup/prompts.js'
+import { runPairingFlow } from '../setup/pairing.js'
+import { diagnose } from '../commands/doctor.js'
 import {
   createCommandContext,
   confirmPlan,
@@ -53,227 +56,233 @@ import {
   errorFromUnknown,
   type CommandContext,
   type CommandOptions,
-} from "../commands/common.js";
-import type { CommandResult, SetupStatus } from "../ui/output.js";
+} from '../commands/common.js'
+import type { CommandResult, SetupStatus } from '../ui/output.js'
 
 export interface SetupCommandOptions extends CommandOptions {
-  resume?: boolean;
-  applicationId?: string;
-  userId?: string[];
-  agent?: string[];
-  locale?: string[];
-  defaultLocale?: string;
-  defaultAgent?: string;
-  workspace?: string[];
-  defaultWorkspace?: string;
-  mode?: string;
-  pin?: string;
-  endpointUrl?: string;
-  invocation?: string[];
-  createDirectory?: boolean;
-  pairingTimeoutMs?: number;
+  resume?: boolean
+  applicationId?: string
+  userId?: string[]
+  agent?: string[]
+  locale?: string[]
+  defaultLocale?: string
+  defaultAgent?: string
+  workspace?: string[]
+  defaultWorkspace?: string
+  mode?: string
+  pin?: string
+  endpointUrl?: string
+  invocation?: string[]
+  createDirectory?: boolean
+  pairingTimeoutMs?: number
 }
 
 function record(value: unknown): JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
-    : {};
+    : {}
 }
 
 function enabledAgentIds(draft: JsonRecord): string[] {
-  return Object.entries(record(draft["agents"]))
-    .filter(([, agent]) => record(agent)["enabled"] !== false)
-    .map(([id]) => id);
+  return Object.entries(record(draft['agents']))
+    .filter(([, agent]) => record(agent)['enabled'] !== false)
+    .map(([id]) => id)
 }
 
 function findAgentByKind(draft: JsonRecord, kind: string): string | undefined {
-  for (const [id, agent] of Object.entries(record(draft["agents"]))) {
-    if (record(agent)["driver"] === kind) {
-      return id;
+  for (const [id, agent] of Object.entries(record(draft['agents']))) {
+    if (record(agent)['driver'] === kind) {
+      return id
     }
   }
-  return undefined;
+  return undefined
 }
 
 function uniqueAgentId(draft: JsonRecord, base: string): string {
-  let id = base;
-  let index = 2;
-  while (id in record(draft["agents"])) {
-    id = `${base}-${index}`;
-    index += 1;
+  let id = base
+  let index = 2
+  while (id in record(draft['agents'])) {
+    id = `${base}-${index}`
+    index += 1
   }
-  return id;
+  return id
 }
 
 function detectAgentKinds(): Set<string> {
-  const detected = new Set<string>();
-  // Imported lazily through the catalog to keep this deterministic in tests.
+  const detected = new Set<string>()
   const templates = [
-    "claude-code",
-    "opencode",
-    "codex",
-    "hermes",
-    "http-agent",
-    "acp",
-    "generic-cli",
-  ] as const;
+    'claude-code',
+    'opencode',
+    'codex',
+    'hermes',
+    'http-agent',
+    'acp',
+    'generic-cli',
+  ] as const
   for (const kind of templates) {
-    const template = agentTemplateFor(kind);
+    const template = agentTemplateFor(kind)
     if (
       template.detectionBinaries.some((binary) =>
-        isExecutableAvailable(binary, process.env)
+        isExecutableAvailable(binary, process.env),
       )
     ) {
-      detected.add(kind);
+      detected.add(kind)
     }
   }
-  return detected;
+  return detected
 }
 
 function parseSecurityMode(value: string): SecurityMode {
-  const result = SecurityModeSchema.safeParse(value);
+  const result = SecurityModeSchema.safeParse(value)
   if (!result.success) {
     throw new ConfigError(
-      "SECURITY_MODE_INVALID",
-      `Invalid security mode "${value}". Expected read-only, confirm-write or auto.`
-    );
+      'SECURITY_MODE_INVALID',
+      `Invalid security mode "${value}". Expected read-only, confirm-write or auto.`,
+    )
   }
-  return result.data;
+  return result.data
 }
 
 function applyPin(draft: JsonRecord, pin: string): void {
   if (!/^\d{4}$/.test(pin)) {
-    throw new ConfigError("PIN_INVALID_FORMAT", "PIN must be exactly 4 digits.");
+    throw new ConfigError('PIN_INVALID_FORMAT', 'PIN must be exactly 4 digits.')
   }
   const security =
-    draft["security"] !== null &&
-    typeof draft["security"] === "object" &&
-    !Array.isArray(draft["security"])
-      ? (draft["security"] as JsonRecord)
-      : {};
-  draft["security"] = { ...security, ...hashPin(pin) };
+    draft['security'] !== null &&
+    typeof draft['security'] === 'object' &&
+    !Array.isArray(draft['security'])
+      ? (draft['security'] as JsonRecord)
+      : {}
+  draft['security'] = { ...security, ...hashPin(pin) }
 }
 
 function configureEnabledAgents(draft: JsonRecord, mode: SecurityMode): void {
-  const agents = record(draft["agents"]);
+  const agents = record(draft['agents'])
   for (const [id, value] of Object.entries(agents)) {
-    const agent = record(value);
-    if (agent["enabled"] !== false) {
-      agent["securityMode"] = mode;
-      agents[id] = agent;
+    const agent = record(value)
+    if (agent['enabled'] !== false) {
+      agent['securityMode'] = mode
+      agents[id] = agent
     }
   }
-  draft["agents"] = agents;
+  draft['agents'] = agents
 }
 
-function applyAgentFlags(draft: JsonRecord, drivers: readonly string[] | undefined): void {
+function applyAgentFlags(
+  draft: JsonRecord,
+  drivers: readonly string[] | undefined,
+): void {
   if (drivers === undefined || drivers.length === 0) {
-    return;
+    return
   }
-  const agents = record(draft["agents"]);
+  const agents = record(draft['agents'])
   for (const rawKind of drivers) {
     if (!isAgentKind(rawKind)) {
       throw new ConfigError(
-        "AGENT_DRIVER_UNKNOWN",
-        `Unknown driver "${rawKind}". Expected one of: claude-code, opencode, codex, hermes, http-agent, acp, generic-cli.`
-      );
+        'AGENT_DRIVER_UNKNOWN',
+        `Unknown driver "${rawKind}". Expected one of: claude-code, opencode, codex, hermes, http-agent, acp, generic-cli.`,
+      )
     }
-    const template = agentTemplateFor(rawKind);
-    const existing = findAgentByKind(draft, rawKind);
+    const template = agentTemplateFor(rawKind)
+    const existing = findAgentByKind(draft, rawKind)
     if (existing !== undefined) {
-      const agent = record(agents[existing]);
-      agent["enabled"] = true;
-      agents[existing] = agent;
-      continue;
+      const agent = record(agents[existing])
+      agent['enabled'] = true
+      agents[existing] = agent
+      continue
     }
-    const id = uniqueAgentId(draft, template.defaultId);
+    const id = uniqueAgentId(draft, template.defaultId)
     agents[id] = {
       driver: rawKind,
       displayName: template.displayName,
       aliases: template.defaultAliases,
       enabled: true,
       driverConfig: cloneRecord(template.defaultConfig),
-    };
-  }
-  draft["agents"] = agents;
-  const defaults = record(draft["defaults"]);
-  const current = defaults["agentId"];
-  const currentEnabled =
-    typeof current === "string" &&
-    current in agents &&
-    record(agents[current])["enabled"] !== false;
-  if (!currentEnabled) {
-    const first = Object.entries(agents).find(
-      ([, agent]) => record(agent)["enabled"] !== false
-    )?.[0];
-    if (first !== undefined) {
-      defaults["agentId"] = first;
     }
   }
-  draft["defaults"] = defaults;
+  draft['agents'] = agents
+  const defaults = record(draft['defaults'])
+  const current = defaults['agentId']
+  const currentEnabled =
+    typeof current === 'string' &&
+    current in agents &&
+    record(agents[current])['enabled'] !== false
+  if (!currentEnabled) {
+    const first = Object.entries(agents).find(
+      ([, agent]) => record(agent)['enabled'] !== false,
+    )?.[0]
+    if (first !== undefined) {
+      defaults['agentId'] = first
+    }
+  }
+  draft['defaults'] = defaults
 }
 
 function applyLocaleFlags(
   draft: JsonRecord,
   locales: readonly string[] | undefined,
-  defaultLocaleFlag: string | undefined
+  defaultLocaleFlag: string | undefined,
 ): void {
-  const alexa = record(draft["alexa"]);
+  const alexa = record(draft['alexa'])
   if (locales !== undefined && locales.length > 0) {
-    const selected: SupportedLocale[] = [];
+    const selected: SupportedLocale[] = []
     for (const value of locales) {
       if (!isSupportedLocale(value)) {
         throw new ConfigError(
-          "LOCALE_INVALID",
-          `Unsupported locale "${value}". Expected one of: ${SUPPORTED_LOCALES.join(", ")}.`
-        );
+          'LOCALE_INVALID',
+          `Unsupported locale "${value}". Expected one of: ${SUPPORTED_LOCALES.join(', ')}.`,
+        )
       }
       if (!selected.includes(value)) {
-        selected.push(value);
+        selected.push(value)
       }
     }
-    alexa["enabledLocales"] = selected;
-    const existingDefault = typeof alexa["defaultLocale"] === "string" ? alexa["defaultLocale"] : undefined;
-    alexa["defaultLocale"] =
-      existingDefault !== undefined && selected.includes(existingDefault as SupportedLocale)
+    alexa['enabledLocales'] = selected
+    const existingDefault =
+      typeof alexa['defaultLocale'] === 'string'
+        ? alexa['defaultLocale']
+        : undefined
+    alexa['defaultLocale'] =
+      existingDefault !== undefined &&
+      selected.includes(existingDefault as SupportedLocale)
         ? existingDefault
-        : selected[0];
+        : selected[0]
   }
   if (defaultLocaleFlag !== undefined) {
     if (!isSupportedLocale(defaultLocaleFlag)) {
       throw new ConfigError(
-        "LOCALE_INVALID",
-        `Unsupported locale "${defaultLocaleFlag}".`
-      );
+        'LOCALE_INVALID',
+        `Unsupported locale "${defaultLocaleFlag}".`,
+      )
     }
-    const enabled = Array.isArray(alexa["enabledLocales"])
-      ? (alexa["enabledLocales"] as SupportedLocale[])
-      : [alexa["defaultLocale"] as SupportedLocale];
+    const enabled = Array.isArray(alexa['enabledLocales'])
+      ? (alexa['enabledLocales'] as SupportedLocale[])
+      : [alexa['defaultLocale'] as SupportedLocale]
     if (!enabled.includes(defaultLocaleFlag)) {
-      enabled.push(defaultLocaleFlag);
+      enabled.push(defaultLocaleFlag)
     }
-    alexa["enabledLocales"] = enabled;
-    alexa["defaultLocale"] = defaultLocaleFlag;
+    alexa['enabledLocales'] = enabled
+    alexa['defaultLocale'] = defaultLocaleFlag
   }
-  const enabled = Array.isArray(alexa["enabledLocales"])
-    ? (alexa["enabledLocales"] as SupportedLocale[])
-    : [alexa["defaultLocale"] as SupportedLocale];
-  const names = record(alexa["invocationNames"]);
+  const enabled = Array.isArray(alexa['enabledLocales'])
+    ? (alexa['enabledLocales'] as SupportedLocale[])
+    : [alexa['defaultLocale'] as SupportedLocale]
+  const names = record(alexa['invocationNames'])
   for (const key of Object.keys(names)) {
     if (!enabled.includes(key as SupportedLocale)) {
-      delete names[key];
+      delete names[key]
     }
   }
-  alexa["invocationNames"] = names;
-  draft["alexa"] = alexa;
+  alexa['invocationNames'] = names
+  draft['alexa'] = alexa
 }
 
 function validateWorkspacePath(path: string): void {
   if (existsSync(path) && !statSync(path).isDirectory()) {
     throw new ConfigError(
-      "WORKSPACE_PATH_NOT_DIRECTORY",
-      `Workspace path is not a directory: ${path}`
-    );
+      'WORKSPACE_PATH_NOT_DIRECTORY',
+      `Workspace path is not a directory: ${path}`,
+    )
   }
 }
 
@@ -282,345 +291,373 @@ function applyWorkspaceFlags(
   paths: readonly string[] | undefined,
   defaultWorkspaceFlag: string | undefined,
   createDirectory: boolean,
-  directoriesToCreate: string[]
+  directoriesToCreate: string[],
 ): void {
-  const workspaces = record(draft["workspaces"]);
+  const workspaces = record(draft['workspaces'])
   for (const rawPath of paths ?? []) {
-    const path = resolve(expandHome(rawPath));
-    validateWorkspacePath(path);
+    const path = resolve(expandHome(rawPath))
+    validateWorkspacePath(path)
     if (!existsSync(path)) {
       if (!createDirectory) {
         throw new ConfigError(
-          "WORKSPACE_PATH_MISSING",
-          `Workspace path does not exist: ${path}. Re-run with --create-directory to create an empty directory.`
-        );
+          'WORKSPACE_PATH_MISSING',
+          `Workspace path does not exist: ${path}. Re-run with --create-directory to create an empty directory.`,
+        )
       }
-      directoriesToCreate.push(path);
+      directoriesToCreate.push(path)
     }
-    let id = basename(path).replace(/[^a-zA-Z0-9._-]+/g, "-").toLowerCase();
-    id = id.replace(/^[^a-z0-9]+/, "").replace(/[-.]+$/, "") || "workspace";
+    let id = basename(path)
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .toLowerCase()
+    id = id.replace(/^[^a-z0-9]+/, '').replace(/[-.]+$/, '') || 'workspace'
     const existing = Object.entries(workspaces).find(
-      ([, workspace]) => record(workspace)["path"] === path
-    );
+      ([, workspace]) => record(workspace)['path'] === path,
+    )
     if (existing !== undefined) {
-      id = existing[0];
+      id = existing[0]
     } else {
-      let candidate = id;
-      let index = 2;
+      let candidate = id
+      let index = 2
       while (candidate in workspaces) {
-        candidate = `${id}-${index}`;
-        index += 1;
+        candidate = `${id}-${index}`
+        index += 1
       }
-      id = candidate;
+      id = candidate
     }
     workspaces[id] = {
       ...record(workspaces[id]),
       path,
       displayName:
-        typeof record(workspaces[id])["displayName"] === "string"
-          ? record(workspaces[id])["displayName"]
-          : basename(path) || "Workspace",
+        typeof record(workspaces[id])['displayName'] === 'string'
+          ? record(workspaces[id])['displayName']
+          : basename(path) || 'Workspace',
       aliases:
-        Array.isArray(record(workspaces[id])["aliases"]) &&
-        (record(workspaces[id])["aliases"] as unknown[]).length > 0
-          ? record(workspaces[id])["aliases"]
-          : [basename(path) || "workspace"],
-      securityModeOverrides: record(record(workspaces[id])["securityModeOverrides"]),
-    };
+        Array.isArray(record(workspaces[id])['aliases']) &&
+        (record(workspaces[id])['aliases'] as unknown[]).length > 0
+          ? record(workspaces[id])['aliases']
+          : [basename(path) || 'workspace'],
+      securityModeOverrides: record(
+        record(workspaces[id])['securityModeOverrides'],
+      ),
+    }
   }
-  draft["workspaces"] = workspaces;
-  const defaults = record(draft["defaults"]);
+  draft['workspaces'] = workspaces
+  const defaults = record(draft['defaults'])
   if (defaultWorkspaceFlag !== undefined) {
     if (!(defaultWorkspaceFlag in workspaces)) {
       throw new ConfigError(
-        "WORKSPACE_NOT_FOUND",
-        `Default workspace "${defaultWorkspaceFlag}" does not exist.`
-      );
+        'WORKSPACE_NOT_FOUND',
+        `Default workspace "${defaultWorkspaceFlag}" does not exist.`,
+      )
     }
-    defaults["workspaceId"] = defaultWorkspaceFlag;
+    defaults['workspaceId'] = defaultWorkspaceFlag
   } else if (
-    typeof defaults["workspaceId"] !== "string" &&
+    typeof defaults['workspaceId'] !== 'string' &&
     Object.keys(workspaces).length > 0
   ) {
-    defaults["workspaceId"] = Object.keys(workspaces)[0];
+    defaults['workspaceId'] = Object.keys(workspaces)[0]
   }
-  draft["defaults"] = defaults;
+  draft['defaults'] = defaults
 }
 
 function applyInvocationFlags(
   draft: JsonRecord,
-  values: readonly string[] | undefined
+  values: readonly string[] | undefined,
 ): void {
   if (values === undefined || values.length === 0) {
-    return;
+    return
   }
-  const alexa = record(draft["alexa"]);
-  const enabled = Array.isArray(alexa["enabledLocales"])
-    ? (alexa["enabledLocales"] as SupportedLocale[])
-    : [alexa["defaultLocale"] as SupportedLocale];
-  const names = record(alexa["invocationNames"]);
+  const alexa = record(draft['alexa'])
+  const enabled = Array.isArray(alexa['enabledLocales'])
+    ? (alexa['enabledLocales'] as SupportedLocale[])
+    : [alexa['defaultLocale'] as SupportedLocale]
+  const names = record(alexa['invocationNames'])
   for (const value of values) {
-    const separator = value.indexOf("=");
+    const separator = value.indexOf('=')
     if (separator <= 0) {
       throw new ConfigError(
-        "INVOCATION_INVALID",
-        `Invalid --invocation "${value}". Expected locale=phrase.`
-      );
+        'INVOCATION_INVALID',
+        `Invalid --invocation "${value}". Expected locale=phrase.`,
+      )
     }
-    const locale = value.slice(0, separator).trim();
-    const phrase = value.slice(separator + 1).trim();
+    const locale = value.slice(0, separator).trim()
+    const phrase = value.slice(separator + 1).trim()
     if (!isSupportedLocale(locale)) {
-      throw new ConfigError("LOCALE_INVALID", `Unsupported locale "${locale}".`);
+      throw new ConfigError('LOCALE_INVALID', `Unsupported locale "${locale}".`)
     }
     if (!enabled.includes(locale)) {
       throw new ConfigError(
-        "LOCALE_NOT_ENABLED",
-        `Run 'aata locales enable ${locale}' first.`
-      );
+        'LOCALE_NOT_ENABLED',
+        `Run 'aata locales enable ${locale}' first.`,
+      )
     }
-    const result = InvocationNamesSchema.safeParse({ [locale]: phrase });
+    const result = InvocationNamesSchema.safeParse({ [locale]: phrase })
     if (!result.success) {
       throw new ConfigError(
-        "INVOCATION_INVALID",
-        result.error.issues[0]?.message ?? "Invalid invocation name."
-      );
+        'INVOCATION_INVALID',
+        result.error.issues[0]?.message ?? 'Invalid invocation name.',
+      )
     }
-    const normalized = normalizeInvocationName(phrase);
+    const normalized = normalizeInvocationName(phrase)
     if (normalized === defaultInvocationName(locale)) {
-      delete names[locale];
+      delete names[locale]
     } else {
-      names[locale] = normalized;
+      names[locale] = normalized
     }
   }
-  alexa["invocationNames"] = names;
-  draft["alexa"] = alexa;
+  alexa['invocationNames'] = names
+  draft['alexa'] = alexa
 }
 
-function applyEndpointFlag(draft: JsonRecord, endpointUrl: string | undefined): void {
+function applyEndpointFlag(
+  draft: JsonRecord,
+  endpointUrl: string | undefined,
+): void {
   if (endpointUrl === undefined) {
-    return;
+    return
   }
-  const result = AlexaEndpointUrlSchema.safeParse(endpointUrl);
+  const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
   if (!result.success) {
     throw new ConfigError(
-      "ENDPOINT_INVALID",
-      result.error.issues[0]?.message ?? "Invalid endpointUrl."
-    );
+      'ENDPOINT_INVALID',
+      result.error.issues[0]?.message ?? 'Invalid endpointUrl.',
+    )
   }
-  const alexa = record(draft["alexa"]);
-  alexa["endpointUrl"] = result.data;
-  draft["alexa"] = alexa;
+  const alexa = record(draft['alexa'])
+  alexa['endpointUrl'] = result.data
+  draft['alexa'] = alexa
 }
 
 function applyIdentityFlags(
   draft: JsonRecord,
   applicationId: string | undefined,
-  userIds: readonly string[] | undefined
+  userIds: readonly string[] | undefined,
 ): { applicationId?: string; allowedUserIds: string[] } {
-  const alexa = record(draft["alexa"]);
+  const alexa = record(draft['alexa'])
   const existingApplicationId =
-    typeof alexa["applicationId"] === "string" ? alexa["applicationId"] : undefined;
-  const existingUserIds = Array.isArray(alexa["allowedUserIds"])
-    ? (alexa["allowedUserIds"] as string[])
-    : [];
+    typeof alexa['applicationId'] === 'string'
+      ? alexa['applicationId']
+      : undefined
+  const existingUserIds = Array.isArray(alexa['allowedUserIds'])
+    ? (alexa['allowedUserIds'] as string[])
+    : []
   const resolvedApplicationId =
-    applicationId !== undefined && applicationId.trim() !== ""
+    applicationId !== undefined && applicationId.trim() !== ''
       ? applicationId.trim()
-      : existingApplicationId;
+      : existingApplicationId
   const resolvedUserIds = [
     ...new Set(
       (userIds !== undefined && userIds.length > 0 ? userIds : existingUserIds)
         .map((id) => id.trim())
-        .filter(Boolean)
+        .filter(Boolean),
     ),
-  ];
+  ]
   if (resolvedApplicationId !== undefined) {
-    alexa["applicationId"] = resolvedApplicationId;
+    alexa['applicationId'] = resolvedApplicationId
   }
   if (resolvedUserIds.length > 0) {
-    alexa["allowedUserIds"] = resolvedUserIds;
+    alexa['allowedUserIds'] = resolvedUserIds
   }
-  draft["alexa"] = alexa;
+  draft['alexa'] = alexa
   return {
     ...(resolvedApplicationId !== undefined
       ? { applicationId: resolvedApplicationId }
       : {}),
     allowedUserIds: resolvedUserIds,
-  };
+  }
 }
 
 function ensureExplicitLocales(draft: JsonRecord): void {
-  const alexa = record(draft["alexa"]);
-  if (!Array.isArray(alexa["enabledLocales"])) {
-    alexa["enabledLocales"] = [
-      typeof alexa["defaultLocale"] === "string" ? alexa["defaultLocale"] : "es-ES",
-    ];
+  const alexa = record(draft['alexa'])
+  if (!Array.isArray(alexa['enabledLocales'])) {
+    alexa['enabledLocales'] = [
+      typeof alexa['defaultLocale'] === 'string'
+        ? alexa['defaultLocale']
+        : 'es-ES',
+    ]
   }
-  if (!Array.isArray(alexa["invocationNames"])) {
-    alexa["invocationNames"] = record(alexa["invocationNames"]);
+  if (!Array.isArray(alexa['invocationNames'])) {
+    alexa['invocationNames'] = record(alexa['invocationNames'])
   }
-  draft["alexa"] = alexa;
+  draft['alexa'] = alexa
 }
 
 function ensureDefaultAgent(draft: JsonRecord): void {
-  const agents = record(draft["agents"]);
-  const defaults = record(draft["defaults"]);
+  const agents = record(draft['agents'])
+  const defaults = record(draft['defaults'])
   const current =
-    typeof defaults["agentId"] === "string" ? defaults["agentId"] : undefined;
+    typeof defaults['agentId'] === 'string' ? defaults['agentId'] : undefined
   const currentValid =
     current !== undefined &&
     current in agents &&
-    record(agents[current])["enabled"] !== false;
+    record(agents[current])['enabled'] !== false
   if (!currentValid) {
     const first = Object.entries(agents).find(
-      ([, agent]) => record(agent)["enabled"] !== false
-    )?.[0];
+      ([, agent]) => record(agent)['enabled'] !== false,
+    )?.[0]
     if (first !== undefined) {
-      defaults["agentId"] = first;
+      defaults['agentId'] = first
     } else {
-      delete defaults["agentId"];
+      delete defaults['agentId']
     }
   }
-  draft["defaults"] = defaults;
+  draft['defaults'] = defaults
 }
 
-function validateWorkspacePaths(draft: JsonRecord, directoriesToCreate: readonly string[]): void {
-  for (const [workspaceId, value] of Object.entries(record(draft["workspaces"]))) {
-    const path = record(value)["path"];
-    if (typeof path !== "string") {
-      continue;
+function validateWorkspacePaths(
+  draft: JsonRecord,
+  directoriesToCreate: readonly string[],
+): void {
+  for (const [workspaceId, value] of Object.entries(
+    record(draft['workspaces']),
+  )) {
+    const path = record(value)['path']
+    if (typeof path !== 'string') {
+      continue
     }
     if (directoriesToCreate.includes(path)) {
-      continue;
+      continue
     }
     if (!existsSync(path)) {
       throw new ConfigError(
-        "SETUP_WORKSPACE_PATH_MISSING",
-        `Workspace "${workspaceId}" path does not exist: ${path}`
-      );
+        'SETUP_WORKSPACE_PATH_MISSING',
+        `Workspace "${workspaceId}" path does not exist: ${path}`,
+      )
     }
     if (!statSync(path).isDirectory()) {
       throw new ConfigError(
-        "SETUP_WORKSPACE_PATH_NOT_DIRECTORY",
-        `Workspace "${workspaceId}" path is not a directory: ${path}`
-      );
+        'SETUP_WORKSPACE_PATH_NOT_DIRECTORY',
+        `Workspace "${workspaceId}" path is not a directory: ${path}`,
+      )
     }
   }
 }
 
 function validateLocalDraft(draft: JsonRecord): void {
-  const alexa = record(draft["alexa"]);
-  const enabled = Array.isArray(alexa["enabledLocales"])
-    ? (alexa["enabledLocales"] as string[])
-    : [alexa["defaultLocale"] as string];
+  const alexa = record(draft['alexa'])
+  const enabled = Array.isArray(alexa['enabledLocales'])
+    ? (alexa['enabledLocales'] as string[])
+    : [alexa['defaultLocale'] as string]
   if (enabled.length === 0) {
-    throw new ConfigError("SETUP_LOCALES_REQUIRED", "Enable at least one locale.");
-  }
-  if (!enabled.includes(alexa["defaultLocale"] as string)) {
     throw new ConfigError(
-      "SETUP_DEFAULT_LOCALE_INVALID",
-      "The default locale must be enabled."
-    );
+      'SETUP_LOCALES_REQUIRED',
+      'Enable at least one locale.',
+    )
   }
-  const agents = record(draft["agents"]);
-  const enabledAgents = enabledAgentIds(draft);
+  if (!enabled.includes(alexa['defaultLocale'] as string)) {
+    throw new ConfigError(
+      'SETUP_DEFAULT_LOCALE_INVALID',
+      'The default locale must be enabled.',
+    )
+  }
+  const agents = record(draft['agents'])
+  const enabledAgents = enabledAgentIds(draft)
   if (enabledAgents.length === 0) {
     throw new ConfigError(
-      "SETUP_AGENTS_REQUIRED",
-      "Enable at least one agent before setup can finish."
-    );
+      'SETUP_AGENTS_REQUIRED',
+      'Enable at least one agent before setup can finish.',
+    )
   }
-  const defaults = record(draft["defaults"]);
-  if (typeof defaults["agentId"] !== "string" || !(defaults["agentId"] in agents)) {
+  const defaults = record(draft['defaults'])
+  if (
+    typeof defaults['agentId'] !== 'string' ||
+    !(defaults['agentId'] in agents)
+  ) {
     throw new ConfigError(
-      "SETUP_DEFAULT_AGENT_REQUIRED",
-      "Select a default agent from the enabled agents."
-    );
+      'SETUP_DEFAULT_AGENT_REQUIRED',
+      'Select a default agent from the enabled agents.',
+    )
   }
-  if (record(agents[defaults["agentId"]])["enabled"] === false) {
+  if (record(agents[defaults['agentId']])['enabled'] === false) {
     throw new ConfigError(
-      "SETUP_DEFAULT_AGENT_DISABLED",
-      "The default agent must be enabled."
-    );
+      'SETUP_DEFAULT_AGENT_DISABLED',
+      'The default agent must be enabled.',
+    )
   }
   for (const [id, value] of Object.entries(agents)) {
-    const agent = record(value);
-    const driver = agent["driver"];
-    if (typeof driver !== "string" || !isAgentKind(driver)) {
-      throw new ConfigError("SETUP_AGENT_INVALID", `Agent "${id}" has an unknown driver.`);
+    const agent = record(value)
+    const driver = agent['driver']
+    if (typeof driver !== 'string' || !isAgentKind(driver)) {
+      throw new ConfigError(
+        'SETUP_AGENT_INVALID',
+        `Agent "${id}" has an unknown driver.`,
+      )
     }
-    if (agent["enabled"] !== false) {
+    if (agent['enabled'] !== false) {
       try {
         createDefaultRegistry().validateDriverConfig(
           driver,
-          record(agent["driverConfig"])
-        );
+          record(agent['driverConfig']),
+        )
       } catch (error) {
         throw new ConfigError(
-          "SETUP_AGENT_INVALID",
-          `Agent "${id}" has an invalid driverConfig: ${(error as Error).message}`
-        );
+          'SETUP_AGENT_INVALID',
+          `Agent "${id}" has an invalid driverConfig: ${(error as Error).message}`,
+        )
       }
     }
   }
-  for (const [workspaceId, value] of Object.entries(record(draft["workspaces"]))) {
-    const workspace = record(value);
-    if (typeof workspace["path"] !== "string" || workspace["path"] === "") {
+  for (const [workspaceId, value] of Object.entries(
+    record(draft['workspaces']),
+  )) {
+    const workspace = record(value)
+    if (typeof workspace['path'] !== 'string' || workspace['path'] === '') {
       throw new ConfigError(
-        "SETUP_WORKSPACE_INVALID",
-        `Workspace "${workspaceId}" requires a path.`
-      );
+        'SETUP_WORKSPACE_INVALID',
+        `Workspace "${workspaceId}" requires a path.`,
+      )
     }
     if (
-      typeof workspace["defaultAgentId"] === "string" &&
-      !(workspace["defaultAgentId"] in agents)
+      typeof workspace['defaultAgentId'] === 'string' &&
+      !(workspace['defaultAgentId'] in agents)
     ) {
       throw new ConfigError(
-        "SETUP_WORKSPACE_INVALID",
-        `Workspace "${workspaceId}" references unknown agent "${workspace["defaultAgentId"]}".`
-      );
+        'SETUP_WORKSPACE_INVALID',
+        `Workspace "${workspaceId}" references unknown agent "${workspace['defaultAgentId']}".`,
+      )
     }
     if (
-      typeof workspace["defaultAgentId"] === "string" &&
-      record(agents[workspace["defaultAgentId"]])["enabled"] === false
+      typeof workspace['defaultAgentId'] === 'string' &&
+      record(agents[workspace['defaultAgentId']])['enabled'] === false
     ) {
       throw new ConfigError(
-        "SETUP_WORKSPACE_INVALID",
-        `Workspace "${workspaceId}" references a disabled agent.`
-      );
+        'SETUP_WORKSPACE_INVALID',
+        `Workspace "${workspaceId}" references a disabled agent.`,
+      )
     }
   }
-  const invocationNames = record(alexa["invocationNames"]);
+  const invocationNames = record(alexa['invocationNames'])
   for (const locale of Object.keys(invocationNames)) {
     if (!enabled.includes(locale)) {
       throw new ConfigError(
-        "SETUP_INVOCATION_INVALID",
-        `Invocation override for ${locale} requires that locale to be enabled.`
-      );
+        'SETUP_INVOCATION_INVALID',
+        `Invocation override for ${locale} requires that locale to be enabled.`,
+      )
     }
   }
-  if (defaults["securityMode"] === "confirm-write") {
-    const security = record(draft["security"]);
+  if (defaults['securityMode'] === 'confirm-write') {
+    const security = record(draft['security'])
     const hasPin =
-      typeof security["pinHash"] === "string" && typeof security["pinSalt"] === "string";
+      typeof security['pinHash'] === 'string' &&
+      typeof security['pinSalt'] === 'string'
     if (!hasPin) {
       throw new ConfigError(
-        "SETUP_PIN_REQUIRED",
-        "confirm-write requires a PIN. Run 'aata security pin' or pass --pin."
-      );
+        'SETUP_PIN_REQUIRED',
+        "confirm-write requires a PIN. Run 'aata security pin' or pass --pin.",
+      )
     }
   }
 }
 
 function setupStateStage(applicationId: string | undefined): SetupStage {
-  return applicationId === undefined ? "local_ready" : "console_ready";
+  return applicationId === undefined ? 'local_ready' : 'console_ready'
 }
 
 function createSetupState(
   draft: JsonRecord,
   applicationId: string | undefined,
   userIds: readonly string[],
-  existing: SetupState | null
+  existing: SetupState | null,
 ): SetupState {
   return makeSetupState({
     stage: setupStateStage(applicationId),
@@ -628,7 +665,7 @@ function createSetupState(
     ...(applicationId !== undefined ? { applicationId } : {}),
     allowedUserIds: [...userIds],
     ...(existing !== null ? { createdAt: existing.createdAt } : {}),
-  });
+  })
 }
 
 function planSummaryLines(
@@ -637,74 +674,74 @@ function planSummaryLines(
   applicationId: string | undefined,
   userIds: readonly string[],
   packageFiles: ReadonlyMap<string, string>,
-  authMode: "final" | "state",
-  directoriesToCreate: readonly string[] = []
+  authMode: 'final' | 'state',
+  directoriesToCreate: readonly string[] = [],
 ): string[] {
-  const alexa = record(draft["alexa"]);
-  const enabled = Array.isArray(alexa["enabledLocales"])
-    ? (alexa["enabledLocales"] as string[])
-    : [alexa["defaultLocale"] as string];
-  const agents = Object.entries(record(draft["agents"]))
-    .filter(([, agent]) => record(agent)["enabled"] !== false)
-    .map(([id, agent]) => `${id} (${String(record(agent)["driver"])})`);
-  const workspaces = Object.entries(record(draft["workspaces"])).map(
-    ([id, workspace]) => `${id} (${String(record(workspace)["path"])})`
-  );
+  const alexa = record(draft['alexa'])
+  const enabled = Array.isArray(alexa['enabledLocales'])
+    ? (alexa['enabledLocales'] as string[])
+    : [alexa['defaultLocale'] as string]
+  const agents = Object.entries(record(draft['agents']))
+    .filter(([, agent]) => record(agent)['enabled'] !== false)
+    .map(([id, agent]) => `${id} (${String(record(agent)['driver'])})`)
+  const workspaces = Object.entries(record(draft['workspaces'])).map(
+    ([id, workspace]) => `${id} (${String(record(workspace)['path'])})`,
+  )
   const names = enabled.map(
     (locale) =>
-      `${locale}="${record(alexa["invocationNames"])[locale] ?? defaultInvocationName(locale as SupportedLocale)}"`
-  );
+      `${locale}="${record(alexa['invocationNames'])[locale] ?? defaultInvocationName(locale as SupportedLocale)}"`,
+  )
   return [
     `Config path: ${context.paths.configPath}`,
     `Setup state path: ${context.paths.setupStatePath}`,
-    `Locales: ${enabled.join(", ")} (default ${String(alexa["defaultLocale"])})`,
-    `Agents: ${agents.join(", ") || "(none)"}`,
-    `Workspaces: ${workspaces.join(", ") || "(none)"}`,
+    `Locales: ${enabled.join(', ')} (default ${String(alexa['defaultLocale'])})`,
+    `Agents: ${agents.join(', ') || '(none)'}`,
+    `Workspaces: ${workspaces.join(', ') || '(none)'}`,
     `Security: ${planSecuritySummary(draft)}`,
-    `Invocation names: ${names.join(", ")}`,
+    `Invocation names: ${names.join(', ')}`,
     `Endpoint: ${
-      typeof alexa["endpointUrl"] === "string"
-        ? alexa["endpointUrl"]
-        : "https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa (placeholder)"
+      typeof alexa['endpointUrl'] === 'string'
+        ? alexa['endpointUrl']
+        : 'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa (placeholder)'
     }`,
     `Skill package: ${context.paths.skillPackagePath} (${String(packageFiles.size)} JSON files)`,
     `Directories to create: ${
-      directoriesToCreate.length > 0 ? directoriesToCreate.join(", ") : "(none)"
+      directoriesToCreate.length > 0 ? directoriesToCreate.join(', ') : '(none)'
     }`,
-    authMode === "final"
-      ? `Alexa identity: ${applicationId ?? "(missing)"}; ${String(userIds.length)} allowed user(s)`
-      : "Alexa identity: pending manual console setup",
-    authMode === "final"
-      ? "Amazon changes: manual"
-      : "Amazon changes: manual console steps and pairing remain",
-  ];
+    authMode === 'final'
+      ? `Alexa identity: ${applicationId ?? '(missing)'}; ${String(userIds.length)} allowed user(s)`
+      : 'Alexa identity: pending manual console setup',
+    authMode === 'final'
+      ? 'Amazon changes: manual'
+      : 'Amazon changes: manual console steps and pairing remain',
+  ]
 }
 
 async function maybeConfirm(
   context: CommandContext,
   planLines: readonly string[],
-  options: { requireConfirmation: boolean }
-): Promise<"approved" | "declined" | "needs_confirmation" | "planned"> {
+  options: { requireConfirmation: boolean },
+): Promise<'approved' | 'declined' | 'needs_confirmation' | 'planned'> {
   const willPrompt =
     options.requireConfirmation &&
     context.options.yes !== true &&
     context.options.dryRun !== true &&
     context.interactive &&
-    context.prompt !== null;
+    context.prompt !== null
   if (!willPrompt) {
-    emitPlan(context.io, planLines, { json: context.options.json === true });
+    emitPlan(context.io, planLines, { json: context.options.json === true })
   }
   if (context.options.dryRun === true) {
-    return "planned";
+    return 'planned'
   }
   if (!options.requireConfirmation || context.options.yes === true) {
-    return "approved";
+    return 'approved'
   }
   if (!context.interactive || context.prompt === null) {
-    return "needs_confirmation";
+    return 'needs_confirmation'
   }
-  const approved = await confirmPlan(context.prompt, planLines);
-  return approved === true ? "approved" : "declined";
+  const approved = await confirmPlan(context.prompt, planLines)
+  return approved === true ? 'approved' : 'declined'
 }
 
 function setupResult(
@@ -712,12 +749,12 @@ function setupResult(
   status: SetupStatus,
   actions: ConfigAction[],
   options: {
-    changed: boolean;
-    nextSteps?: string[];
-    error?: { code: string; message: string };
-    skillPackagePath?: string;
-    backupPaths?: string[];
-  }
+    changed: boolean
+    nextSteps?: string[]
+    error?: { code: string; message: string }
+    skillPackagePath?: string
+    backupPaths?: string[]
+  },
 ): number {
   const result: CommandResult = {
     status,
@@ -730,17 +767,17 @@ function setupResult(
     ...(options.backupPaths !== undefined && options.backupPaths.length > 0
       ? { backupPaths: options.backupPaths }
       : {}),
-    ...(options.nextSteps !== undefined ? { nextSteps: options.nextSteps } : {}),
+    ...(options.nextSteps !== undefined
+      ? { nextSteps: options.nextSteps }
+      : {}),
     ...(options.error !== undefined ? { error: options.error } : {}),
-  };
+  }
   return emitResult(context.io, result, {
     json: context.options.json === true,
     humanLines:
-      status === "cancelled"
-        ? ["Setup cancelled. No changes were made."]
-        : [],
+      status === 'cancelled' ? ['Setup cancelled. No changes were made.'] : [],
     nonInteractive: !context.interactive,
-  });
+  })
 }
 
 async function finalizeSetup(
@@ -749,30 +786,30 @@ async function finalizeSetup(
   applicationId: string,
   userIds: readonly string[],
   existingState: SetupState | null,
-  options: { requireConfirmation: boolean; directoriesToCreate?: string[] }
+  options: { requireConfirmation: boolean; directoriesToCreate?: string[] },
 ): Promise<number> {
-  ensureExplicitLocales(draft);
-  ensureDefaultAgent(draft);
-  const finalRaw = assembleFinalConfig(draft, applicationId, userIds);
-  let config;
+  ensureExplicitLocales(draft)
+  ensureDefaultAgent(draft)
+  const finalRaw = assembleFinalConfig(draft, applicationId, userIds)
+  let config
   try {
-    config = context.store.validate(finalRaw);
+    config = context.store.validate(finalRaw)
   } catch (error) {
     return emitResult(context.io, errorFromUnknown(context.paths, error), {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
-    });
+    })
   }
-  const configText = context.store.serialize(finalRaw);
-  const loaded = context.store.load();
-  const configChanged = !loaded.exists || loaded.rawText !== configText;
-  const settings = rawSettings(finalRaw);
-  const files = projectPackage(settings);
-  const packageChanged = !packageMatches(files, context.paths.skillPackagePath);
+  const configText = context.store.serialize(finalRaw)
+  const loaded = context.store.load()
+  const configChanged = !loaded.exists || loaded.rawText !== configText
+  const settings = rawSettings(finalRaw)
+  const files = projectPackage(settings)
+  const packageChanged = !packageMatches(files, context.paths.skillPackagePath)
   const createDirectories = [
     ...(!existsSync(context.paths.configDir) ? [context.paths.configDir] : []),
     ...(options.directoriesToCreate ?? []),
-  ];
+  ]
 
   const transaction = buildTransactionPlan({
     configPath: context.paths.configPath,
@@ -792,7 +829,7 @@ async function finalizeSetup(
       ? { setupStatePath: context.paths.setupStatePath, setupStateText: null }
       : {}),
     ...(createDirectories.length > 0 ? { createDirectories } : {}),
-  });
+  })
 
   const planLines = planSummaryLines(
     context,
@@ -800,61 +837,64 @@ async function finalizeSetup(
     applicationId,
     userIds,
     files,
-    "final",
-    createDirectories
-  );
+    'final',
+    createDirectories,
+  )
   const decision = await maybeConfirm(context, planLines, {
     requireConfirmation: options.requireConfirmation,
-  });
-  if (decision === "planned") {
-    return setupResult(context, "planned", transaction.actions, {
+  })
+  if (decision === 'planned') {
+    return setupResult(context, 'planned', transaction.actions, {
       changed: transaction.actions.length > 0,
       skillPackagePath: context.paths.skillPackagePath,
-    });
+    })
   }
-  if (decision === "declined") {
-    return setupResult(context, "cancelled", transaction.actions, {
+  if (decision === 'declined') {
+    return setupResult(context, 'cancelled', transaction.actions, {
       changed: false,
       nextSteps: [],
-    });
+    })
   }
-  if (decision === "needs_confirmation") {
-    return setupResult(context, "needs_confirmation", transaction.actions, {
+  if (decision === 'needs_confirmation') {
+    return setupResult(context, 'needs_confirmation', transaction.actions, {
       changed: transaction.actions.length > 0,
-      nextSteps: ["Re-run with --yes to apply this setup plan."],
-    });
+      nextSteps: ['Re-run with --yes to apply this setup plan.'],
+    })
   }
 
-  let applied;
+  let applied
   try {
-    applied = applyTransaction(transaction);
+    applied = applyTransaction(transaction)
   } catch (error) {
     return emitResult(context.io, errorFromUnknown(context.paths, error), {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
-    });
+    })
   }
 
   // Doctor is advisory during setup: a missing local agent binary must not roll
   // back an otherwise valid local setup or make offline first-run impossible.
   // The report is surfaced in `nextSteps`; operational commands (`doctor`,
   // `start`, config transactions) still fail with exit 1 on real failures.
-  const doctor = await diagnose({ configPath: context.paths.configPath });
-  const instructions = finalStartInstructions(settings, config.server.port);
+  const doctor = await diagnose({ configPath: context.paths.configPath })
+  const instructions = finalStartInstructions(settings, config.server.port)
   const doctorLines = doctor.ok
     ? []
     : [
-        "Doctor reported issues. Review them before testing:",
+        'Doctor reported issues. Review them before testing:',
         ...doctor.checks
-          .filter((check) => check.status !== "pass")
-          .map((check) => `[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`),
-      ];
-  return setupResult(context, "ready", applied.actions, {
+          .filter((check) => check.status !== 'pass')
+          .map(
+            (check) =>
+              `[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`,
+          ),
+      ]
+  return setupResult(context, 'ready', applied.actions, {
     changed: applied.changed,
     skillPackagePath: context.paths.skillPackagePath,
     backupPaths: applied.backupPaths,
     nextSteps: [...instructions, ...doctorLines],
-  });
+  })
 }
 
 async function persistSetupState(
@@ -863,22 +903,26 @@ async function persistSetupState(
   applicationId: string | undefined,
   userIds: readonly string[],
   existingState: SetupState | null,
-  options: { requireConfirmation: boolean; stage?: SetupStage; directoriesToCreate?: string[] }
+  options: {
+    requireConfirmation: boolean
+    stage?: SetupStage
+    directoriesToCreate?: string[]
+  },
 ): Promise<number> {
-  ensureExplicitLocales(draft);
-  ensureDefaultAgent(draft);
-  validateLocalDraft(draft);
-  const state = createSetupState(draft, applicationId, userIds, existingState);
+  ensureExplicitLocales(draft)
+  ensureDefaultAgent(draft)
+  validateLocalDraft(draft)
+  const state = createSetupState(draft, applicationId, userIds, existingState)
   if (options.stage !== undefined) {
-    state.stage = options.stage;
+    state.stage = options.stage
   }
-  const settings = rawSettings(draft);
-  const files = projectPackage(settings);
-  const packageChanged = !packageMatches(files, context.paths.skillPackagePath);
+  const settings = rawSettings(draft)
+  const files = projectPackage(settings)
+  const packageChanged = !packageMatches(files, context.paths.skillPackagePath)
   const createDirectories = [
     ...(!existsSync(context.paths.configDir) ? [context.paths.configDir] : []),
     ...(options.directoriesToCreate ?? []),
-  ];
+  ]
   const transaction = buildTransactionPlan({
     configPath: context.paths.configPath,
     ...(packageChanged
@@ -890,55 +934,55 @@ async function persistSetupState(
     setupStatePath: context.paths.setupStatePath,
     setupStateText: serializeSetupState(state),
     ...(createDirectories.length > 0 ? { createDirectories } : {}),
-  });
+  })
   const planLines = planSummaryLines(
     context,
     draft,
     applicationId,
     userIds,
     files,
-    "state",
-    createDirectories
-  );
+    'state',
+    createDirectories,
+  )
   const decision = await maybeConfirm(context, planLines, {
     requireConfirmation: options.requireConfirmation,
-  });
-  if (decision === "planned") {
-    return setupResult(context, "planned", transaction.actions, {
+  })
+  if (decision === 'planned') {
+    return setupResult(context, 'planned', transaction.actions, {
       changed: transaction.actions.length > 0,
       skillPackagePath: context.paths.skillPackagePath,
-    });
+    })
   }
-  if (decision === "declined") {
-    return setupResult(context, "cancelled", transaction.actions, {
+  if (decision === 'declined') {
+    return setupResult(context, 'cancelled', transaction.actions, {
       changed: false,
-    });
+    })
   }
-  if (decision === "needs_confirmation") {
-    return setupResult(context, "needs_confirmation", transaction.actions, {
+  if (decision === 'needs_confirmation') {
+    return setupResult(context, 'needs_confirmation', transaction.actions, {
       changed: transaction.actions.length > 0,
-      nextSteps: ["Re-run with --yes to apply this setup plan."],
-    });
+      nextSteps: ['Re-run with --yes to apply this setup plan.'],
+    })
   }
-  let applied;
+  let applied
   try {
-    applied = applyTransaction(transaction);
+    applied = applyTransaction(transaction)
   } catch (error) {
     return emitResult(context.io, errorFromUnknown(context.paths, error), {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
-    });
+    })
   }
   const instructions = [
     ...initialConsoleInstructions(settings, context.paths.skillPackagePath),
-    "When you finish the Alexa Developer Console steps, run: aata setup --resume",
-  ];
-  return setupResult(context, "needs_alexa_setup", applied.actions, {
+    'When you finish the Alexa Developer Console steps, run: aata setup --resume',
+  ]
+  return setupResult(context, 'needs_alexa_setup', applied.actions, {
     changed: applied.changed,
     skillPackagePath: context.paths.skillPackagePath,
     backupPaths: applied.backupPaths,
     nextSteps: instructions,
-  });
+  })
 }
 
 async function saveSetupStateOnly(
@@ -947,70 +991,72 @@ async function saveSetupStateOnly(
   applicationId: string | undefined,
   userIds: readonly string[],
   existingState: SetupState,
-  stage: SetupStage
+  stage: SetupStage,
 ): Promise<void> {
-  const state = createSetupState(draft, applicationId, userIds, existingState);
-  state.stage = stage;
+  const state = createSetupState(draft, applicationId, userIds, existingState)
+  state.stage = stage
   const transaction = buildTransactionPlan({
     configPath: context.paths.configPath,
     setupStatePath: context.paths.setupStatePath,
     setupStateText: serializeSetupState(state),
-    ...(existsSync(context.paths.configDir) ? {} : { createDirectories: [context.paths.configDir] }),
-  });
-  applyTransaction(transaction);
+    ...(existsSync(context.paths.configDir)
+      ? {}
+      : { createDirectories: [context.paths.configDir] }),
+  })
+  applyTransaction(transaction)
 }
 
 export async function runSetup(
-  options: SetupCommandOptions = {}
+  options: SetupCommandOptions = {},
 ): Promise<number> {
-  const context = createCommandContext(options);
+  const context = createCommandContext(options)
   try {
     if (options.resume === true) {
-      return await runSetupResume(context, options);
+      return await runSetupResume(context, options)
     }
 
-    let loaded = context.store.load();
-    let existingConfig;
+    const loaded = context.store.load()
+    let existingConfig
     if (loaded.exists) {
-      existingConfig = context.store.validate(loaded.raw);
+      existingConfig = context.store.validate(loaded.raw)
     }
-    const existingState = loadSetupState(context.paths.setupStatePath);
+    const existingState = loadSetupState(context.paths.setupStatePath)
     if (existingState !== null && existingConfig === undefined) {
       return emitResult(
         context.io,
         {
-          status: "error",
+          status: 'error',
           actions: [],
           changed: false,
           configPath: context.paths.configPath,
           error: {
-            code: "SETUP_STATE_EXISTS",
+            code: 'SETUP_STATE_EXISTS',
             message:
               "A resumable setup was found. Run 'aata setup --resume' to continue.",
           },
         },
-        { json: context.options.json === true, nonInteractive: true }
-      );
+        { json: context.options.json === true, nonInteractive: true },
+      )
     }
 
     const draft = ensureDraftShape(
       existingConfig !== undefined ? loaded.raw : existingState?.draft,
-      context.paths.configPath
-    );
-    const directoriesToCreate: string[] = [];
-    const freshConfig = existingConfig === undefined && existingState === null;
-    const explicitAgentScope = (options.agent?.length ?? 0) > 0;
-    const agentFlags = [...(options.agent ?? [])];
-    let localeFlags = [...(options.locale ?? [])];
+      context.paths.configPath,
+    )
+    const directoriesToCreate: string[] = []
+    const freshConfig = existingConfig === undefined && existingState === null
+    const explicitAgentScope = (options.agent?.length ?? 0) > 0
+    const agentFlags = [...(options.agent ?? [])]
+    let localeFlags = [...(options.locale ?? [])]
     let explicitLocaleScope =
-      localeFlags.length > 0 || options.defaultLocale !== undefined;
+      localeFlags.length > 0 || options.defaultLocale !== undefined
     if (
       freshConfig &&
       !explicitLocaleScope &&
       options.defaultLocale !== undefined
     ) {
-      localeFlags = [options.defaultLocale];
-      explicitLocaleScope = true;
+      localeFlags = [options.defaultLocale]
+      explicitLocaleScope = true
     }
     if (
       freshConfig &&
@@ -1018,60 +1064,69 @@ export async function runSetup(
       (!explicitAgentScope || !explicitLocaleScope)
     ) {
       if (!explicitAgentScope) {
-        agentFlags.push("claude-code");
+        agentFlags.push('claude-code')
       }
       if (!explicitLocaleScope) {
-        localeFlags = ["es-ES"];
+        localeFlags = ['es-ES']
       }
     }
 
-    applyAgentFlags(draft, agentFlags);
-    applyLocaleFlags(draft, localeFlags, options.defaultLocale);
+    applyAgentFlags(draft, agentFlags)
+    applyLocaleFlags(draft, localeFlags, options.defaultLocale)
     applyWorkspaceFlags(
       draft,
       options.workspace,
       options.defaultWorkspace,
       options.createDirectory === true,
-      directoriesToCreate
-    );
+      directoriesToCreate,
+    )
     if (options.defaultAgent !== undefined) {
-      if (!(options.defaultAgent in record(draft["agents"]))) {
+      if (!(options.defaultAgent in record(draft['agents']))) {
         throw new ConfigError(
-          "AGENT_NOT_FOUND",
-          `Default agent "${options.defaultAgent}" does not exist.`
-        );
+          'AGENT_NOT_FOUND',
+          `Default agent "${options.defaultAgent}" does not exist.`,
+        )
       }
-      const defaults = record(draft["defaults"]);
-      defaults["agentId"] = options.defaultAgent;
-      draft["defaults"] = defaults;
+      const defaults = record(draft['defaults'])
+      defaults['agentId'] = options.defaultAgent
+      draft['defaults'] = defaults
     }
     if (options.mode !== undefined) {
-      const mode = parseSecurityMode(options.mode);
-      const defaults = record(draft["defaults"]);
-      defaults["securityMode"] = mode;
-      draft["defaults"] = defaults;
-      configureEnabledAgents(draft, mode);
-      if (mode === "auto" && context.options.yes !== true && !context.interactive && context.options.dryRun !== true) {
+      const mode = parseSecurityMode(options.mode)
+      const defaults = record(draft['defaults'])
+      defaults['securityMode'] = mode
+      draft['defaults'] = defaults
+      configureEnabledAgents(draft, mode)
+      if (
+        mode === 'auto' &&
+        context.options.yes !== true &&
+        !context.interactive &&
+        context.options.dryRun !== true
+      ) {
         return emitResult(
           context.io,
           {
-            status: "needs_confirmation",
+            status: 'needs_confirmation',
             actions: [],
             changed: false,
             configPath: context.paths.configPath,
-            nextSteps: ["Re-run with --yes to approve auto mode."],
+            nextSteps: ['Re-run with --yes to approve auto mode.'],
           },
-          { json: context.options.json === true, nonInteractive: true }
-        );
+          { json: context.options.json === true, nonInteractive: true },
+        )
       }
     }
     if (options.pin !== undefined) {
-      applyPin(draft, options.pin);
+      applyPin(draft, options.pin)
     }
-    applyInvocationFlags(draft, options.invocation);
-    applyEndpointFlag(draft, options.endpointUrl);
+    applyInvocationFlags(draft, options.invocation)
+    applyEndpointFlag(draft, options.endpointUrl)
 
-    let identity = applyIdentityFlags(draft, options.applicationId, options.userId);
+    let identity = applyIdentityFlags(
+      draft,
+      options.applicationId,
+      options.userId,
+    )
 
     if (context.interactive && context.prompt !== null) {
       const journey = await runSetupPromptJourney({
@@ -1085,53 +1140,66 @@ export async function runSetup(
           : {}),
         allowedUserIds: identity.allowedUserIds,
         allowCreateDirectory: options.createDirectory === true,
-      });
+      })
       if (journey.cancelled) {
-        return setupResult(context, "cancelled", [], { changed: false, nextSteps: [] });
+        return setupResult(context, 'cancelled', [], {
+          changed: false,
+          nextSteps: [],
+        })
       }
-      const mergedDraft = ensureDraftShape(journey.draft, context.paths.configPath);
+      const mergedDraft = ensureDraftShape(
+        journey.draft,
+        context.paths.configPath,
+      )
       identity = applyIdentityFlags(
         mergedDraft,
         journey.applicationId ?? identity.applicationId,
-        journey.allowedUserIds
-      );
-      draft["alexa"] = mergedDraft["alexa"];
-      draft["agents"] = mergedDraft["agents"];
-      draft["workspaces"] = mergedDraft["workspaces"];
-      draft["defaults"] = mergedDraft["defaults"];
-      draft["security"] = mergedDraft["security"];
-      directoriesToCreate.push(...journey.directoriesToCreate);
+        journey.allowedUserIds,
+      )
+      draft['alexa'] = mergedDraft['alexa']
+      draft['agents'] = mergedDraft['agents']
+      draft['workspaces'] = mergedDraft['workspaces']
+      draft['defaults'] = mergedDraft['defaults']
+      draft['security'] = mergedDraft['security']
+      directoriesToCreate.push(...journey.directoriesToCreate)
     } else {
-      const fresh = existingConfig === undefined && existingState === null;
+      const fresh = existingConfig === undefined && existingState === null
       if (fresh && context.options.dryRun !== true) {
         if (!explicitAgentScope || !explicitLocaleScope) {
           throw new ConfigError(
-            "SETUP_SCOPE_REQUIRED",
-            "Non-interactive first-run setup requires explicit --agent and --locale scope."
-          );
+            'SETUP_SCOPE_REQUIRED',
+            'Non-interactive first-run setup requires explicit --agent and --locale scope.',
+          )
         }
       }
     }
 
-    ensureDefaultAgent(draft);
-    validateLocalDraft(draft);
+    ensureDefaultAgent(draft)
+    validateLocalDraft(draft)
     const workspacePaths = new Set(
-      Object.values(record(draft["workspaces"]))
-        .map((workspace) => record(workspace)["path"])
-        .filter((path): path is string => typeof path === "string")
-    );
+      Object.values(record(draft['workspaces']))
+        .map((workspace) => record(workspace)['path'])
+        .filter((path): path is string => typeof path === 'string'),
+    )
     const directoriesToCreateForPlan = directoriesToCreate.filter((path) =>
-      workspacePaths.has(path)
-    );
-    validateWorkspacePaths(draft, directoriesToCreateForPlan);
-    const applicationId = identity.applicationId;
-    const userIds = identity.allowedUserIds;
+      workspacePaths.has(path),
+    )
+    validateWorkspacePaths(draft, directoriesToCreateForPlan)
+    const applicationId = identity.applicationId
+    const userIds = identity.allowedUserIds
 
     if (applicationId !== undefined && userIds.length > 0) {
-      return await finalizeSetup(context, draft, applicationId, userIds, existingState, {
-        requireConfirmation: true,
-        directoriesToCreate: directoriesToCreateForPlan,
-      });
+      return await finalizeSetup(
+        context,
+        draft,
+        applicationId,
+        userIds,
+        existingState,
+        {
+          requireConfirmation: true,
+          directoriesToCreate: directoriesToCreateForPlan,
+        },
+      )
     }
     return await persistSetupState(
       context,
@@ -1139,171 +1207,191 @@ export async function runSetup(
       applicationId,
       userIds,
       existingState,
-      { requireConfirmation: true, directoriesToCreate: directoriesToCreateForPlan }
-    );
+      {
+        requireConfirmation: true,
+        directoriesToCreate: directoriesToCreateForPlan,
+      },
+    )
   } catch (error) {
     return emitResult(context.io, errorFromUnknown(context.paths, error), {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
-    });
+    })
   }
 }
 
 async function runSetupResume(
   context: CommandContext,
-  options: SetupCommandOptions
+  options: SetupCommandOptions,
 ): Promise<number> {
-  const state = loadSetupState(context.paths.setupStatePath);
+  const state = loadSetupState(context.paths.setupStatePath)
   if (state === null) {
     return emitResult(
       context.io,
       {
-        status: "error",
+        status: 'error',
         actions: [],
         changed: false,
         configPath: context.paths.configPath,
         error: {
-          code: "SETUP_STATE_NOT_FOUND",
+          code: 'SETUP_STATE_NOT_FOUND',
           message: "No resumable setup was found. Run 'aata setup' first.",
         },
       },
-      { json: context.options.json === true, nonInteractive: !context.interactive }
-    );
+      {
+        json: context.options.json === true,
+        nonInteractive: !context.interactive,
+      },
+    )
   }
 
-  let applicationId = options.applicationId?.trim() || state.applicationId;
-  if (applicationId === undefined || applicationId === "") {
+  let applicationId = options.applicationId?.trim() || state.applicationId
+  if (applicationId === undefined || applicationId === '') {
     if (context.interactive && context.prompt !== null) {
       const answer = await context.prompt.text({
-        message: "Alexa Skill ID (applicationId)",
+        message: 'Alexa Skill ID (applicationId)',
         validate: (value: string) =>
-          value.trim() === "" ? "The Alexa Skill ID is required." : undefined,
-      });
+          value.trim() === '' ? 'The Alexa Skill ID is required.' : undefined,
+      })
       if (answer === null) {
-        return setupResult(context, "cancelled", [], { changed: false });
+        return setupResult(context, 'cancelled', [], { changed: false })
       }
-      applicationId = answer.trim();
+      applicationId = answer.trim()
     } else {
       return emitResult(
         context.io,
         {
-          status: "needs_alexa_setup",
+          status: 'needs_alexa_setup',
           actions: [],
           changed: false,
           configPath: context.paths.configPath,
-          nextSteps: ["Run 'aata setup --resume' in an interactive terminal to enter the Skill ID."],
+          nextSteps: [
+            "Run 'aata setup --resume' in an interactive terminal to enter the Skill ID.",
+          ],
         },
-        { json: context.options.json === true, nonInteractive: true }
-      );
+        { json: context.options.json === true, nonInteractive: true },
+      )
     }
   }
 
-  const draft = ensureDraftShape(state.draft, context.paths.configPath);
-  validateWorkspacePaths(draft, []);
-  const explicitUserIds = (options.userId ?? []).map((id) => id.trim()).filter(Boolean);
-  const userIds = [
-    ...new Set([...state.allowedUserIds, ...explicitUserIds]),
-  ];
+  const draft = ensureDraftShape(state.draft, context.paths.configPath)
+  validateWorkspacePaths(draft, [])
+  const explicitUserIds = (options.userId ?? [])
+    .map((id) => id.trim())
+    .filter(Boolean)
+  const userIds = [...new Set([...state.allowedUserIds, ...explicitUserIds])]
   if (options.endpointUrl !== undefined) {
-    applyEndpointFlag(draft, options.endpointUrl);
+    applyEndpointFlag(draft, options.endpointUrl)
   }
 
   if (userIds.length > 0) {
     return await finalizeSetup(context, draft, applicationId, userIds, state, {
       requireConfirmation: false,
-    });
+    })
   }
 
   if (context.options.dryRun === true) {
     return emitResult(
       context.io,
       {
-        status: "pairing_required",
+        status: 'pairing_required',
         actions: [],
         changed: false,
         configPath: context.paths.configPath,
         nextSteps: [
-          "Dry run: pairing was not started and setup state was not modified.",
+          'Dry run: pairing was not started and setup state was not modified.',
           "Run 'aata setup --resume' in an interactive terminal to pair a user.",
         ],
       },
-      { json: context.options.json === true, nonInteractive: true }
-    );
+      { json: context.options.json === true, nonInteractive: true },
+    )
   }
 
   if (!context.interactive || context.prompt === null) {
     return emitResult(
       context.io,
       {
-        status: "pairing_required",
+        status: 'pairing_required',
         actions: [],
         changed: false,
         configPath: context.paths.configPath,
         nextSteps: [
-          "Pairing requires an interactive terminal and an HTTPS /alexa endpoint.",
-          "Run: aata setup --resume",
+          'Pairing requires an interactive terminal and an HTTPS /alexa endpoint.',
+          'Run: aata setup --resume',
         ],
       },
-      { json: context.options.json === true, nonInteractive: true }
-    );
+      { json: context.options.json === true, nonInteractive: true },
+    )
   }
 
-  const alexa = record(draft["alexa"]);
-  if (typeof alexa["endpointUrl"] === "string") {
-    const result = AlexaEndpointUrlSchema.safeParse(alexa["endpointUrl"]);
+  const alexa = record(draft['alexa'])
+  if (typeof alexa['endpointUrl'] === 'string') {
+    const result = AlexaEndpointUrlSchema.safeParse(alexa['endpointUrl'])
     if (!result.success) {
       throw new ConfigError(
-        "ENDPOINT_INVALID",
-        result.error.issues[0]?.message ?? "Invalid endpointUrl in setup state."
-      );
+        'ENDPOINT_INVALID',
+        result.error.issues[0]?.message ??
+          'Invalid endpointUrl in setup state.',
+      )
     }
   }
-  if (typeof alexa["endpointUrl"] !== "string") {
+  if (typeof alexa['endpointUrl'] !== 'string') {
     const endpoint = await context.prompt.text({
-      message: "Public HTTPS endpoint ending in /alexa",
+      message: 'Public HTTPS endpoint ending in /alexa',
       validate: (value: string) => {
-        const result = AlexaEndpointUrlSchema.safeParse(value.trim());
+        const result = AlexaEndpointUrlSchema.safeParse(value.trim())
         return result.success
           ? undefined
-          : result.error.issues[0]?.message ?? "Invalid endpoint URL.";
+          : (result.error.issues[0]?.message ?? 'Invalid endpoint URL.')
       },
-    });
+    })
     if (endpoint === null) {
-      return setupResult(context, "cancelled", [], { changed: false });
+      return setupResult(context, 'cancelled', [], { changed: false })
     }
-    applyEndpointFlag(draft, endpoint);
+    applyEndpointFlag(draft, endpoint)
   }
 
-  await saveSetupStateOnly(context, draft, applicationId, userIds, state, "pairing");
+  await saveSetupStateOnly(
+    context,
+    draft,
+    applicationId,
+    userIds,
+    state,
+    'pairing',
+  )
   const pairing = await runPairingFlow({
     applicationId,
-    host: String(record(draft["server"])["host"] ?? "127.0.0.1"),
-    port: Number(record(draft["server"])["port"] ?? 3456),
+    host: String(record(draft['server'])['host'] ?? '127.0.0.1'),
+    port: Number(record(draft['server'])['port'] ?? 3456),
     prompt: context.prompt,
     ...(options.pairingTimeoutMs !== undefined
       ? { timeoutMs: options.pairingTimeoutMs }
       : {}),
-  });
-  if (pairing.status === "failed") {
-    return emitResult(context.io, errorFromUnknown(context.paths, pairing.error), {
-      json: context.options.json === true,
-      nonInteractive: false,
-    });
+  })
+  if (pairing.status === 'failed') {
+    return emitResult(
+      context.io,
+      errorFromUnknown(context.paths, pairing.error),
+      {
+        json: context.options.json === true,
+        nonInteractive: false,
+      },
+    )
   }
-  if (pairing.status !== "confirmed") {
+  if (pairing.status !== 'confirmed') {
     await saveSetupStateOnly(
       context,
       draft,
       applicationId,
       userIds,
       state,
-      "console_ready"
-    );
-    return setupResult(context, "cancelled", [], { changed: false });
+      'console_ready',
+    )
+    return setupResult(context, 'cancelled', [], { changed: false })
   }
 
-  const confirmed = [...new Set([...userIds, pairing.candidate.userId])];
+  const confirmed = [...new Set([...userIds, pairing.candidate.userId])]
   return await finalizeSetup(context, draft, applicationId, confirmed, state, {
     requireConfirmation: false,
-  });
+  })
 }

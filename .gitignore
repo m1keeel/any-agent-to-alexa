@@ -33,8 +33,6 @@ pnpm-debug.log*
 # Local documentation (keep SPEC-*.md tracked)
 docs/*
 !docs/SPEC-*.md
-!docs/reviews/
-!docs/reviews/**
 
 # Local agent skills (installed via `pnpm dlx skills add`)
 .agents/

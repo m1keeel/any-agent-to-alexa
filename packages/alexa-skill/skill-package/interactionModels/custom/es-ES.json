@@ -50,7 +50,11 @@
         },
         {
           "name": "CancelIntent",
-          "samples": ["cancela la tarea", "detén la tarea", "cancela el trabajo"]
+          "samples": [
+            "cancela la tarea",
+            "detén la tarea",
+            "cancela el trabajo"
+          ]
         },
         {
           "name": "NewConversationIntent",

@@ -1,357 +1,365 @@
-import { DRIVER_KINDS, type DriverKind } from "@any-agent-alexa/drivers";
+import { DRIVER_KINDS, type DriverKind } from '@any-agent-alexa/drivers'
 
-export type AgentFieldKind = "text" | "secret" | "boolean" | "enum" | "json";
+export type AgentFieldKind = 'text' | 'secret' | 'boolean' | 'enum' | 'json'
 
 export interface AgentInteractiveField {
   /** Dot path inside driverConfig (e.g. `auth.bearerToken`). */
-  key: string;
-  label: string;
-  kind: AgentFieldKind;
-  defaultValue?: string;
-  required?: boolean;
-  options?: readonly string[];
-  hint?: string;
+  key: string
+  label: string
+  kind: AgentFieldKind
+  defaultValue?: string
+  required?: boolean
+  options?: readonly string[]
+  hint?: string
 }
 
 export interface AgentTemplate {
-  kind: DriverKind;
-  displayName: string;
-  defaultId: string;
-  defaultAliases: string[];
-  defaultConfig: Record<string, unknown>;
-  fields: AgentInteractiveField[];
-  detectionBinaries: string[];
-  note?: string;
+  kind: DriverKind
+  displayName: string
+  defaultId: string
+  defaultAliases: string[]
+  defaultConfig: Record<string, unknown>
+  fields: AgentInteractiveField[]
+  detectionBinaries: string[]
+  note?: string
 }
 
 export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
   {
-    kind: "claude-code",
-    displayName: "Claude Code",
-    defaultId: "claude-code",
-    defaultAliases: ["claude", "claude code"],
+    kind: 'claude-code',
+    displayName: 'Claude Code',
+    defaultId: 'claude-code',
+    defaultAliases: ['claude', 'claude code'],
     defaultConfig: {},
-    detectionBinaries: ["claude"],
+    detectionBinaries: ['claude'],
     fields: [
       {
-        key: "command",
-        label: "Claude Code executable",
-        kind: "text",
-        defaultValue: "claude",
+        key: 'command',
+        label: 'Claude Code executable',
+        kind: 'text',
+        defaultValue: 'claude',
       },
       {
-        key: "model",
-        label: "Optional Claude model",
-        kind: "text",
-        hint: "Leave blank to use the CLI default.",
+        key: 'model',
+        label: 'Optional Claude model',
+        kind: 'text',
+        hint: 'Leave blank to use the CLI default.',
       },
       {
-        key: "autoPermissionMode",
-        label: "Permission mode for auto/approved writes",
-        kind: "enum",
-        defaultValue: "bypassPermissions",
-        options: ["bypassPermissions", "acceptEdits", "dontAsk"],
+        key: 'autoPermissionMode',
+        label: 'Permission mode for auto/approved writes',
+        kind: 'enum',
+        defaultValue: 'bypassPermissions',
+        options: ['bypassPermissions', 'acceptEdits', 'dontAsk'],
       },
     ],
   },
   {
-    kind: "opencode",
-    displayName: "OpenCode",
-    defaultId: "opencode",
-    defaultAliases: ["open code", "opencode"],
+    kind: 'opencode',
+    displayName: 'OpenCode',
+    defaultId: 'opencode',
+    defaultAliases: ['open code', 'opencode'],
     defaultConfig: {
-      opencodeBinary: "opencode",
-      baseUrl: "http://127.0.0.1:4096",
-      version: "auto",
-      transport: "auto",
+      opencodeBinary: 'opencode',
+      baseUrl: 'http://127.0.0.1:4096',
+      version: 'auto',
+      transport: 'auto',
     },
-    detectionBinaries: ["opencode", "opencode2"],
+    detectionBinaries: ['opencode', 'opencode2'],
     fields: [
       {
-        key: "opencodeBinary",
-        label: "OpenCode executable",
-        kind: "text",
-        defaultValue: "opencode",
+        key: 'opencodeBinary',
+        label: 'OpenCode executable',
+        kind: 'text',
+        defaultValue: 'opencode',
       },
       {
-        key: "baseUrl",
-        label: "OpenCode 1.x HTTP base URL",
-        kind: "text",
-        defaultValue: "http://127.0.0.1:4096",
+        key: 'baseUrl',
+        label: 'OpenCode 1.x HTTP base URL',
+        kind: 'text',
+        defaultValue: 'http://127.0.0.1:4096',
       },
       {
-        key: "version",
-        label: "OpenCode version preference",
-        kind: "enum",
-        defaultValue: "auto",
-        options: ["auto", "1", "2"],
+        key: 'version',
+        label: 'OpenCode version preference',
+        kind: 'enum',
+        defaultValue: 'auto',
+        options: ['auto', '1', '2'],
       },
       {
-        key: "transport",
-        label: "OpenCode transport preference",
-        kind: "enum",
-        defaultValue: "auto",
-        options: ["auto", "http", "acp"],
+        key: 'transport',
+        label: 'OpenCode transport preference',
+        kind: 'enum',
+        defaultValue: 'auto',
+        options: ['auto', 'http', 'acp'],
       },
       {
-        key: "auth.username",
-        label: "Optional OpenCode HTTP username",
-        kind: "text",
+        key: 'auth.username',
+        label: 'Optional OpenCode HTTP username',
+        kind: 'text',
       },
       {
-        key: "auth.password",
-        label: "Optional OpenCode HTTP password",
-        kind: "secret",
+        key: 'auth.password',
+        label: 'Optional OpenCode HTTP password',
+        kind: 'secret',
       },
       {
-        key: "auth.bearerToken",
-        label: "Optional OpenCode HTTP bearer token",
-        kind: "secret",
+        key: 'auth.bearerToken',
+        label: 'Optional OpenCode HTTP bearer token',
+        kind: 'secret',
       },
     ],
   },
   {
-    kind: "codex",
-    displayName: "Codex",
-    defaultId: "codex",
-    defaultAliases: ["codex"],
-    defaultConfig: { command: "codex" },
-    detectionBinaries: ["codex"],
+    kind: 'codex',
+    displayName: 'Codex',
+    defaultId: 'codex',
+    defaultAliases: ['codex'],
+    defaultConfig: { command: 'codex' },
+    detectionBinaries: ['codex'],
     fields: [
       {
-        key: "command",
-        label: "Codex executable",
-        kind: "text",
-        defaultValue: "codex",
+        key: 'command',
+        label: 'Codex executable',
+        kind: 'text',
+        defaultValue: 'codex',
       },
       {
-        key: "model",
-        label: "Optional Codex model",
-        kind: "text",
+        key: 'model',
+        label: 'Optional Codex model',
+        kind: 'text',
       },
       {
-        key: "profile",
-        label: "Optional Codex profile",
-        kind: "text",
+        key: 'profile',
+        label: 'Optional Codex profile',
+        kind: 'text',
       },
       {
-        key: "writeSandbox",
-        label: "Codex sandbox for write-capable modes",
-        kind: "enum",
-        defaultValue: "workspace-write",
-        options: ["workspace-write", "danger-full-access"],
+        key: 'writeSandbox',
+        label: 'Codex sandbox for write-capable modes',
+        kind: 'enum',
+        defaultValue: 'workspace-write',
+        options: ['workspace-write', 'danger-full-access'],
       },
     ],
   },
   {
-    kind: "hermes",
-    displayName: "Hermes",
-    defaultId: "hermes",
-    defaultAliases: ["hermes"],
-    defaultConfig: { hermesBinary: "hermes", transport: "acp" },
-    detectionBinaries: ["hermes"],
+    kind: 'hermes',
+    displayName: 'Hermes',
+    defaultId: 'hermes',
+    defaultAliases: ['hermes'],
+    defaultConfig: { hermesBinary: 'hermes', transport: 'acp' },
+    detectionBinaries: ['hermes'],
     fields: [
       {
-        key: "hermesBinary",
-        label: "Hermes executable",
-        kind: "text",
-        defaultValue: "hermes",
+        key: 'hermesBinary',
+        label: 'Hermes executable',
+        kind: 'text',
+        defaultValue: 'hermes',
       },
       {
-        key: "transport",
-        label: "Hermes transport",
-        kind: "enum",
-        defaultValue: "acp",
-        options: ["acp", "http"],
+        key: 'transport',
+        label: 'Hermes transport',
+        kind: 'enum',
+        defaultValue: 'acp',
+        options: ['acp', 'http'],
       },
       {
-        key: "profile",
-        label: "Optional Hermes profile",
-        kind: "text",
+        key: 'profile',
+        label: 'Optional Hermes profile',
+        kind: 'text',
       },
       {
-        key: "http.baseUrl",
-        label: "Optional Hermes HTTP base URL (when transport=http)",
-        kind: "text",
+        key: 'http.baseUrl',
+        label: 'Optional Hermes HTTP base URL (when transport=http)',
+        kind: 'text',
       },
     ],
   },
   {
-    kind: "http-agent",
-    displayName: "HTTP Agent",
-    defaultId: "http-agent",
-    defaultAliases: ["http", "openclaw", "open claw"],
-    defaultConfig: { baseUrl: "http://127.0.0.1:8080", mode: "webhook" },
+    kind: 'http-agent',
+    displayName: 'HTTP Agent',
+    defaultId: 'http-agent',
+    defaultAliases: ['http', 'openclaw', 'open claw'],
+    defaultConfig: { baseUrl: 'http://127.0.0.1:8080', mode: 'webhook' },
     detectionBinaries: [],
-    note: "Point baseUrl at OpenClaw or your remote agent, and use a token environment variable when possible.",
+    note: 'Point baseUrl at OpenClaw or your remote agent, and use a token environment variable when possible.',
     fields: [
       {
-        key: "baseUrl",
-        label: "Remote agent base URL",
-        kind: "text",
+        key: 'baseUrl',
+        label: 'Remote agent base URL',
+        kind: 'text',
         required: true,
-        defaultValue: "http://127.0.0.1:8080",
+        defaultValue: 'http://127.0.0.1:8080',
       },
       {
-        key: "mode",
-        label: "HTTP protocol mode",
-        kind: "enum",
-        defaultValue: "webhook",
-        options: ["webhook", "runs", "openai-chat"],
+        key: 'mode',
+        label: 'HTTP protocol mode',
+        kind: 'enum',
+        defaultValue: 'webhook',
+        options: ['webhook', 'runs', 'openai-chat'],
       },
       {
-        key: "bearerTokenEnv",
-        label: "Environment variable containing the bearer token",
-        kind: "text",
-        defaultValue: "",
+        key: 'bearerTokenEnv',
+        label: 'Environment variable containing the bearer token',
+        kind: 'text',
+        defaultValue: '',
       },
       {
-        key: "model",
-        label: "Optional model name",
-        kind: "text",
+        key: 'model',
+        label: 'Optional model name',
+        kind: 'text',
       },
     ],
   },
   {
-    kind: "acp",
-    displayName: "ACP Agent",
-    defaultId: "acp",
-    defaultAliases: ["acp"],
-    defaultConfig: { command: "claude-code-acp", args: [] },
-    detectionBinaries: ["claude-code-acp"],
-    note: "Set command to your ACP-compatible binary.",
+    kind: 'acp',
+    displayName: 'ACP Agent',
+    defaultId: 'acp',
+    defaultAliases: ['acp'],
+    defaultConfig: { command: 'claude-code-acp', args: [] },
+    detectionBinaries: ['claude-code-acp'],
+    note: 'Set command to your ACP-compatible binary.',
     fields: [
       {
-        key: "command",
-        label: "ACP executable",
-        kind: "text",
+        key: 'command',
+        label: 'ACP executable',
+        kind: 'text',
         required: true,
-        defaultValue: "claude-code-acp",
+        defaultValue: 'claude-code-acp',
       },
       {
-        key: "args",
-        label: "ACP arguments as a JSON array",
-        kind: "json",
-        defaultValue: "[]",
+        key: 'args',
+        label: 'ACP arguments as a JSON array',
+        kind: 'json',
+        defaultValue: '[]',
       },
       {
-        key: "mcpServers",
-        label: "ACP MCP servers as a JSON array",
-        kind: "json",
-        defaultValue: "[]",
+        key: 'mcpServers',
+        label: 'ACP MCP servers as a JSON array',
+        kind: 'json',
+        defaultValue: '[]',
       },
     ],
   },
   {
-    kind: "generic-cli",
-    displayName: "Generic CLI",
-    defaultId: "generic-cli",
-    defaultAliases: ["generic", "cli"],
-    defaultConfig: { command: "echo", argsTemplate: ["{{prompt}}"] },
+    kind: 'generic-cli',
+    displayName: 'Generic CLI',
+    defaultId: 'generic-cli',
+    defaultAliases: ['generic', 'cli'],
+    defaultConfig: { command: 'echo', argsTemplate: ['{{prompt}}'] },
     detectionBinaries: [],
-    note: "Voice prompts are always passed as separate arguments; never interpolate them into a shell string.",
+    note: 'Voice prompts are always passed as separate arguments; never interpolate them into a shell string.',
     fields: [
       {
-        key: "command",
-        label: "CLI executable",
-        kind: "text",
+        key: 'command',
+        label: 'CLI executable',
+        kind: 'text',
         required: true,
-        defaultValue: "echo",
+        defaultValue: 'echo',
       },
       {
-        key: "argsTemplate",
-        label: "Argument template as a JSON array containing {{prompt}}",
-        kind: "json",
+        key: 'argsTemplate',
+        label: 'Argument template as a JSON array containing {{prompt}}',
+        kind: 'json',
         required: true,
         defaultValue: '["{{prompt}}"]',
       },
       {
-        key: "outputMode",
-        label: "Output mode",
-        kind: "enum",
-        defaultValue: "text",
-        options: ["text", "json"],
+        key: 'outputMode',
+        label: 'Output mode',
+        kind: 'enum',
+        defaultValue: 'text',
+        options: ['text', 'json'],
       },
     ],
   },
-];
+]
 
 export function isAgentKind(value: string): value is DriverKind {
-  return (DRIVER_KINDS as readonly string[]).includes(value);
+  return (DRIVER_KINDS as readonly string[]).includes(value)
 }
 
 export function agentTemplateFor(kind: DriverKind): AgentTemplate {
-  const template = AGENT_TEMPLATES.find((entry) => entry.kind === kind);
+  const template = AGENT_TEMPLATES.find((entry) => entry.kind === kind)
   if (template === undefined) {
-    throw new Error(`Unknown driver kind: ${kind}`);
+    throw new Error(`Unknown driver kind: ${kind}`)
   }
-  return template;
+  return template
 }
 
 export function normalizeAliases(aliases: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const output: string[] = [];
+  const seen = new Set<string>()
+  const output: string[] = []
   for (const alias of aliases) {
-    const trimmed = alias.trim().replace(/\s+/gu, " ");
-    if (trimmed === "") {
-      continue;
+    const trimmed = alias.trim().replace(/\s+/gu, ' ')
+    if (trimmed === '') {
+      continue
     }
-    const key = trimmed.toLowerCase();
+    const key = trimmed.toLowerCase()
     if (seen.has(key)) {
-      continue;
+      continue
     }
-    seen.add(key);
-    output.push(trimmed);
+    seen.add(key)
+    output.push(trimmed)
   }
-  return output;
+  return output
 }
 
 export function slugifyId(input: string): string {
   const normalized = input
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .replace(/-+/g, "-")
-    .replace(/[-.]+$/, "");
-  return normalized === "" ? "agent" : normalized;
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/-+/g, '-')
+    .replace(/[-.]+$/, '')
+  return normalized === '' ? 'agent' : normalized
 }
 
 export function isValidId(input: string): boolean {
-  return /^[a-z0-9][a-z0-9._-]*$/.test(input);
+  return /^[a-z0-9][a-z0-9._-]*$/.test(input)
 }
 
 export function setNestedValue(
   target: Record<string, unknown>,
   key: string,
-  value: unknown
+  value: unknown,
 ): void {
-  const segments = key.split(".");
-  let current = target;
+  const segments = key.split('.')
+  let current = target
   for (const segment of segments.slice(0, -1)) {
-    const existing = current[segment];
-    if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
-      current[segment] = {};
+    const existing = current[segment]
+    if (
+      existing === null ||
+      typeof existing !== 'object' ||
+      Array.isArray(existing)
+    ) {
+      current[segment] = {}
     }
-    current = current[segment] as Record<string, unknown>;
+    current = current[segment] as Record<string, unknown>
   }
-  const last = segments.at(-1);
+  const last = segments.at(-1)
   if (last !== undefined) {
-    current[last] = value;
+    current[last] = value
   }
 }
 
 export function getNestedValue(
   target: Record<string, unknown>,
-  key: string
+  key: string,
 ): unknown {
-  let current: unknown = target;
-  for (const segment of key.split(".")) {
-    if (current === null || typeof current !== "object" || Array.isArray(current)) {
-      return undefined;
+  let current: unknown = target
+  for (const segment of key.split('.')) {
+    if (
+      current === null ||
+      typeof current !== 'object' ||
+      Array.isArray(current)
+    ) {
+      return undefined
     }
-    current = (current as Record<string, unknown>)[segment];
+    current = (current as Record<string, unknown>)[segment]
   }
-  return current;
+  return current
 }

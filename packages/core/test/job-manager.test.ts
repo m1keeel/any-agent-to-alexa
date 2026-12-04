@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach } from 'vitest'
 import {
   AgentWorkspaceResolver,
   DriverError,
@@ -10,60 +10,63 @@ import {
   type NormalizedEvent,
   type RunHandle,
   type RunInput,
-} from "../src/index.js";
-import { makeConfig } from "./helpers.js";
+} from '../src/index.js'
+import { makeConfig } from './helpers.js'
 
-const managers: JobManager[] = [];
-const stores: SqliteStore[] = [];
+const managers: JobManager[] = []
+const stores: SqliteStore[] = []
 
 function setup(options: {
-  driver: AgentDriver;
-  syncBudgetMs?: number;
-  jobTimeoutMs?: number;
-  sessions?: { resetOnLaunch?: boolean; ttlMs?: number };
-  storeNow?: () => string;
-  configure?: (input: Record<string, unknown>) => void;
+  driver: AgentDriver
+  syncBudgetMs?: number
+  jobTimeoutMs?: number
+  sessions?: { resetOnLaunch?: boolean; ttlMs?: number }
+  storeNow?: () => string
+  configure?: (input: Record<string, unknown>) => void
 }): { manager: JobManager; store: SqliteStore; config: BridgeConfig } {
   const config = makeConfig((input) => {
-    (input["alexa"] as Record<string, unknown>)["syncBudgetMs"] = options.syncBudgetMs ?? 1000;
-    (input["defaults"] as Record<string, unknown>) = {
-      agentId: "claude",
-      securityMode: "read-only",
+    ;(input['alexa'] as Record<string, unknown>)['syncBudgetMs'] =
+      options.syncBudgetMs ?? 1000
+    ;(input['defaults'] as Record<string, unknown>) = {
+      agentId: 'claude',
+      securityMode: 'read-only',
       jobTimeoutMs: options.jobTimeoutMs ?? 5000,
-    };
-    if (options.sessions !== undefined) {
-      input["sessions"] = options.sessions;
     }
-    options.configure?.(input);
-  });
+    if (options.sessions !== undefined) {
+      input['sessions'] = options.sessions
+    }
+    options.configure?.(input)
+  })
   const store = new SqliteStore(
-    ":memory:",
-    options.storeNow !== undefined ? { now: options.storeNow } : {}
-  );
-  const resolver = new AgentWorkspaceResolver(config, store);
+    ':memory:',
+    options.storeNow !== undefined ? { now: options.storeNow } : {},
+  )
+  const resolver = new AgentWorkspaceResolver(config, store)
   const manager = new JobManager({
     config,
     store,
     resolver,
     registry: { getDriver: () => options.driver },
-  });
-  stores.push(store);
-  managers.push(manager);
-  return { manager, store, config };
+  })
+  stores.push(store)
+  managers.push(manager)
+  return { manager, store, config }
 }
 
-function handle(cancel: () => Promise<void> = async () => undefined): RunHandle {
-  return { cancel };
+function handle(
+  cancel: () => Promise<void> = async () => undefined,
+): RunHandle {
+  return { cancel }
 }
 
 function fakeDriver(
   start: (
     input: RunInput,
-    emit: (event: NormalizedEvent) => void
-  ) => Promise<RunHandle>
+    emit: (event: NormalizedEvent) => void,
+  ) => Promise<RunHandle>,
 ): AgentDriver {
   return {
-    kind: "generic-cli",
+    kind: 'generic-cli',
     capabilities: {
       streaming: true,
       resumeSession: false,
@@ -72,28 +75,28 @@ function fakeDriver(
       approvalGate: false,
     },
     async healthcheck() {
-      return { ok: true };
+      return { ok: true }
     },
     startRun(input, _config, emit) {
-      return start(input, emit);
+      return start(input, emit)
     },
-  };
+  }
 }
 
 function insertJob(
   store: SqliteStore,
-  status: JobRecord["status"],
-  userId = "u1"
+  status: JobRecord['status'],
+  userId = 'u1',
 ): JobRecord {
-  const now = new Date().toISOString();
+  const now = new Date().toISOString()
   const job: JobRecord = {
     id: `job-${status}-${Math.random().toString(36).slice(2)}`,
     userId,
-    agentId: "claude",
+    agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
-    prompt: "active job",
-    securityMode: "read-only",
+    prompt: 'active job',
+    securityMode: 'read-only',
     status,
     progressSummary: null,
     lastToolName: null,
@@ -105,510 +108,575 @@ function insertJob(
     createdAt: now,
     updatedAt: now,
     completedAt: null,
-  };
-  store.insertJob(job);
-  return job;
+  }
+  store.insertJob(job)
+  return job
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 async function waitFor(
   predicate: () => boolean,
   timeoutMs = 7000,
-  intervalMs = 25
+  intervalMs = 25,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) {
-      return;
+      return
     }
-    await sleep(intervalMs);
+    await sleep(intervalMs)
   }
-  throw new Error("Timed out waiting for condition");
+  throw new Error('Timed out waiting for condition')
 }
 
 afterEach(async () => {
   for (const manager of managers.splice(0)) {
-    await manager.shutdown();
+    await manager.shutdown()
   }
   for (const store of stores.splice(0)) {
-    store.close();
+    store.close()
   }
-});
+})
 
-describe("JobManager", () => {
-  it("returns a fast answer within the sync budget and stores the session", async () => {
-    let cancelCalls = 0;
+describe('JobManager', () => {
+  it('returns a fast answer within the sync budget and stores the session', async () => {
+    let cancelCalls = 0
     const driver = fakeDriver(async (_input, emit) => {
       setTimeout(() => {
-        emit({ type: "session_bound", externalSessionId: "session-42" });
-        emit({ type: "progress", summary: "Running tests", toolName: "Bash" });
-        emit({ type: "completed", rawText: "**All tests pass.**" });
-      }, 10);
+        emit({ type: 'session_bound', externalSessionId: 'session-42' })
+        emit({ type: 'progress', summary: 'Running tests', toolName: 'Bash' })
+        emit({ type: 'completed', rawText: '**All tests pass.**' })
+      }, 10)
       return handle(async () => {
-        cancelCalls += 1;
-      });
-    });
-    const { manager, store } = setup({ driver });
+        cancelCalls += 1
+      })
+    })
+    const { manager, store } = setup({ driver })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "en-US",
-      query: "check the tests",
-    });
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'check the tests',
+    })
 
-    expect(result.outcome).toBe("completed");
-    expect(result.jobId).toBeDefined();
-    expect(result.speechText).toBe("All tests pass.");
-    const job = store.getJob(result.jobId ?? "");
-    expect(job?.status).toBe("completed");
-    expect(job?.rawResult).toContain("All tests pass");
-    expect(store.getSession("u1", "claude", "")).toBe("session-42");
-    expect(store.getUserContext("u1")?.lastJobId).toBe(result.jobId);
-    expect(cancelCalls).toBe(0);
-  });
+    expect(result.outcome).toBe('completed')
+    expect(result.jobId).toBeDefined()
+    expect(result.speechText).toBe('All tests pass.')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.status).toBe('completed')
+    expect(job?.rawResult).toContain('All tests pass')
+    expect(store.getSession('u1', 'claude', '')).toBe('session-42')
+    expect(store.getUserContext('u1')?.lastJobId).toBe(result.jobId)
+    expect(cancelCalls).toBe(0)
+  })
 
-  it("returns pending after the budget and completes in the background", async () => {
+  it('returns pending after the budget and completes in the background', async () => {
     const driver = fakeDriver(async (_input, emit) => {
       setTimeout(() => {
-        emit({ type: "completed", rawText: "Background answer." });
-      }, 1150);
-      return handle();
-    });
-    const { manager, store } = setup({ driver, syncBudgetMs: 1000 });
+        emit({ type: 'completed', rawText: 'Background answer.' })
+      }, 1150)
+      return handle()
+    })
+    const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "en-US",
-      query: "slow task",
-    });
-    expect(result.outcome).toBe("pending");
-    expect(result.jobId).toBeDefined();
-    expect(result.speechText).toContain("working");
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+    })
+    expect(result.outcome).toBe('pending')
+    expect(result.jobId).toBeDefined()
+    expect(result.speechText).toContain('working')
 
-    await waitFor(() => store.getJob(result.jobId ?? "")?.status === "completed");
+    await waitFor(
+      () => store.getJob(result.jobId ?? '')?.status === 'completed',
+    )
 
-    const status = await manager.getStatus("u1", "en-US");
-    expect(status.found).toBe(true);
-    expect(status.status).toBe("completed");
-    expect(status.speechText).toBe("Background answer.");
+    const status = await manager.getStatus('u1', 'en-US')
+    expect(status.found).toBe(true)
+    expect(status.status).toBe('completed')
+    expect(status.speechText).toBe('Background answer.')
 
-    const finalResult = await manager.getResult("u1", "en-US");
-    expect(finalResult.speechText).toBe("Background answer.");
-  });
+    const finalResult = await manager.getResult('u1', 'en-US')
+    expect(finalResult.speechText).toBe('Background answer.')
+  })
 
-  it("rejects a concurrent job for the same user and agent", async () => {
-    let startCalls = 0;
+  it('rejects a concurrent job for the same user and agent', async () => {
+    let startCalls = 0
     const driver = fakeDriver(async () => {
-      startCalls += 1;
-      return handle();
-    });
-    const { manager, store } = setup({ driver, syncBudgetMs: 1000 });
+      startCalls += 1
+      return handle()
+    })
+    const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
 
-    const firstPromise = manager.ask({ userId: "u1", locale: "en-US", query: "first" });
-    await sleep(50);
-    const second = await manager.ask({ userId: "u1", locale: "en-US", query: "second" });
-    expect(second.outcome).toBe("already_running");
-    expect(second.errorCode).toBeUndefined();
+    const firstPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'first',
+    })
+    await sleep(50)
+    const second = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'second',
+    })
+    expect(second.outcome).toBe('already_running')
+    expect(second.errorCode).toBeUndefined()
 
-    const first = await firstPromise;
-    expect(first.outcome).toBe("pending");
-    expect(second.jobId).toBe(first.jobId);
-    expect(startCalls).toBe(1);
-    expect(store.listJobs()).toHaveLength(1);
-  });
+    const first = await firstPromise
+    expect(first.outcome).toBe('pending')
+    expect(second.jobId).toBe(first.jobId)
+    expect(startCalls).toBe(1)
+    expect(store.listJobs()).toHaveLength(1)
+  })
 
-  it("fails closed when a read-only driver requests approval", async () => {
-    let cancelCalls = 0;
+  it('fails closed when a read-only driver requests approval', async () => {
+    let cancelCalls = 0
     const driver = fakeDriver(async (_input, emit) => {
       setTimeout(() => {
-        emit({ type: "needs_approval", approvalId: "a1", summary: "write file" });
-      }, 20);
+        emit({
+          type: 'needs_approval',
+          approvalId: 'a1',
+          summary: 'write file',
+        })
+      }, 20)
       return handle(async () => {
-        cancelCalls += 1;
-      });
-    });
-    const { manager, store } = setup({ driver });
+        cancelCalls += 1
+      })
+    })
+    const { manager, store } = setup({ driver })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "en-US",
-      query: "write a file",
-    });
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("READ_ONLY_WRITE_DENIED");
-    const job = store.getJob(result.jobId ?? "");
-    expect(job?.status).toBe("failed");
-    expect(job?.errorCode).toBe("READ_ONLY_WRITE_DENIED");
-    expect(cancelCalls).toBeGreaterThan(0);
-  });
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'write a file',
+    })
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.status).toBe('failed')
+    expect(job?.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+    expect(cancelCalls).toBeGreaterThan(0)
+  })
 
-  it("fails closed when the transcript names a disabled agent", async () => {
-    let startCalls = 0;
+  it('fails closed when the transcript names a disabled agent', async () => {
+    let startCalls = 0
     const driver = fakeDriver(async (_input, emit) => {
-      startCalls += 1;
-      emit({ type: "completed", rawText: "should not run" });
-      return handle();
-    });
+      startCalls += 1
+      emit({ type: 'completed', rawText: 'should not run' })
+      return handle()
+    })
     const { manager } = setup({
       driver,
       configure: (input) => {
-        const agents = input["agents"] as Record<string, Record<string, unknown>>;
-        agents["offline"] = {
-          driver: "generic-cli",
-          displayName: "Offline Agent",
-          aliases: ["offline"],
+        const agents = input['agents'] as Record<
+          string,
+          Record<string, unknown>
+        >
+        agents['offline'] = {
+          driver: 'generic-cli',
+          displayName: 'Offline Agent',
+          aliases: ['offline'],
           enabled: false,
           driverConfig: {},
-        };
+        }
       },
-    });
+    })
 
-    const parsed = manager.parseAgentPrompt("Offline Agent, check the tests");
-    expect(parsed).toEqual({ agentHint: "offline", prompt: "check the tests" });
+    const parsed = manager.parseAgentPrompt('Offline Agent, check the tests')
+    expect(parsed).toEqual({ agentHint: 'offline', prompt: 'check the tests' })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "en-US",
+      userId: 'u1',
+      locale: 'en-US',
       query: parsed.prompt,
-      ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
-    });
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("AGENT_NOT_FOUND");
-    expect(startCalls).toBe(0);
-  });
+      ...(parsed.agentHint !== undefined
+        ? { agentHint: parsed.agentHint }
+        : {}),
+    })
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('AGENT_NOT_FOUND')
+    expect(startCalls).toBe(0)
+  })
 
-  it("rejects confirm-write without a configured PIN before creating a job", async () => {
-    let startCalls = 0;
+  it('rejects confirm-write without a configured PIN before creating a job', async () => {
+    let startCalls = 0
     const driver = fakeDriver(async () => {
-      startCalls += 1;
-      return handle();
-    });
+      startCalls += 1
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       configure: (input) => {
-        const agents = input["agents"] as Record<string, Record<string, unknown>>;
-        agents["claude"]!["securityMode"] = "confirm-write";
+        const agents = input['agents'] as Record<
+          string,
+          Record<string, unknown>
+        >
+        agents['claude']!['securityMode'] = 'confirm-write'
       },
-    });
+    })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "es-ES",
-      query: "escribe un archivo",
-    });
-    expect(result.outcome).toBe("rejected");
-    expect(result.errorCode).toBe("PIN_NOT_CONFIGURED");
-    expect(startCalls).toBe(0);
-    expect(store.listJobs()).toHaveLength(0);
-    const audit = store.listAuditLogs();
-    expect(audit[0]?.["outcome"]).toBe("denied");
-  });
+      userId: 'u1',
+      locale: 'es-ES',
+      query: 'escribe un archivo',
+    })
+    expect(result.outcome).toBe('rejected')
+    expect(result.errorCode).toBe('PIN_NOT_CONFIGURED')
+    expect(startCalls).toBe(0)
+    expect(store.listJobs()).toHaveLength(0)
+    const audit = store.listAuditLogs()
+    expect(audit[0]?.['outcome']).toBe('denied')
+  })
 
-  it("cancels an active job and marks it cancelled", async () => {
-    let cancelCalls = 0;
-    const driver = fakeDriver(async () => handle(async () => {
-      cancelCalls += 1;
-    }));
-    const { manager, store } = setup({ driver, syncBudgetMs: 1000 });
+  it('cancels an active job and marks it cancelled', async () => {
+    let cancelCalls = 0
+    const driver = fakeDriver(async () =>
+      handle(async () => {
+        cancelCalls += 1
+      }),
+    )
+    const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
 
-    const askPromise = manager.ask({ userId: "u1", locale: "en-US", query: "long task" });
-    await sleep(50);
-    const cancelResult = await manager.cancel("u1", "en-US");
-    expect(cancelResult.cancelled).toBe(true);
-    expect(cancelCalls).toBe(1);
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'long task',
+    })
+    await sleep(50)
+    const cancelResult = await manager.cancel('u1', 'en-US')
+    expect(cancelResult.cancelled).toBe(true)
+    expect(cancelCalls).toBe(1)
 
-    const askResult = await askPromise;
-    expect(askResult.outcome).toBe("error");
-    expect(askResult.errorCode).toBe("JOB_CANCELLED");
-    const job = store.findLatestActiveJob("u1");
-    expect(job).toBeNull();
-    expect(store.getJob(cancelResult.jobId ?? "")?.status).toBe("cancelled");
-  });
+    const askResult = await askPromise
+    expect(askResult.outcome).toBe('error')
+    expect(askResult.errorCode).toBe('JOB_CANCELLED')
+    const job = store.findLatestActiveJob('u1')
+    expect(job).toBeNull()
+    expect(store.getJob(cancelResult.jobId ?? '')?.status).toBe('cancelled')
+  })
 
-  it("times out a hung job and cancels the driver", async () => {
-    let cancelCalls = 0;
-    const driver = fakeDriver(async () => handle(async () => {
-      cancelCalls += 1;
-    }));
+  it('times out a hung job and cancels the driver', async () => {
+    let cancelCalls = 0
+    const driver = fakeDriver(async () =>
+      handle(async () => {
+        cancelCalls += 1
+      }),
+    )
     const { manager, store } = setup({
       driver,
       syncBudgetMs: 1000,
       jobTimeoutMs: 5000,
-    });
+    })
 
     const result = await manager.ask({
-      userId: "u1",
-      locale: "en-US",
-      query: "never finishes",
-    });
-    expect(result.outcome).toBe("pending");
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'never finishes',
+    })
+    expect(result.outcome).toBe('pending')
 
-    await waitFor(() => store.getJob(result.jobId ?? "")?.status === "failed", 7000);
-    const job = store.getJob(result.jobId ?? "");
-    expect(job?.status).toBe("failed");
-    expect(job?.errorCode).toBe("JOB_TIMEOUT");
-    expect(cancelCalls).toBeGreaterThan(0);
-  }, 15000);
+    await waitFor(
+      () => store.getJob(result.jobId ?? '')?.status === 'failed',
+      7000,
+    )
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.status).toBe('failed')
+    expect(job?.errorCode).toBe('JOB_TIMEOUT')
+    expect(cancelCalls).toBeGreaterThan(0)
+  }, 15000)
 
-  it("reports driver errors and localized status", async () => {
+  it('reports driver errors and localized status', async () => {
     const driver = fakeDriver(async (_input, emit) => {
       setTimeout(() => {
         emit({
-          type: "error",
-          code: "FAKE_ERROR",
-          message: "boom",
+          type: 'error',
+          code: 'FAKE_ERROR',
+          message: 'boom',
           recoverable: false,
-        });
-      }, 10);
-      return handle();
-    });
-    const { manager, store } = setup({ driver });
+        })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
 
-    const result = await manager.ask({ userId: "u1", locale: "es-ES", query: "falla" });
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("FAKE_ERROR");
-    expect(result.speechText.length).toBeGreaterThan(0);
-    expect(store.getJob(result.jobId ?? "")?.status).toBe("failed");
-  });
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'es-ES',
+      query: 'falla',
+    })
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('FAKE_ERROR')
+    expect(result.speechText.length).toBeGreaterThan(0)
+    expect(store.getJob(result.jobId ?? '')?.status).toBe('failed')
+  })
 
-  it("switches context and persists the active agent", async () => {
+  it('switches context and persists the active agent', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "completed", rawText: "ok" });
-      return handle();
-    });
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
     const { manager, config, store } = setup({
       driver,
       configure: (input) => {
-        input["agents"] = {
+        input['agents'] = {
           claude: {
-            driver: "claude-code",
-            displayName: "Claude Code",
-            aliases: ["claude"],
+            driver: 'claude-code',
+            displayName: 'Claude Code',
+            aliases: ['claude'],
             enabled: true,
             driverConfig: {},
           },
           opencode: {
-            driver: "opencode",
-            displayName: "OpenCode",
-            aliases: ["open code"],
+            driver: 'opencode',
+            displayName: 'OpenCode',
+            aliases: ['open code'],
             enabled: true,
             driverConfig: {},
           },
-        };
+        }
       },
-    });
-    expect(config.agents["opencode"]).toBeDefined();
+    })
+    expect(config.agents['opencode']).toBeDefined()
 
     const result = await manager.switchContext({
-      userId: "u1",
-      locale: "en-US",
-      agentHint: "open code",
-    });
-    expect(result.ok).toBe(true);
-    expect(result.agentId).toBe("opencode");
-    expect(result.speechText).toContain("OpenCode");
-    expect(store.getUserContext("u1")?.activeAgentId).toBe("opencode");
-  });
+      userId: 'u1',
+      locale: 'en-US',
+      agentHint: 'open code',
+    })
+    expect(result.ok).toBe(true)
+    expect(result.agentId).toBe('opencode')
+    expect(result.speechText).toContain('OpenCode')
+    expect(store.getUserContext('u1')?.activeAgentId).toBe('opencode')
+  })
 
-  it("does not reuse the agent session across a LaunchRequest reset", async () => {
-    let runs = 0;
-    const seenSessions: Array<string | undefined> = [];
+  it('does not reuse the agent session across a LaunchRequest reset', async () => {
+    let runs = 0
+    const seenSessions: Array<string | undefined> = []
     const driver = fakeDriver(async (input, emit) => {
-      runs += 1;
-      seenSessions.push(input.externalSessionId);
-      emit({ type: "session_bound", externalSessionId: `session-${runs}` });
-      emit({ type: "completed", rawText: `answer ${runs}` });
-      return handle();
-    });
+      runs += 1
+      seenSessions.push(input.externalSessionId)
+      emit({ type: 'session_bound', externalSessionId: `session-${runs}` })
+      emit({ type: 'completed', rawText: `answer ${runs}` })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { resetOnLaunch: true },
-    });
+    })
 
-    const first = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
-    expect(first.outcome).toBe("completed");
-    expect(store.getSession("u1", "claude", "")).toBe("session-1");
+    const first = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'first',
+    })
+    expect(first.outcome).toBe('completed')
+    expect(store.getSession('u1', 'claude', '')).toBe('session-1')
 
-    await manager.startConversation("u1");
-    expect(store.getSession("u1", "claude", "")).toBeNull();
+    await manager.startConversation('u1')
+    expect(store.getSession('u1', 'claude', '')).toBeNull()
 
-    const second = await manager.ask({ userId: "u1", locale: "en-US", query: "second" });
-    expect(second.outcome).toBe("completed");
-    expect(seenSessions).toEqual([undefined, undefined]);
-    expect(store.getSession("u1", "claude", "")).toBe("session-2");
-  });
+    const second = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'second',
+    })
+    expect(second.outcome).toBe('completed')
+    expect(seenSessions).toEqual([undefined, undefined])
+    expect(store.getSession('u1', 'claude', '')).toBe('session-2')
+  })
 
-  it("keeps ResultIntent working after a LaunchRequest reset", async () => {
+  it('keeps ResultIntent working after a LaunchRequest reset', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "session_bound", externalSessionId: "session-1" });
-      emit({ type: "completed", rawText: "Previous answer." });
-      return handle();
-    });
+      emit({ type: 'session_bound', externalSessionId: 'session-1' })
+      emit({ type: 'completed', rawText: 'Previous answer.' })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { resetOnLaunch: true },
-    });
+    })
 
-    const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
-    expect(ask.outcome).toBe("completed");
+    const ask = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'first',
+    })
+    expect(ask.outcome).toBe('completed')
 
-    await manager.startConversation("u1");
-    expect(store.getSession("u1", "claude", "")).toBeNull();
-    expect(store.getUserContext("u1")?.lastJobId).toBe(ask.jobId);
+    await manager.startConversation('u1')
+    expect(store.getSession('u1', 'claude', '')).toBeNull()
+    expect(store.getUserContext('u1')?.lastJobId).toBe(ask.jobId)
 
-    const result = await manager.getResult("u1", "en-US");
-    expect(result.found).toBe(true);
-    expect(result.speechText).toBe("Previous answer.");
-  });
+    const result = await manager.getResult('u1', 'en-US')
+    expect(result.found).toBe(true)
+    expect(result.speechText).toBe('Previous answer.')
+  })
 
-  it("NewConversationIntent clears the session and the last-job pointer", async () => {
+  it('NewConversationIntent clears the session and the last-job pointer', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "session_bound", externalSessionId: "session-1" });
-      emit({ type: "completed", rawText: "Stored answer." });
-      return handle();
-    });
-    const { manager, store } = setup({ driver });
+      emit({ type: 'session_bound', externalSessionId: 'session-1' })
+      emit({ type: 'completed', rawText: 'Stored answer.' })
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
 
-    const ask = await manager.ask({ userId: "u1", locale: "en-US", query: "first" });
-    expect(ask.outcome).toBe("completed");
+    const ask = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'first',
+    })
+    expect(ask.outcome).toBe('completed')
 
-    const reset = await manager.newConversation("u1");
-    expect(reset).toEqual({ sessionsCleared: 1, lastJobCleared: true });
-    expect(store.getSession("u1", "claude", "")).toBeNull();
-    expect(store.getUserContext("u1")?.lastJobId).toBeNull();
+    const reset = await manager.newConversation('u1')
+    expect(reset).toEqual({ sessionsCleared: 1, lastJobCleared: true })
+    expect(store.getSession('u1', 'claude', '')).toBeNull()
+    expect(store.getUserContext('u1')?.lastJobId).toBeNull()
 
-    const result = await manager.getResult("u1", "en-US");
-    expect(result.found).toBe(false);
+    const result = await manager.getResult('u1', 'en-US')
+    expect(result.found).toBe(false)
     // The job and its stored result survive; only the pointer is cleared.
-    expect(store.listJobs()).toHaveLength(1);
-    expect(store.getJob(ask.jobId ?? "")?.rawResult).toBe("Stored answer.");
-  });
+    expect(store.listJobs()).toHaveLength(1)
+    expect(store.getJob(ask.jobId ?? '')?.rawResult).toBe('Stored answer.')
+  })
 
-  it("does not clear sessions on launch by default", async () => {
+  it('does not clear sessions on launch by default', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "completed", rawText: "ok" });
-      return handle();
-    });
-    const { manager, store } = setup({ driver });
-    store.upsertSession("u1", "claude", "", "kept-session");
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+    store.upsertSession('u1', 'claude', '', 'kept-session')
 
-    const reset = await manager.startConversation("u1");
-    expect(reset.sessionsCleared).toBe(0);
-    expect(store.getSession("u1", "claude", "")).toBe("kept-session");
-  });
+    const reset = await manager.startConversation('u1')
+    expect(reset.sessionsCleared).toBe(0)
+    expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
+  })
 
-  it("honors sessions.resetOnLaunch=false", async () => {
+  it('honors sessions.resetOnLaunch=false', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "completed", rawText: "ok" });
-      return handle();
-    });
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { resetOnLaunch: false },
-    });
-    store.upsertSession("u1", "claude", "", "kept-session");
+    })
+    store.upsertSession('u1', 'claude', '', 'kept-session')
 
-    const reset = await manager.startConversation("u1");
-    expect(reset.sessionsCleared).toBe(0);
-    expect(store.getSession("u1", "claude", "")).toBe("kept-session");
-  });
+    const reset = await manager.startConversation('u1')
+    expect(reset.sessionsCleared).toBe(0)
+    expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
+  })
 
-  it.each(["running", "needs_approval"] as const)(
-    "preserves sessions when resetOnLaunch=true and a %s job is active",
+  it.each(['running', 'needs_approval'] as const)(
+    'preserves sessions when resetOnLaunch=true and a %s job is active',
     async (status) => {
       const driver = fakeDriver(async (_input, emit) => {
-        emit({ type: "completed", rawText: "ok" });
-        return handle();
-      });
+        emit({ type: 'completed', rawText: 'ok' })
+        return handle()
+      })
       const { manager, store } = setup({
         driver,
         sessions: { resetOnLaunch: true },
-      });
-      store.upsertSession("u1", "claude", "", "kept-session");
-      insertJob(store, status);
+      })
+      store.upsertSession('u1', 'claude', '', 'kept-session')
+      insertJob(store, status)
 
-      const reset = await manager.startConversation("u1");
-      expect(reset.sessionsCleared).toBe(0);
-      expect(store.getSession("u1", "claude", "")).toBe("kept-session");
-    }
-  );
+      const reset = await manager.startConversation('u1')
+      expect(reset.sessionsCleared).toBe(0)
+      expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
+    },
+  )
 
-  it("clears sessions on launch when resetOnLaunch=true and the latest job is terminal", async () => {
+  it('clears sessions on launch when resetOnLaunch=true and the latest job is terminal', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "completed", rawText: "ok" });
-      return handle();
-    });
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { resetOnLaunch: true },
-    });
-    store.upsertSession("u1", "claude", "", "old-session");
-    insertJob(store, "completed");
+    })
+    store.upsertSession('u1', 'claude', '', 'old-session')
+    insertJob(store, 'completed')
 
-    const reset = await manager.startConversation("u1");
-    expect(reset.sessionsCleared).toBe(1);
-    expect(store.getSession("u1", "claude", "")).toBeNull();
-  });
+    const reset = await manager.startConversation('u1')
+    expect(reset.sessionsCleared).toBe(1)
+    expect(store.getSession('u1', 'claude', '')).toBeNull()
+  })
 
-  it("ignores and deletes an expired agent session when ttlMs is set", async () => {
-    let seenSession: string | undefined;
+  it('ignores and deletes an expired agent session when ttlMs is set', async () => {
+    let seenSession: string | undefined
     const driver = fakeDriver(async (input, emit) => {
-      seenSession = input.externalSessionId;
-      emit({ type: "session_bound", externalSessionId: "fresh-session" });
-      emit({ type: "completed", rawText: "fresh" });
-      return handle();
-    });
+      seenSession = input.externalSessionId
+      emit({ type: 'session_bound', externalSessionId: 'fresh-session' })
+      emit({ type: 'completed', rawText: 'fresh' })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { ttlMs: 1000 },
-      storeNow: () => "2020-01-01T00:00:00.000Z",
-    });
-    store.upsertSession("u1", "claude", "", "stale-session");
+      storeNow: () => '2020-01-01T00:00:00.000Z',
+    })
+    store.upsertSession('u1', 'claude', '', 'stale-session')
 
-    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "new topic" });
-    expect(result.outcome).toBe("completed");
-    expect(seenSession).toBeUndefined();
-    expect(store.getSession("u1", "claude", "")).toBe("fresh-session");
-  });
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'new topic',
+    })
+    expect(result.outcome).toBe('completed')
+    expect(seenSession).toBeUndefined()
+    expect(store.getSession('u1', 'claude', '')).toBe('fresh-session')
+  })
 
-  it("never expires sessions when ttlMs is 0", async () => {
-    let seenSession: string | undefined;
+  it('never expires sessions when ttlMs is 0', async () => {
+    let seenSession: string | undefined
     const driver = fakeDriver(async (input, emit) => {
-      seenSession = input.externalSessionId;
-      emit({ type: "completed", rawText: "ok" });
-      return handle();
-    });
+      seenSession = input.externalSessionId
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
     const { manager, store } = setup({
       driver,
       sessions: { ttlMs: 0 },
-      storeNow: () => "2020-01-01T00:00:00.000Z",
-    });
-    store.upsertSession("u1", "claude", "", "old-but-valid");
+      storeNow: () => '2020-01-01T00:00:00.000Z',
+    })
+    store.upsertSession('u1', 'claude', '', 'old-but-valid')
 
-    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "follow up" });
-    expect(result.outcome).toBe("completed");
-    expect(seenSession).toBe("old-but-valid");
-  });
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'follow up',
+    })
+    expect(result.outcome).toBe('completed')
+    expect(seenSession).toBe('old-but-valid')
+  })
 
-  it("only exposes status for the owning user", async () => {
+  it('only exposes status for the owning user', async () => {
     const driver = fakeDriver(async (_input, emit) => {
-      emit({ type: "completed", rawText: "private answer" });
-      return handle();
-    });
-    const { manager } = setup({ driver });
-    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "hi" });
-    const foreign = await manager.getStatus("u2", "en-US");
-    expect(foreign.found).toBe(false);
-    const missing = await manager.getStatus("u2", "en-US", result.jobId);
-    expect(missing.found).toBe(false);
-  });
+      emit({ type: 'completed', rawText: 'private answer' })
+      return handle()
+    })
+    const { manager } = setup({ driver })
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'hi',
+    })
+    const foreign = await manager.getStatus('u2', 'en-US')
+    expect(foreign.found).toBe(false)
+    const missing = await manager.getStatus('u2', 'en-US', result.jobId)
+    expect(missing.found).toBe(false)
+  })
 
-  it("fails the job when driver.startRun throws", async () => {
+  it('fails the job when driver.startRun throws', async () => {
     const driver: AgentDriver = {
-      kind: "generic-cli",
+      kind: 'generic-cli',
       capabilities: {
         streaming: false,
         resumeSession: false,
@@ -617,25 +685,29 @@ describe("JobManager", () => {
         approvalGate: false,
       },
       async healthcheck() {
-        return { ok: true };
+        return { ok: true }
       },
       async startRun() {
-        throw new Error("cannot spawn");
+        throw new Error('cannot spawn')
       },
-    };
-    const { manager, store } = setup({ driver });
-    const result = await manager.ask({ userId: "u1", locale: "en-US", query: "boom" });
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("DRIVER_START_FAILED");
-    const job = store.getJob(result.jobId ?? "");
-    expect(job?.status).toBe("failed");
-    expect(job?.errorCode).toBe("DRIVER_START_FAILED");
-    expect(job?.errorMessage).toContain("cannot spawn");
-  });
+    }
+    const { manager, store } = setup({ driver })
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'boom',
+    })
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('DRIVER_START_FAILED')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.status).toBe('failed')
+    expect(job?.errorCode).toBe('DRIVER_START_FAILED')
+    expect(job?.errorMessage).toContain('cannot spawn')
+  })
 
-  it("preserves typed driver error codes and speaks a localized action", async () => {
+  it('preserves typed driver error codes and speaks a localized action', async () => {
     const driver: AgentDriver = {
-      kind: "opencode",
+      kind: 'opencode',
       capabilities: {
         streaming: false,
         resumeSession: false,
@@ -644,39 +716,49 @@ describe("JobManager", () => {
         approvalGate: false,
       },
       async healthcheck() {
-        return { ok: true };
+        return { ok: true }
       },
       async startRun() {
         throw new DriverError(
-          "OPENCODE_TRANSPORT_MISMATCH",
-          "transport=http requires OpenCode 1.x"
-        );
+          'OPENCODE_TRANSPORT_MISMATCH',
+          'transport=http requires OpenCode 1.x',
+        )
       },
-    };
-    const { manager, store } = setup({ driver });
-    const result = await manager.ask({ userId: "u1", locale: "es-ES", query: "hola" });
+    }
+    const { manager, store } = setup({ driver })
+    const result = await manager.ask({
+      userId: 'u1',
+      locale: 'es-ES',
+      query: 'hola',
+    })
 
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("OPENCODE_TRANSPORT_MISMATCH");
-    expect(result.speechText).toContain("ACP");
-    expect(store.getJob(result.jobId ?? "")?.errorCode).toBe("OPENCODE_TRANSPORT_MISMATCH");
-  });
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('OPENCODE_TRANSPORT_MISMATCH')
+    expect(result.speechText).toContain('ACP')
+    expect(store.getJob(result.jobId ?? '')?.errorCode).toBe(
+      'OPENCODE_TRANSPORT_MISMATCH',
+    )
+  })
 
-  it("shuts down active runs", async () => {
-    let cancelCalls = 0;
+  it('shuts down active runs', async () => {
+    let cancelCalls = 0
     const driver = fakeDriver(async () =>
       handle(async () => {
-        cancelCalls += 1;
-      })
-    );
-    const { manager, store } = setup({ driver, syncBudgetMs: 1000 });
-    const askPromise = manager.ask({ userId: "u1", locale: "en-US", query: "hang" });
-    await sleep(50);
-    await manager.shutdown();
-    const result = await askPromise;
-    expect(result.outcome).toBe("error");
-    expect(result.errorCode).toBe("JOB_CANCELLED");
-    expect(cancelCalls).toBe(1);
-    expect(store.countActiveJobs()).toBe(0);
-  });
-});
+        cancelCalls += 1
+      }),
+    )
+    const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'hang',
+    })
+    await sleep(50)
+    await manager.shutdown()
+    const result = await askPromise
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('JOB_CANCELLED')
+    expect(cancelCalls).toBe(1)
+    expect(store.countActiveJobs()).toBe(0)
+  })
+})

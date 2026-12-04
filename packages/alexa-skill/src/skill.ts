@@ -1,17 +1,20 @@
-import { SkillBuilders } from "ask-sdk-core";
-import type { RequestEnvelope, ResponseEnvelope } from "ask-sdk-model";
-import type { BridgeGateway, ProgressiveResponseConfig } from "@any-agent-alexa/core";
+import { SkillBuilders } from 'ask-sdk-core'
+import type { RequestEnvelope, ResponseEnvelope } from 'ask-sdk-model'
+import type {
+  BridgeGateway,
+  ProgressiveResponseConfig,
+} from '@any-agent-alexa/core'
 import {
   createSkillErrorHandler,
   createSkillHandlers,
   type SkillHandlerOptions,
-} from "./handlers/index.js";
-import type { ProgressiveResponseClient } from "./progressive.js";
+} from './handlers/index.js'
+import type { ProgressiveResponseClient } from './progressive.js'
 
 export interface CreateBridgeSkillOptions {
-  defaultLocale?: string;
-  progressiveResponse?: ProgressiveResponseConfig;
-  progressiveClient?: ProgressiveResponseClient;
+  defaultLocale?: string
+  progressiveResponse?: ProgressiveResponseConfig
+  progressiveClient?: ProgressiveResponseClient
 }
 
 /**
@@ -19,14 +22,14 @@ export interface CreateBridgeSkillOptions {
  * inside this package.
  */
 export interface AlexaSkill {
-  invoke(envelope: Record<string, unknown>): Promise<Record<string, unknown>>;
+  invoke(envelope: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 
 export function createBridgeSkill(
   gateway: BridgeGateway,
-  options: CreateBridgeSkillOptions = {}
+  options: CreateBridgeSkillOptions = {},
 ): AlexaSkill {
-  const defaultLocale = options.defaultLocale ?? "es-ES";
+  const defaultLocale = options.defaultLocale ?? 'es-ES'
   const handlerOptions: SkillHandlerOptions = {
     ...(options.progressiveResponse !== undefined
       ? {
@@ -40,18 +43,24 @@ export function createBridgeSkill(
     ...(options.progressiveClient !== undefined
       ? { progressiveClient: options.progressiveClient }
       : {}),
-  };
+  }
   const skill = SkillBuilders.custom()
-    .addRequestHandlers(...createSkillHandlers(gateway, defaultLocale, handlerOptions))
+    .addRequestHandlers(
+      ...createSkillHandlers(gateway, defaultLocale, handlerOptions),
+    )
     .addErrorHandlers(createSkillErrorHandler(defaultLocale))
-    .create();
+    .create()
 
   return {
-    async invoke(envelope: Record<string, unknown>): Promise<Record<string, unknown>> {
-      const response = await skill.invoke(envelope as unknown as RequestEnvelope);
-      return response as unknown as Record<string, unknown>;
+    async invoke(
+      envelope: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      const response = await skill.invoke(
+        envelope as unknown as RequestEnvelope,
+      )
+      return response as unknown as Record<string, unknown>
     },
-  };
+  }
 }
 
-export type { RequestEnvelope, ResponseEnvelope };
+export type { RequestEnvelope, ResponseEnvelope }

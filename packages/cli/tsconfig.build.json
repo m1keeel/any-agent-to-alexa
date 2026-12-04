@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "composite": true,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "tsBuildInfoFile": "./dist/.tsbuildinfo",
+    "paths": {}
+  },
+  "references": [
+    { "path": "../core/tsconfig.build.json" },
+    { "path": "../drivers/tsconfig.build.json" },
+    { "path": "../alexa-skill/tsconfig.build.json" },
+    { "path": "../bridge-server/tsconfig.build.json" }
+  ]
+}

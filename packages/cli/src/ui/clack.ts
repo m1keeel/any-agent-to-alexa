@@ -11,71 +11,71 @@ import {
   text,
   updateSettings,
   type Option,
-} from "@clack/prompts";
+} from '@clack/prompts'
 
 export interface PromptOption<T extends string> {
-  value: T;
-  label: string;
-  hint?: string;
-  disabled?: boolean;
+  value: T
+  label: string
+  hint?: string
+  disabled?: boolean
 }
 
 export interface TextPromptOptions {
-  message: string;
-  defaultValue?: string;
-  placeholder?: string;
-  validate?: (value: string) => string | Error | undefined;
+  message: string
+  defaultValue?: string
+  placeholder?: string
+  validate?: (value: string) => string | Error | undefined
 }
 
 export interface PasswordPromptOptions {
-  message: string;
-  validate?: (value: string) => string | Error | undefined;
+  message: string
+  validate?: (value: string) => string | Error | undefined
 }
 
 export interface ConfirmPromptOptions {
-  message: string;
-  initialValue?: boolean;
-  active?: string;
-  inactive?: string;
+  message: string
+  initialValue?: boolean
+  active?: string
+  inactive?: string
 }
 
 export interface SelectPromptOptions<T extends string> {
-  message: string;
-  options: ReadonlyArray<PromptOption<T>>;
-  initialValue?: T;
+  message: string
+  options: ReadonlyArray<PromptOption<T>>
+  initialValue?: T
 }
 
 export interface MultiSelectPromptOptions<T extends string> {
-  message: string;
-  options: ReadonlyArray<PromptOption<T>>;
-  initialValues?: readonly T[];
-  required?: boolean;
+  message: string
+  options: ReadonlyArray<PromptOption<T>>
+  initialValues?: readonly T[]
+  required?: boolean
 }
 
 export interface PromptAdapter {
-  intro(message: string): void;
-  outro(message: string): void;
-  note(message: string, title?: string): void;
+  intro(message: string): void
+  outro(message: string): void
+  note(message: string, title?: string): void
   log: {
-    info(message: string): void;
-    success(message: string): void;
-    warn(message: string): void;
-    error(message: string): void;
-    message(message: string): void;
-  };
-  text(options: TextPromptOptions): Promise<string | null>;
-  password(options: PasswordPromptOptions): Promise<string | null>;
-  confirm(options: ConfirmPromptOptions): Promise<boolean | null>;
-  select<T extends string>(options: SelectPromptOptions<T>): Promise<T | null>;
+    info(message: string): void
+    success(message: string): void
+    warn(message: string): void
+    error(message: string): void
+    message(message: string): void
+  }
+  text(options: TextPromptOptions): Promise<string | null>
+  password(options: PasswordPromptOptions): Promise<string | null>
+  confirm(options: ConfirmPromptOptions): Promise<boolean | null>
+  select<T extends string>(options: SelectPromptOptions<T>): Promise<T | null>
   multiselect<T extends string>(
-    options: MultiSelectPromptOptions<T>
-  ): Promise<T[] | null>;
+    options: MultiSelectPromptOptions<T>,
+  ): Promise<T[] | null>
 }
 
 export interface ClackPromptAdapterOptions {
-  accessible?: boolean;
-  input?: NodeJS.ReadStream;
-  output?: NodeJS.WriteStream;
+  accessible?: boolean
+  input?: NodeJS.ReadStream
+  output?: NodeJS.WriteStream
 }
 
 /**
@@ -84,21 +84,22 @@ export interface ClackPromptAdapterOptions {
  * stderr.
  */
 export function createClackPromptAdapter(
-  options: ClackPromptAdapterOptions = {}
+  options: ClackPromptAdapterOptions = {},
 ): PromptAdapter {
-  const input = options.input ?? process.stdin;
-  const output = options.output ?? process.stderr;
+  const input = options.input ?? process.stdin
+  const output = options.output ?? process.stderr
   updateSettings({
     accessible: options.accessible === true,
     withGuide: true,
-  });
+  })
 
-  const common = { input, output };
+  const common = { input, output }
 
   return {
     intro: (message: string) => intro(message, common),
     outro: (message: string) => outro(message, common),
-    note: (message: string, title?: string) => note(message, title ?? "Note", common),
+    note: (message: string, title?: string) =>
+      note(message, title ?? 'Note', common),
     log: {
       info: (message: string) => clackLog.info(message, { output }),
       success: (message: string) => clackLog.success(message, { output }),
@@ -119,41 +120,47 @@ export function createClackPromptAdapter(
         ...(promptOptions.validate !== undefined
           ? {
               validate: (value: string | undefined) =>
-                promptOptions.validate?.(value ?? ""),
+                promptOptions.validate?.(value ?? ''),
             }
           : {}),
-      });
-      return isCancel(result) ? null : result;
+      })
+      return isCancel(result) ? null : result
     },
-    async password(promptOptions: PasswordPromptOptions): Promise<string | null> {
+    async password(
+      promptOptions: PasswordPromptOptions,
+    ): Promise<string | null> {
       const result = await password({
         message: promptOptions.message,
         ...common,
         ...(promptOptions.validate !== undefined
           ? {
               validate: (value: string | undefined) =>
-                promptOptions.validate?.(value ?? ""),
+                promptOptions.validate?.(value ?? ''),
             }
           : {}),
-      });
-      return isCancel(result) ? null : result;
+      })
+      return isCancel(result) ? null : result
     },
-    async confirm(promptOptions: ConfirmPromptOptions): Promise<boolean | null> {
+    async confirm(
+      promptOptions: ConfirmPromptOptions,
+    ): Promise<boolean | null> {
       const result = await confirm({
         message: promptOptions.message,
         ...common,
         ...(promptOptions.initialValue !== undefined
           ? { initialValue: promptOptions.initialValue }
           : {}),
-        ...(promptOptions.active !== undefined ? { active: promptOptions.active } : {}),
+        ...(promptOptions.active !== undefined
+          ? { active: promptOptions.active }
+          : {}),
         ...(promptOptions.inactive !== undefined
           ? { inactive: promptOptions.inactive }
           : {}),
-      });
-      return isCancel(result) ? null : result;
+      })
+      return isCancel(result) ? null : result
     },
     async select<T extends string>(
-      promptOptions: SelectPromptOptions<T>
+      promptOptions: SelectPromptOptions<T>,
     ): Promise<T | null> {
       const result = await select<T>({
         message: promptOptions.message,
@@ -162,11 +169,11 @@ export function createClackPromptAdapter(
         ...(promptOptions.initialValue !== undefined
           ? { initialValue: promptOptions.initialValue }
           : {}),
-      });
-      return isCancel(result) ? null : result;
+      })
+      return isCancel(result) ? null : result
     },
     async multiselect<T extends string>(
-      promptOptions: MultiSelectPromptOptions<T>
+      promptOptions: MultiSelectPromptOptions<T>,
     ): Promise<T[] | null> {
       const result = await multiselect<T>({
         message: promptOptions.message,
@@ -178,8 +185,8 @@ export function createClackPromptAdapter(
         ...(promptOptions.required !== undefined
           ? { required: promptOptions.required }
           : {}),
-      });
-      return isCancel(result) ? null : result;
+      })
+      return isCancel(result) ? null : result
     },
-  };
+  }
 }

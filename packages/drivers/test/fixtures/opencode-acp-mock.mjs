@@ -1,263 +1,279 @@
 #!/usr/bin/env node
 /* Minimal OpenCode 2.x ACP agent over newline-delimited JSON-RPC stdio. */
-import { createInterface } from "node:readline";
+import { createInterface } from 'node:readline'
 
-if (process.argv.includes("--version")) {
-  process.stdout.write("2.0.14\n");
-  process.exit(0);
+if (process.argv.includes('--version')) {
+  process.stdout.write('2.0.14\n')
+  process.exit(0)
 }
 
 if (
-  process.argv.includes("acp") &&
-  (process.env.OPENCODE_CLIENT !== "acp" ||
-    process.env.OPENCODE_ENABLE_QUESTION_TOOL !== "false")
+  process.argv.includes('acp') &&
+  (process.env.OPENCODE_CLIENT !== 'acp' ||
+    process.env.OPENCODE_ENABLE_QUESTION_TOOL !== 'false')
 ) {
-  process.stderr.write("missing mandatory OpenCode ACP environment\n");
-  process.exit(2);
+  process.stderr.write('missing mandatory OpenCode ACP environment\n')
+  process.exit(2)
 }
 
-const lines = createInterface({ input: process.stdin, terminal: false });
-let pendingPromptId = null;
-let activeSessionId = "oc2-session";
-let permissionResolver = null;
+const lines = createInterface({ input: process.stdin, terminal: false })
+let pendingPromptId = null
+let activeSessionId = 'oc2-session'
+let permissionResolver = null
 
 function send(message) {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
+  process.stdout.write(`${JSON.stringify(message)}\n`)
 }
 
 function respond(id, result) {
-  send({ jsonrpc: "2.0", id, result });
+  send({ jsonrpc: '2.0', id, result })
 }
 
 function respondError(id, code, message, data) {
-  send({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } });
+  send({
+    jsonrpc: '2.0',
+    id,
+    error: { code, message, ...(data === undefined ? {} : { data }) },
+  })
 }
 
 function notification(method, params) {
-  send({ jsonrpc: "2.0", method, params });
+  send({ jsonrpc: '2.0', method, params })
 }
 
-function finishPrompt(text, stopReason = "end_turn") {
+function finishPrompt(text, stopReason = 'end_turn') {
   if (pendingPromptId === null) {
-    return;
+    return
   }
-  notification("session/update", {
+  notification('session/update', {
     sessionId: activeSessionId,
     update: {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text },
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text },
     },
-  });
-  respond(pendingPromptId, { stopReason });
-  pendingPromptId = null;
+  })
+  respond(pendingPromptId, { stopReason })
+  pendingPromptId = null
 }
 
 function requestPermission(kind, label) {
   return new Promise((resolve) => {
-    permissionResolver = resolve;
+    permissionResolver = resolve
     send({
-      jsonrpc: "2.0",
+      jsonrpc: '2.0',
       id: 901,
-      method: "session/request_permission",
+      method: 'session/request_permission',
       params: {
         sessionId: activeSessionId,
-        toolCall: { toolCallId: "tool-oc2", kind, title: label },
+        toolCall: { toolCallId: 'tool-oc2', kind, title: label },
         options: [
-          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
-          { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+          { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
         ],
       },
-    });
-  });
+    })
+  })
 }
 
-lines.on("line", async (line) => {
-  if (line.trim() === "") {
-    return;
+lines.on('line', async (line) => {
+  if (line.trim() === '') {
+    return
   }
-  let message;
+  let message
   try {
-    message = JSON.parse(line);
+    message = JSON.parse(line)
   } catch {
-    return;
+    return
   }
 
   if (message.method === undefined) {
     if (message.id === 901 && permissionResolver !== null) {
-      const resolver = permissionResolver;
-      permissionResolver = null;
-      resolver(message.result?.outcome?.optionId ?? message.result?.outcome?.outcome ?? "none");
+      const resolver = permissionResolver
+      permissionResolver = null
+      resolver(
+        message.result?.outcome?.optionId ??
+          message.result?.outcome?.outcome ??
+          'none',
+      )
     }
-    return;
+    return
   }
 
-  if (message.method === "initialize") {
+  if (message.method === 'initialize') {
     respond(message.id, {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
         sessionCapabilities: { resume: false },
       },
-    });
-    return;
+    })
+    return
   }
 
-  if (message.method === "session/load") {
+  if (message.method === 'session/load') {
     // OpenCode 2.x refuses a session from another folder with -32602 and the
     // requested session/cwd echoed in error.data.
-    respondError(message.id, -32602, "Session belongs to another folder", {
+    respondError(message.id, -32602, 'Session belongs to another folder', {
       sessionId: message.params?.sessionId,
       cwd: message.params?.cwd,
-    });
-    return;
+    })
+    return
   }
 
-  if (message.method === "session/new") {
-    activeSessionId = "oc2-session";
-    respond(message.id, { sessionId: activeSessionId });
-    return;
+  if (message.method === 'session/new') {
+    activeSessionId = 'oc2-session'
+    respond(message.id, { sessionId: activeSessionId })
+    return
   }
 
-  if (message.method === "session/cancel") {
+  if (message.method === 'session/cancel') {
     if (pendingPromptId !== null) {
-      respond(pendingPromptId, { stopReason: "cancelled" });
-      pendingPromptId = null;
+      respond(pendingPromptId, { stopReason: 'cancelled' })
+      pendingPromptId = null
     }
-    setTimeout(() => process.exit(0), 10);
-    return;
+    setTimeout(() => process.exit(0), 10)
+    return
   }
 
-  if (message.method === "session/prompt") {
-    pendingPromptId = message.id;
-    const text = message.params?.prompt?.[0]?.text ?? "";
+  if (message.method === 'session/prompt') {
+    pendingPromptId = message.id
+    const text = message.params?.prompt?.[0]?.text ?? ''
 
-    if (text.includes("hang")) {
-      return;
+    if (text.includes('hang')) {
+      return
     }
-    if (text.includes("quota")) {
-      respondError(message.id, -32603, "provider.rate-limit", {
-        service: "session",
-        errorName: "provider.rate-limit",
-      });
-      pendingPromptId = null;
-      return;
+    if (text.includes('quota')) {
+      respondError(message.id, -32603, 'provider.rate-limit', {
+        service: 'session',
+        errorName: 'provider.rate-limit',
+      })
+      pendingPromptId = null
+      return
     }
-    if (text.includes("free")) {
+    if (text.includes('free')) {
       respondError(
         message.id,
         -32603,
         'Internal error: Free models may train on request data. Turn on "Allow free endpoints that train on request data".',
-        { service: "session", errorName: "provider.free-limit" }
-      );
-      pendingPromptId = null;
-      return;
+        { service: 'session', errorName: 'provider.free-limit' },
+      )
+      pendingPromptId = null
+      return
     }
-    if (text.includes("ratelimit")) {
-      respond(message.id, { stopReason: "rate_limit" });
-      pendingPromptId = null;
-      return;
+    if (text.includes('ratelimit')) {
+      respond(message.id, { stopReason: 'rate_limit' })
+      pendingPromptId = null
+      return
     }
-    if (text.includes("retry")) {
-      notification("session/update", {
+    if (text.includes('retry')) {
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "session_info_update",
+          sessionUpdate: 'session_info_update',
           _meta: {
-            "opencode/retry": {
+            'opencode/retry': {
               attempt: 1,
-              error: { type: "provider.rate-limit", message: "retry scheduled" },
+              error: {
+                type: 'provider.rate-limit',
+                message: 'retry scheduled',
+              },
             },
           },
         },
-      });
+      })
       // Unknown OpenCode notifications and updates must be ignored safely.
-      notification("opencode/session/child_update", { sessionId: activeSessionId });
-      notification("session/update", {
+      notification('opencode/session/child_update', {
         sessionId: activeSessionId,
-        update: { sessionUpdate: "opencode/compaction", _meta: { status: "started" } },
-      });
-      finishPrompt("Retried successfully");
-      return;
-    }
-    if (text.includes("tool sequence")) {
-      // Exact OpenCode 2.4.x sequence observed on a real Echo session.
-      notification("session/update", {
+      })
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "call_1",
-          name: "shell",
-          title: "shell",
-          kind: "execute",
-          status: "pending",
-          locations: [{ path: "/Users/mikel/any-agent-alexa-voice-lab" }],
-          rawInput: { cwd: "/Users/mikel/any-agent-alexa-voice-lab" },
+          sessionUpdate: 'opencode/compaction',
+          _meta: { status: 'started' },
         },
-      });
-      notification("session/update", {
+      })
+      finishPrompt('Retried successfully')
+      return
+    }
+    if (text.includes('tool sequence')) {
+      // Exact OpenCode 2.4.x sequence observed on a real Echo session.
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "tool_call_update",
-          toolCallId: "call_1",
-          status: "in_progress",
-          kind: "execute",
-          title: "ls -la",
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_1',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: '/Users/mikel/any-agent-alexa-voice-lab' }],
+          rawInput: { cwd: '/Users/mikel/any-agent-alexa-voice-lab' },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_1',
+          status: 'in_progress',
+          kind: 'execute',
+          title: 'ls -la',
           rawInput: {
-            command: "ls -la",
-            cwd: "/Users/mikel/any-agent-alexa-voice-lab",
+            command: 'ls -la',
+            cwd: '/Users/mikel/any-agent-alexa-voice-lab',
           },
         },
-      });
-      notification("session/update", {
+      })
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "tool_call_update",
-          toolCallId: "call_1",
-          status: "completed",
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_1',
+          status: 'completed',
         },
-      });
-      finishPrompt("Tool sequence done");
-      return;
+      })
+      finishPrompt('Tool sequence done')
+      return
     }
-    if (text.includes("readonly write")) {
-      notification("session/update", {
+    if (text.includes('readonly write')) {
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "call-write",
-          name: "write",
-          title: "Write file",
-          kind: "edit",
-          status: "pending",
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-write',
+          name: 'write',
+          title: 'Write file',
+          kind: 'edit',
+          status: 'pending',
         },
-      });
-      return;
+      })
+      return
     }
-    if (text.includes("readonly shell")) {
-      notification("session/update", {
+    if (text.includes('readonly shell')) {
+      notification('session/update', {
         sessionId: activeSessionId,
         update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "call-shell",
-          name: "shell",
-          title: "shell",
-          kind: "execute",
-          status: "pending",
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-shell',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
         },
-      });
-      return;
+      })
+      return
     }
-    if (text.includes("write")) {
-      const decision = await requestPermission("edit", "Edit file");
-      finishPrompt(`OpenCode decision ${decision}`);
-      return;
+    if (text.includes('write')) {
+      const decision = await requestPermission('edit', 'Edit file')
+      finishPrompt(`OpenCode decision ${decision}`)
+      return
     }
 
-    finishPrompt("OpenCode 2 answer");
-    return;
+    finishPrompt('OpenCode 2 answer')
+    return
   }
 
   if (message.id !== undefined) {
-    respondError(message.id, -32601, `Method not found: ${message.method}`);
+    respondError(message.id, -32601, `Method not found: ${message.method}`)
   }
-});
+})

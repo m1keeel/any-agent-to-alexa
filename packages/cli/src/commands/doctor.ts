@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync } from 'node:fs'
 import {
   BridgeConfigSchema,
   loadConfig,
@@ -6,360 +6,379 @@ import {
   resolveEffectiveSecurityMode,
   SqliteStore,
   type BridgeConfig,
-} from "@any-agent-alexa/core";
+} from '@any-agent-alexa/core'
 import {
   createDefaultRegistry,
   inspectHermesConfig,
   inspectOpenCodeConfig,
-} from "@any-agent-alexa/drivers";
+} from '@any-agent-alexa/drivers'
 
-export type DoctorStatus = "pass" | "warn" | "fail";
+export type DoctorStatus = 'pass' | 'warn' | 'fail'
 
 export interface DoctorCheck {
-  name: string;
-  status: DoctorStatus;
-  detail: string;
+  name: string
+  status: DoctorStatus
+  detail: string
 }
 
 export interface DoctorReport {
-  ok: boolean;
-  checks: DoctorCheck[];
+  ok: boolean
+  checks: DoctorCheck[]
 }
 
 export interface DoctorOptions {
-  configPath?: string;
-  json?: boolean;
-  log?: (line: string) => void;
+  configPath?: string
+  json?: boolean
+  log?: (line: string) => void
 }
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
 
 function versionAtLeast(major: number, minor: number): boolean {
   const [currentMajor = 0, currentMinor = 0] = process.versions.node
-    .split(".")
-    .map((part) => Number.parseInt(part, 10));
-  return currentMajor > major || (currentMajor === major && currentMinor >= minor);
+    .split('.')
+    .map((part) => Number.parseInt(part, 10))
+  return (
+    currentMajor > major || (currentMajor === major && currentMinor >= minor)
+  )
 }
 
 async function checkNodeRuntime(): Promise<DoctorCheck> {
   if (!versionAtLeast(22, 13)) {
     return {
-      name: "node-runtime",
-      status: "fail",
+      name: 'node-runtime',
+      status: 'fail',
       detail: `Node.js ${process.versions.node} is below the required 22.13.0`,
-    };
+    }
   }
   try {
-    const sqlite = await import("node:sqlite");
-    if (typeof sqlite.DatabaseSync !== "function") {
+    const sqlite = await import('node:sqlite')
+    if (typeof sqlite.DatabaseSync !== 'function') {
       return {
-        name: "node-runtime",
-        status: "fail",
-        detail: "node:sqlite is available but DatabaseSync is missing",
-      };
+        name: 'node-runtime',
+        status: 'fail',
+        detail: 'node:sqlite is available but DatabaseSync is missing',
+      }
     }
   } catch (error) {
     return {
-      name: "node-runtime",
-      status: "fail",
+      name: 'node-runtime',
+      status: 'fail',
       detail: `import("node:sqlite") failed: ${(error as Error).message}`,
-    };
+    }
   }
   return {
-    name: "node-runtime",
-    status: "pass",
+    name: 'node-runtime',
+    status: 'pass',
     detail: `Node.js ${process.versions.node} with node:sqlite`,
-  };
+  }
 }
 
 function checkSecurity(config: BridgeConfig): DoctorCheck[] {
-  const checks: DoctorCheck[] = [];
+  const checks: DoctorCheck[] = []
 
   if (config.alexa.devBypassSignature) {
     checks.push({
-      name: "security:signature-bypass",
-      status: "fail",
-      detail: "alexa.devBypassSignature must be false for a real deployment",
-    });
+      name: 'security:signature-bypass',
+      status: 'fail',
+      detail: 'alexa.devBypassSignature must be false for a real deployment',
+    })
   } else {
     checks.push({
-      name: "security:signature-bypass",
-      status: "pass",
-      detail: "Alexa signature verification is enforced",
-    });
+      name: 'security:signature-bypass',
+      status: 'pass',
+      detail: 'Alexa signature verification is enforced',
+    })
   }
 
   if (config.alexa.allowedUserIds.length === 0) {
     checks.push({
-      name: "security:allowlist",
-      status: "fail",
-      detail: "alexa.allowedUserIds is empty (fail-closed)",
-    });
+      name: 'security:allowlist',
+      status: 'fail',
+      detail: 'alexa.allowedUserIds is empty (fail-closed)',
+    })
   } else {
     checks.push({
-      name: "security:allowlist",
-      status: "pass",
+      name: 'security:allowlist',
+      status: 'pass',
       detail: `${config.alexa.allowedUserIds.length} allowed Alexa user id(s)`,
-    });
+    })
   }
 
   if (!LOOPBACK_HOSTS.has(config.localApi.host)) {
     checks.push({
-      name: "security:local-api-loopback",
-      status: "fail",
+      name: 'security:local-api-loopback',
+      status: 'fail',
       detail: `localApi.host "${config.localApi.host}" is not a loopback address`,
-    });
+    })
   } else {
     checks.push({
-      name: "security:local-api-loopback",
-      status: "pass",
+      name: 'security:local-api-loopback',
+      status: 'pass',
       detail: `Local API bound to loopback (${config.localApi.host}:${config.localApi.port})`,
-    });
+    })
   }
 
-  const confirmWriteAgents = new Set<string>();
-  if (config.defaults.securityMode === "confirm-write") {
-    confirmWriteAgents.add("(defaults)");
+  const confirmWriteAgents = new Set<string>()
+  if (config.defaults.securityMode === 'confirm-write') {
+    confirmWriteAgents.add('(defaults)')
   }
   for (const [agentId, agent] of Object.entries(config.agents)) {
     if (!agent.enabled) {
-      continue;
+      continue
     }
-    if (resolveEffectiveSecurityMode(config, agentId, null) === "confirm-write") {
-      confirmWriteAgents.add(agentId);
+    if (
+      resolveEffectiveSecurityMode(config, agentId, null) === 'confirm-write'
+    ) {
+      confirmWriteAgents.add(agentId)
     }
     for (const workspaceId of Object.keys(config.workspaces)) {
-      if (resolveEffectiveSecurityMode(config, agentId, workspaceId) === "confirm-write") {
-        confirmWriteAgents.add(`${agentId}@${workspaceId}`);
+      if (
+        resolveEffectiveSecurityMode(config, agentId, workspaceId) ===
+        'confirm-write'
+      ) {
+        confirmWriteAgents.add(`${agentId}@${workspaceId}`)
       }
     }
   }
   if (confirmWriteAgents.size > 0) {
-    const hasPin = Boolean(config.security.pinHash && config.security.pinSalt);
-    const usage = [...confirmWriteAgents].join(", ");
+    const hasPin = Boolean(config.security.pinHash && config.security.pinSalt)
+    const usage = [...confirmWriteAgents].join(', ')
     if (hasPin) {
       checks.push({
-        name: "security:confirm-write",
-        status: "pass",
+        name: 'security:confirm-write',
+        status: 'pass',
         detail: `confirm-write enabled with verbal PIN configured: ${usage}`,
-      });
+      })
     } else {
       checks.push({
-        name: "security:confirm-write",
-        status: "fail",
+        name: 'security:confirm-write',
+        status: 'fail',
         detail: `confirm-write is used by ${usage}, but no verbal PIN is configured. Run 'aata security pin'.`,
-      });
+      })
     }
   } else {
     checks.push({
-      name: "security:confirm-write",
-      status: "pass",
-      detail: "No enabled agent uses confirm-write",
-    });
+      name: 'security:confirm-write',
+      status: 'pass',
+      detail: 'No enabled agent uses confirm-write',
+    })
   }
 
-  return checks;
+  return checks
 }
 
 async function checkDatabase(config: BridgeConfig): Promise<DoctorCheck> {
-  const dbPath = config.storage.dbPath;
+  const dbPath = config.storage.dbPath
 
   // Diagnostics must never create a database or recover live jobs. If the file
   // does not exist yet, that is normal before the first daemon start.
-  if (dbPath !== ":memory:" && !existsSync(dbPath)) {
+  if (dbPath !== ':memory:' && !existsSync(dbPath)) {
     return {
-      name: "sqlite",
-      status: "pass",
+      name: 'sqlite',
+      status: 'pass',
       detail: `Database does not exist yet at ${dbPath}; it will be created on first start`,
-    };
+    }
   }
 
-  let store: SqliteStore | undefined;
+  let store: SqliteStore | undefined
   try {
-    store = new SqliteStore(dbPath, { recoverInterrupted: false });
+    store = new SqliteStore(dbPath, { recoverInterrupted: false })
     if (!store.ping()) {
       return {
-        name: "sqlite",
-        status: "fail",
-        detail: "SELECT 1 returned an unexpected result",
-      };
+        name: 'sqlite',
+        status: 'fail',
+        detail: 'SELECT 1 returned an unexpected result',
+      }
     }
     return {
-      name: "sqlite",
-      status: "pass",
+      name: 'sqlite',
+      status: 'pass',
       detail: `Database is writable at ${dbPath}`,
-    };
+    }
   } catch (error) {
     return {
-      name: "sqlite",
-      status: "fail",
+      name: 'sqlite',
+      status: 'fail',
       detail: `Cannot open database: ${(error as Error).message}`,
-    };
+    }
   } finally {
-    store?.close();
+    store?.close()
   }
 }
 
 async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
-  const registry = createDefaultRegistry();
-  const enabledAgents = Object.entries(config.agents).filter(([, agent]) => agent.enabled);
+  const registry = createDefaultRegistry()
+  const enabledAgents = Object.entries(config.agents).filter(
+    ([, agent]) => agent.enabled,
+  )
   if (enabledAgents.length === 0) {
     return [
       {
-        name: "drivers",
-        status: "fail",
-        detail: "No enabled agents configured",
+        name: 'drivers',
+        status: 'fail',
+        detail: 'No enabled agents configured',
       },
-    ];
+    ]
   }
 
-  const checks: DoctorCheck[] = [];
+  const checks: DoctorCheck[] = []
   for (const [agentId, agent] of enabledAgents) {
-    const name = `driver:${agentId}`;
+    const name = `driver:${agentId}`
     try {
-      registry.validateDriverConfig(agent.driver, agent.driverConfig);
-      const driver = registry.getDriver(agent.driver, agent.driverConfig);
+      registry.validateDriverConfig(agent.driver, agent.driverConfig)
+      const driver = registry.getDriver(agent.driver, agent.driverConfig)
       if (driver === undefined) {
         checks.push({
           name,
-          status: "fail",
+          status: 'fail',
           detail: `Driver "${agent.driver}" is not registered`,
-        });
-        continue;
+        })
+        continue
       }
 
       const openCodeInspection =
-        agent.driver === "opencode" ? await inspectOpenCodeConfig(agent.driverConfig) : null;
+        agent.driver === 'opencode'
+          ? await inspectOpenCodeConfig(agent.driverConfig)
+          : null
       if (openCodeInspection !== null && !openCodeInspection.ok) {
         checks.push({
           name,
           status:
-            openCodeInspection.code === "OPENCODE_VERSION_UNSUPPORTED" &&
+            openCodeInspection.code === 'OPENCODE_VERSION_UNSUPPORTED' &&
             openCodeInspection.detected !== undefined
-              ? "warn"
-              : "fail",
+              ? 'warn'
+              : 'fail',
           detail: `${openCodeInspection.code}: ${openCodeInspection.message}`,
-        });
-        continue;
+        })
+        continue
       }
 
       const hermesInspection =
-        agent.driver === "hermes" ? await inspectHermesConfig(agent.driverConfig) : null;
+        agent.driver === 'hermes'
+          ? await inspectHermesConfig(agent.driverConfig)
+          : null
       if (hermesInspection !== null && !hermesInspection.ok) {
         checks.push({
           name,
-          status: "fail",
-          detail: `${hermesInspection.code ?? "HERMES_INSPECTION_FAILED"}: ${
-            hermesInspection.message ?? "Hermes inspection failed"
+          status: 'fail',
+          detail: `${hermesInspection.code ?? 'HERMES_INSPECTION_FAILED'}: ${
+            hermesInspection.message ?? 'Hermes inspection failed'
           }`,
-        });
-        continue;
+        })
+        continue
       }
 
-      const result = await driver.healthcheck(agent.driverConfig);
+      const result = await driver.healthcheck(agent.driverConfig)
       const selectionDetail =
         openCodeInspection !== null && openCodeInspection.ok
           ? `binary=${openCodeInspection.binary}, version=${openCodeInspection.version}, transport=${openCodeInspection.transport}; `
           : hermesInspection !== null && hermesInspection.ok
-            ? `binary=${hermesInspection.binary}, version=${hermesInspection.version ?? "http"}, transport=${hermesInspection.transport}; `
-            : "";
+            ? `binary=${hermesInspection.binary}, version=${hermesInspection.version ?? 'http'}, transport=${hermesInspection.transport}; `
+            : ''
       const openCodeMidRunPinWarning =
         result.ok &&
         openCodeInspection !== null &&
         openCodeInspection.ok &&
-        openCodeInspection.transport === "acp" &&
-        agent.driverConfig["requireMidRunPin"] === true;
-      const detail = `${selectionDetail}${result.detail ?? (result.ok ? "healthy" : "unhealthy")}`;
+        openCodeInspection.transport === 'acp' &&
+        agent.driverConfig['requireMidRunPin'] === true
+      const detail = `${selectionDetail}${result.detail ?? (result.ok ? 'healthy' : 'unhealthy')}`
       checks.push({
         name,
-        status: result.ok ? (openCodeMidRunPinWarning ? "warn" : "pass") : "fail",
+        status: result.ok
+          ? openCodeMidRunPinWarning
+            ? 'warn'
+            : 'pass'
+          : 'fail',
         detail: openCodeMidRunPinWarning
           ? `${detail}; WARN: OpenCode 2.x ACP does not emit session/request_permission by default; requireMidRunPin is ignored and write turns are gated by the pre-flight verbal PIN`
           : detail,
-      });
+      })
     } catch (error) {
       checks.push({
         name,
-        status: "fail",
+        status: 'fail',
         detail: (error as Error).message,
-      });
+      })
     }
   }
-  return checks;
+  return checks
 }
 
-export async function diagnose(options: DoctorOptions = {}): Promise<DoctorReport> {
-  const checks: DoctorCheck[] = [];
-  checks.push(await checkNodeRuntime());
+export async function diagnose(
+  options: DoctorOptions = {},
+): Promise<DoctorReport> {
+  const checks: DoctorCheck[] = []
+  checks.push(await checkNodeRuntime())
 
-  const configPath = resolveConfigPath(options.configPath);
-  let config: BridgeConfig | undefined;
+  const configPath = resolveConfigPath(options.configPath)
+  let config: BridgeConfig | undefined
   if (!existsSync(configPath)) {
     checks.push({
-      name: "config",
-      status: "fail",
+      name: 'config',
+      status: 'fail',
       detail: `Config file not found at ${configPath}. Run "aata setup" first.`,
-    });
+    })
   } else {
     try {
       const loaded = loadConfig(
-        options.configPath !== undefined ? { path: options.configPath } : {}
-      );
-      const validated = BridgeConfigSchema.parse(loaded);
-      config = validated;
+        options.configPath !== undefined ? { path: options.configPath } : {},
+      )
+      const validated = BridgeConfigSchema.parse(loaded)
+      config = validated
       checks.push({
-        name: "config",
-        status: "pass",
+        name: 'config',
+        status: 'pass',
         detail: `Valid config at ${configPath}`,
-      });
+      })
     } catch (error) {
       checks.push({
-        name: "config",
-        status: "fail",
+        name: 'config',
+        status: 'fail',
         detail: (error as Error).message,
-      });
+      })
     }
   }
 
   if (config === undefined) {
     for (const name of [
-      "security:signature-bypass",
-      "security:allowlist",
-      "security:local-api-loopback",
-      "security:confirm-write",
-      "sqlite",
-      "drivers",
+      'security:signature-bypass',
+      'security:allowlist',
+      'security:local-api-loopback',
+      'security:confirm-write',
+      'sqlite',
+      'drivers',
     ]) {
       checks.push({
         name,
-        status: "fail",
-        detail: "Skipped: config is missing or invalid",
-      });
+        status: 'fail',
+        detail: 'Skipped: config is missing or invalid',
+      })
     }
   } else {
-    checks.push(...checkSecurity(config));
-    checks.push(await checkDatabase(config));
-    checks.push(...(await checkDrivers(config)));
+    checks.push(...checkSecurity(config))
+    checks.push(await checkDatabase(config))
+    checks.push(...(await checkDrivers(config)))
   }
 
   return {
-    ok: checks.every((check) => check.status !== "fail"),
+    ok: checks.every((check) => check.status !== 'fail'),
     checks,
-  };
+  }
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
-  const log = options.log ?? ((line: string) => console.log(line));
-  const report = await diagnose(options);
+  const log = options.log ?? ((line: string) => console.log(line))
+  const report = await diagnose(options)
 
   if (options.json === true) {
-    log(JSON.stringify(report, null, 2));
+    log(JSON.stringify(report, null, 2))
   } else {
     for (const check of report.checks) {
-      log(`[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`);
+      log(`[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`)
     }
-    log(report.ok ? "Doctor: OK" : "Doctor: FAILED");
+    log(report.ok ? 'Doctor: OK' : 'Doctor: FAILED')
   }
 
-  return report.ok ? 0 : 1;
+  return report.ok ? 0 : 1
 }
