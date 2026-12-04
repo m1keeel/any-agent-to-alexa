@@ -72,21 +72,23 @@ describe("PolicyEngine", () => {
     expect(resolveEffectiveSecurityMode(config, "claude", null)).toBe("read-only");
   });
 
-  it("allows read-only, confirm-write and auto in Phase 2", () => {
+  it("allows read-only, confirm-write and auto", () => {
     const engine = new PolicyEngine(policyConfig({ pin: "1234" }));
     expect(engine.isAllowed("read-only")).toBe(true);
     expect(engine.isAllowed("confirm-write")).toBe(true);
     expect(engine.isAllowed("auto")).toBe(true);
   });
 
-  it("fails closed for unknown security modes", () => {
-    expect(() =>
-      assertPolicyAllowed("write-everything" as unknown as SecurityMode)
-    ).toThrowError(
-      expect.objectContaining({
-        code: "POLICY_UNKNOWN_SECURITY_MODE",
-        message: "Unknown security mode: write-everything",
-      })
+  it("fails closed for unknown security modes through the helper and the engine", () => {
+    const unknownMode = "write-everything" as unknown as SecurityMode;
+    const expectedError = expect.objectContaining({
+      code: "POLICY_UNKNOWN_SECURITY_MODE",
+      message: "Unknown security mode: write-everything",
+    });
+
+    expect(() => assertPolicyAllowed(unknownMode)).toThrowError(expectedError);
+    expect(() => new PolicyEngine(policyConfig()).assertAllowed(unknownMode)).toThrowError(
+      expectedError
     );
   });
 });

@@ -358,7 +358,7 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 
 ## Known Issues / Limitations
 
-- **#2 — fixed.** All three interaction models now build without slot-level samples and keep `AMAZON.SearchQuery` alone; the structural test enforces it.
+- **#2 — fixed.** All four interaction models now build without slot-level samples and keep `AMAZON.SearchQuery` alone; the structural test enforces it.
 - **#3 — fixed.** The native `opencode` driver detects 1.x/2.x, keeps HTTP+SSE for 1.x, delegates 2.x to ACP, and `doctor` reports binary/version/transport conflicts. The v2 dialect is limited to `session/load` fallback, retries and quota/rate-limit errors; child sessions, compaction, config-dir instructions and model discovery are intentionally out of scope.
 - **#4 — fixed.** `LaunchRequest` is contextual and `sessions.resetOnLaunch` defaults to `false`; active jobs keep their sessions, while `NewConversationIntent` and lazy `sessions.ttlMs` still provide explicit cleanup.
 - **#10–#15 — implemented in PR #16.** First-class `es-US`, single `target` slot for `SwitchContextIntent`, OpenCode 2.4.x ACP progress extraction, contextual launch/session UX, the fail-closed `read-only` ACP guard with `doctor` warning, and strict 4-digit PINs across core, CLI and Alexa models.
