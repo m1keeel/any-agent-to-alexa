@@ -2,9 +2,9 @@
 
 Open-source, self-hosted **voice-to-agent bridge** that connects AI coding & assistant agents — **Claude Code**, **Codex**, **OpenCode**, **Hermes**, **OpenClaw**, and any **ACP / CLI / HTTP** agent — to **Amazon Alexa / Echo** devices.
 
-> **Status:** **Phase 1 (MVP) and Phase 2 are implemented and verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
+> **Status:** **Phase 1 (MVP), Phase 2, and the post-Phase-2 gaps are implemented and verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
 >
-> Phase 2 adds the `codex`, `hermes`, and `http-agent` drivers, the dual verbal PIN gate for `confirm-write`, live tool-progress narration with Alexa Progressive Responses, an optional Level-1 LLM `VoiceFormatter`, and first-class `es-US` support. The six real-device gaps from issues #10–#15 are implemented in PR #16: `es-US`, `SwitchContextIntent` with a single `AMAZON.SearchQuery` target, OpenCode 2.4.x ACP progress extraction, contextual `LaunchRequest`, the fail-closed `read-only` ACP guard, and strict 4-digit PINs.
+> Phase 2 adds the `codex`, `hermes`, and `http-agent` drivers, the dual verbal PIN gate for `confirm-write`, live tool-progress narration with Alexa Progressive Responses, an optional Level-1 LLM `VoiceFormatter`, and first-class `es-US` support. The six real-device gaps from issues #10–#15 are implemented in PR #16: `es-US`, `SwitchContextIntent` with a single `AMAZON.SearchQuery` target, OpenCode 2.4.x ACP progress extraction, contextual `LaunchRequest`, the fail-closed `read-only` ACP guard, and strict 4-digit PINs. The #17/#18 fixes — workspace-aware `read-only` guidance and ACP `session/load` replay isolation — are implemented in PR #19.
 
 ---
 
@@ -18,7 +18,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 
 ### Core Capabilities
 
-**Implemented (Phase 1 + Phase 2)**
+**Implemented (Phase 1 + Phase 2 + gaps)**
 
 - **No AWS Lambda required:** the Bridge Daemon itself serves the Alexa Skill HTTPS endpoint, with cryptographic signature/timestamp verification, `applicationId` validation, and a strict `userId` allowlist.
 - **Wait-with-Budget execution:** fast answers are spoken in the same Alexa turn; longer jobs continue in the background and can be retrieved with `StatusIntent` / `ResultIntent`.
@@ -60,20 +60,20 @@ Talk to your local or remote AI agents naturally through any Echo device:
 ## Architecture Overview
 
 ```text
-┌───────────────────────────┐        HTTPS (Signed ASK)        ┌─────────────────────────────────────┐
-│   Amazon Echo / Alexa     │ ───────────────────────────────▶ │        Bridge Daemon (Node/TS)      │
-│   Custom Skill (no Lambda)│ ◀─────────────────────────────── │  • ASK signature & userId verifier  │
-└───────────────────────────┘     Wait-with-Budget (~5 s)      │  • Router (agent × workspace alias) │
-                                                               │  • Policy (read-only / auto)        │
-┌───────────────────────────┐     Outbound Notifications       │  • Async Job Queue (SQLite)         │
-│ Telegram / ntfy (Phase 3) │ ◀─────────────────────────────── │  • VoiceFormatter (TTS summarizer)  │
-└───────────────────────────┘                                  └──────────────────┬──────────────────┘
+┌───────────────────────────┐        HTTPS (Signed ASK)        ┌─────────────────────────────────────────┐
+│   Amazon Echo / Alexa     │ ───────────────────────────────▶ │        Bridge Daemon (Node/TS)          │
+│   Custom Skill (no Lambda)│ ◀─────────────────────────────── │  • ASK signature & userId verifier      │
+└───────────────────────────┘     Wait-with-Budget (~5 s)      │  • Router (agent × workspace alias)     │
+                                                               │  • Policy (read-only/confirm-write/auto)│
+┌───────────────────────────┐     Outbound Notifications       │  • Async Job Queue (SQLite)             │
+│ Telegram / ntfy (Phase 3) │ ◀─────────────────────────────── │  • VoiceFormatter (TTS summarizer)      │
+└───────────────────────────┘                                  └──────────────────┬──────────────────────┘
                                                                                   │
                  ┌────────────────────────┬───────────────────────┬───────────────┴──────────┐
                  ▼                        ▼                       ▼                          ▼
         ┌─────────────────┐      ┌─────────────────┐     ┌─────────────────┐       ┌──────────────────┐
-        │   ACP Driver    │      │ Claude Code     │     │ OpenCode        │       │ Generic CLI      │
-        │  (stdio JSON)   │      │ (stream-json)   │     │ (ACP / v1 HTTP) │       │ (declarative)    │
+        │   ACP Driver    │      │ Claude / Codex  │     │ OpenCode        │       │ Generic / HTTP   │
+        │  (stdio JSON)   │      │ (stream / JSONL)│     │ (ACP / v1 HTTP) │       │ (declarative)    │
         └─────────────────┘      └─────────────────┘     └─────────────────┘       └──────────────────┘
 ```
 
@@ -127,9 +127,10 @@ any-agent-to-alexa/
 │   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
 │   └── cli/                  # any-agent-alexa init / start / doctor / set-pin
 ├── docs/
-│   ├── SPEC-phase1.md        # Phase 1 specification
-│   ├── SPEC-phase2.md        # Phase 2 specification
+│   ├── SPEC-phase1.md        # Phase 1 specification (historical)
+│   ├── SPEC-phase2.md        # Phase 2 specification (historical)
 │   ├── SPEC-phase2-gaps.md   # real-device gaps (#10–#15)
+│   ├── SPEC-issues-17-18.md  # ACP replay isolation + read-only workspace UX
 │   └── reviews/              # architecture/code review reports
 ├── tests/fixtures/alexa/     # real Alexa RequestEnvelope fixtures
 ├── AGENTS.md                 # architecture rules and locked decisions
@@ -177,7 +178,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Current suite: **30 test files, 562 tests**, all offline (no Echo, no live agent calls).
+The full suite is offline: no Echo device, live agent calls, or paid APIs are required.
 
 ### Create a config
 
@@ -249,7 +250,7 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 | Check | Evidence |
 |---|---|
-| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → 30 files, 562 tests passing |
+| Build / typecheck / tests | `pnpm build`, `pnpm typecheck`, `pnpm test` → all passing (offline suite) |
 | Local synthetic Alexa request | `POST /alexa` → `200`, job `completed`, `StatusIntent` / `ResultIntent` read the stored answer |
 | Real Alexa skill (Echo device or simulator) | LaunchRequest, AskAgentIntent, signature/`applicationId`/`userId` checks, HTTPS through Tailscale Funnel |
 | Fail-closed allowlist | First real request returned `403 userId is not allowed`; after adding the real `userId`, the same launch succeeded |
@@ -361,6 +362,7 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - **#3 — fixed.** The native `opencode` driver detects 1.x/2.x, keeps HTTP+SSE for 1.x, delegates 2.x to ACP, and `doctor` reports binary/version/transport conflicts. The v2 dialect is limited to `session/load` fallback, retries and quota/rate-limit errors; child sessions, compaction, config-dir instructions and model discovery are intentionally out of scope.
 - **#4 — fixed.** `LaunchRequest` is contextual and `sessions.resetOnLaunch` defaults to `false`; active jobs keep their sessions, while `NewConversationIntent` and lazy `sessions.ttlMs` still provide explicit cleanup.
 - **#10–#15 — implemented in PR #16.** First-class `es-US`, single `target` slot for `SwitchContextIntent`, OpenCode 2.4.x ACP progress extraction, contextual launch/session UX, the fail-closed `read-only` ACP guard with `doctor` warning, and strict 4-digit PINs across core, CLI and Alexa models.
+- **#17–#18 — implemented in PR #19.** ACP `session/load` replay is ignored before the new prompt, and `READ_ONLY_WRITE_DENIED` speech names the workspace and suggests an existing writable alternative without leaking paths.
 - Phase 3/4 intentionally do **not** implement outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair` yet.
 - `skill.json` still contains the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder; `init` copies it but does not replace the endpoint.
 - CI exists (`.github/workflows/ci.yml`); ESLint/Prettier are not configured yet.
@@ -406,10 +408,11 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 ## References
 
 - [AGENTS.md](./AGENTS.md) — architecture rules and locked decisions.
-- [docs/SPEC-phase1.md](./docs/SPEC-phase1.md) — Phase 1 specification.
-- [docs/SPEC-phase2.md](./docs/SPEC-phase2.md) — Phase 2 specification.
+- [docs/SPEC-phase1.md](./docs/SPEC-phase1.md) — Phase 1 specification (historical baseline).
+- [docs/SPEC-phase2.md](./docs/SPEC-phase2.md) — Phase 2 specification (historical baseline).
 - [docs/SPEC-phase2-gaps.md](./docs/SPEC-phase2-gaps.md) — real-device gap specification (#10–#15).
-- [docs/reviews/](./docs/reviews/) — code review reports.
+- [docs/SPEC-issues-17-18.md](./docs/SPEC-issues-17-18.md) — ACP replay isolation and read-only workspace UX (#17/#18).
+- [docs/reviews/](./docs/reviews/) — code review reports (historical records).
 - [alexa-agentes-guia.md](./alexa-agentes-guia.md) — initial research notes and Alexa limits.
 - [`stablyai/orca`](https://github.com/stablyai/orca) — multi-agent orchestration and ACP/OpenCode reference.
-- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics), [#10](https://github.com/Migueaali12/any-agent-to-alexa/issues/10)–[#15](https://github.com/Migueaali12/any-agent-to-alexa/issues/15) (real-device gaps).
+- Fixed issues: [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2) (interaction model), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3) (OpenCode 1.x/2.x), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) (session semantics), [#10](https://github.com/Migueaali12/any-agent-to-alexa/issues/10)–[#15](https://github.com/Migueaali12/any-agent-to-alexa/issues/15) (real-device gaps), [#17](https://github.com/Migueaali12/any-agent-to-alexa/issues/17) (read-only workspace guidance), and [#18](https://github.com/Migueaali12/any-agent-to-alexa/issues/18) (ACP replay isolation).

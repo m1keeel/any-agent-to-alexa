@@ -1,6 +1,6 @@
 # Voice i18n & Multi-Language Catalog Refactor Specification — `any-agent-to-alexa`
 
-**Status:** Implemented (verified: 356 tests, 22 files)  
+**Status:** Implemented (historical refactor; current state in [AGENTS.md](../AGENTS.md))
 **Source of Truth:** [AGENTS.md](../AGENTS.md) · [SPEC-phase1.md](./SPEC-phase1.md)  
 **Target Scope:** Pre-Phase 2 Refactor (`@any-agent-alexa/core` + `@any-agent-alexa/alexa-skill`)
 

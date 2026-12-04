@@ -1,6 +1,6 @@
 # Phase 2 Gaps Engineering Specification (Issues #10, #11, #12, #13, #14, #15)
 
-**Status:** Approved Architecture Specification (Ready for Implementation)  
+**Status:** Implemented (historical gaps baseline for #10–#15; current state in [AGENTS.md](../AGENTS.md))
 **Source of Truth:** [AGENTS.md](../AGENTS.md) · [SPEC-phase1.md](./SPEC-phase1.md) · [SPEC-phase2.md](./SPEC-phase2.md)  
 **Target Issues:** [#10](https://github.com/Migueaali12/any-agent-to-alexa/issues/10), [#11](https://github.com/Migueaali12/any-agent-to-alexa/issues/11), [#12](https://github.com/Migueaali12/any-agent-to-alexa/issues/12), [#13](https://github.com/Migueaali12/any-agent-to-alexa/issues/13), [#14](https://github.com/Migueaali12/any-agent-to-alexa/issues/14), [#15](https://github.com/Migueaali12/any-agent-to-alexa/issues/15)
 

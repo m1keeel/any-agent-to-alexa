@@ -1,6 +1,6 @@
 # Engineering Specification — ACP Replay Isolation & Read-Only Workspace UX
 
-**Status:** Approved Architecture Specification (Ready for Implementation)  
+**Status:** Implemented (historical fix specification for #17/#18; landed in PR [#19](https://github.com/Migueaali12/any-agent-to-alexa/pull/19))
 **Source of Truth:** [AGENTS.md](../AGENTS.md) · [SPEC-phase1.md](./SPEC-phase1.md) · [SPEC-phase2.md](./SPEC-phase2.md) · [SPEC-phase2-gaps.md](./SPEC-phase2-gaps.md)  
 **Target Issues:** [#17](https://github.com/Migueaali12/any-agent-to-alexa/issues/17) · [#18](https://github.com/Migueaali12/any-agent-to-alexa/issues/18)
 
