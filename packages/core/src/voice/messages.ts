@@ -43,14 +43,6 @@ export function dialogStrings(locale: string): VoiceDialogCatalog {
 }
 
 /**
- * @deprecated Kept for backward compatibility. Language branching now lives
- * in `resolveVoiceCatalog`; use it instead of testing locale prefixes.
- */
-export function isSpanishLocale(locale: string): boolean {
-  return primaryLanguageSubtag(normalizeLocaleTag(locale)) === "es";
-}
-
-/**
  * Maps any locale to one of the speech languages supported by the Alexa
  * skill. This only selects the Polly voice language; spoken text is resolved
  * separately through the catalog.

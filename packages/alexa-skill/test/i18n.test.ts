@@ -34,8 +34,6 @@ const ES: SpeechStrings = {
   fallback:
     "No te he entendido. Empieza con frases como: dile a Claude que, o pregunta a OpenCode.",
   fallbackReprompt: "Por ejemplo: dile a Claude que revise los tests.",
-  confirmPinStub:
-    "La confirmación con PIN verbal llegará en la Fase 2. En la Fase 1, los agentes de escritura están bloqueados.",
   confirmPinEmpty:
     "No he entendido el PIN. Di: confirmo con pin, seguido de tu código de cuatro dígitos.",
   confirmPinReprompt: "Por ejemplo: confirmo con pin uno dos tres cuatro.",
@@ -60,8 +58,6 @@ const EN: SpeechStrings = {
   goodbye: "Goodbye.",
   fallback: "I did not understand. Start with phrases like: tell Claude to, or ask OpenCode.",
   fallbackReprompt: "For example: tell Claude to check the tests.",
-  confirmPinStub:
-    "Verbal PIN confirmation arrives in Phase 2. In Phase 1, write-capable agents are blocked.",
   confirmPinEmpty:
     "I did not catch the PIN. Say: confirm with pin, followed by your four digit code.",
   confirmPinReprompt: "For example: confirm with pin one two three four.",

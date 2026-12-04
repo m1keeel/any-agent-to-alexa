@@ -7,7 +7,6 @@ import {
   dialogStrings,
   formatterText,
   getRegisteredLocales,
-  isSpanishLocale,
   message,
   normalizeLocaleTag,
   primaryLanguageSubtag,
@@ -345,13 +344,6 @@ describe("backward-compatible voice helpers", () => {
     expect(dialogStrings("es-ES").switchEmptyReprompt).toBe(
       "Por ejemplo: cambia a Claude, o usa el proyecto backend."
     );
-  });
-
-  it("keeps isSpanishLocale as a deprecated compatibility helper", () => {
-    expect(isSpanishLocale("es-ES")).toBe(true);
-    expect(isSpanishLocale("ES_mx")).toBe(true);
-    expect(isSpanishLocale("en-US")).toBe(false);
-    expect(isSpanishLocale("ja-JP")).toBe(false);
   });
 
   it.each([

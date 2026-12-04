@@ -3,11 +3,13 @@ import {
   PIN_FORMAT_REGEX,
   PolicyEngine,
   PolicyError,
+  assertPolicyAllowed,
   hashPin,
   resolveEffectiveSecurityMode,
   suggestWritableWorkspace,
   verifyPin,
   type BridgeConfig,
+  type SecurityMode,
 } from "../src/index.js";
 import { makeConfig } from "./helpers.js";
 
@@ -75,6 +77,17 @@ describe("PolicyEngine", () => {
     expect(engine.isAllowed("read-only")).toBe(true);
     expect(engine.isAllowed("confirm-write")).toBe(true);
     expect(engine.isAllowed("auto")).toBe(true);
+  });
+
+  it("fails closed for unknown security modes", () => {
+    expect(() =>
+      assertPolicyAllowed("write-everything" as unknown as SecurityMode)
+    ).toThrowError(
+      expect.objectContaining({
+        code: "POLICY_UNKNOWN_SECURITY_MODE",
+        message: "Unknown security mode: write-everything",
+      })
+    );
   });
 });
 
