@@ -375,25 +375,20 @@ describe.each(["es-ES", "es-MX", "es-US", "en-US"])("Alexa skill handlers (%s)",
     expect(spies.switchContext.mock.calls[0]?.[0]).not.toHaveProperty("workspaceHint");
   });
 
-  it("still forwards legacy agent/project slots", async () => {
+  it("reprompts when SwitchContextIntent target is empty", async () => {
     const spies = createGateway(locale);
     const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale });
     const envelope = structuredClone(fixtures["switchContext"]!);
     const request = envelope["request"] as {
       intent: { slots: Record<string, { value: string }> };
     };
-    request.intent.slots = {
-      agent: { name: "agent", value: "claude" },
-      project: { name: "project", value: "backend" },
-    };
-    await skill.invoke(envelope);
-    expect(spies.switchContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentHint: "claude",
-        workspaceHint: "backend",
-        locale,
-      })
-    );
+    request.intent.slots["target"]!.value = "   ";
+    const response = await skill.invoke(envelope);
+    const body = response["response"] as Record<string, unknown>;
+
+    expect(spies.switchContext).not.toHaveBeenCalled();
+    expect(body["reprompt"]).toBeDefined();
+    expect(endSession(response)).toBe(false);
   });
 
   it("reprompts when an AskAgentIntent has no query", async () => {

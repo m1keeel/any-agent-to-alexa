@@ -164,21 +164,13 @@ async function switchContext(
 ): Promise<Response> {
   const strings = stringsForLocale(localeOf(input, defaultLocale));
   const targetHint = slotValue(input, "target");
-  const agentHint = slotValue(input, "agent");
-  const workspaceHint = slotValue(input, "project");
-  if (
-    targetHint === undefined &&
-    agentHint === undefined &&
-    workspaceHint === undefined
-  ) {
+  if (targetHint === undefined) {
     return respond(input, strings.switchEmpty, strings.switchEmptyReprompt);
   }
   const result = await gateway.switchContext({
     userId: userIdOf(input),
     locale: localeOf(input, defaultLocale),
-    ...(agentHint !== undefined ? { agentHint } : {}),
-    ...(workspaceHint !== undefined ? { workspaceHint } : {}),
-    ...(targetHint !== undefined ? { targetHint } : {}),
+    targetHint,
   });
   return respond(input, result.speechText);
 }

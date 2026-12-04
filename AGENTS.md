@@ -2,7 +2,7 @@
 
 This document defines the architecture, locked-in design decisions, interfaces, and engineering conventions for **`any-agent-to-alexa`**. Any coding agent (Claude Code, Codex, OpenCode, Hermes, Antigravity, etc.) working on this repository should treat this file as the primary architectural source of truth.
 
-> **Current Repository State:** **Phase 1 (MVP) is implemented and verified end-to-end** in `packages/` with a real Alexa skill (signature/`applicationId`/`userId` verification, Wait-with-Budget, SQLite job/session persistence, OpenCode 1.x HTTP + 2.x ACP auto-detection, and hierarchical BCP-47 voice catalogs). Issues [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3), and [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) are all closed. **Phase 2 is specified in [`docs/SPEC-phase2.md`](./docs/SPEC-phase2.md) and ready for implementation.** [alexa-agentes-guia.md](./alexa-agentes-guia.md) holds the initial background research (in Spanish); this file, [README.md](./README.md), [docs/SPEC-phase1.md](./docs/SPEC-phase1.md), and [docs/SPEC-phase2.md](./docs/SPEC-phase2.md) hold the architecture and current status.
+> **Current Repository State:** **Phase 1 (MVP), Phase 2, and the post-Phase-2 gaps are implemented and verified end-to-end** in `packages/` with a real Alexa skill (signature/`applicationId`/`userId` verification, Wait-with-Budget, SQLite job/session persistence, OpenCode 1.x HTTP + 2.x ACP auto-detection, hierarchical BCP-47 voice catalogs, dual verbal PIN gates, and live progress narration). Issues [#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4), [#10](https://github.com/Migueaali12/any-agent-to-alexa/issues/10)–[#15](https://github.com/Migueaali12/any-agent-to-alexa/issues/15), [#17](https://github.com/Migueaali12/any-agent-to-alexa/issues/17), and [#18](https://github.com/Migueaali12/any-agent-to-alexa/issues/18) are closed. The replay-isolation and read-only workspace work from #17/#18 landed in PR [#19](https://github.com/Migueaali12/any-agent-to-alexa/pull/19). [alexa-agentes-guia.md](./alexa-agentes-guia.md) holds the initial background research (in Spanish); this file, [README.md](./README.md), [docs/SPEC-phase1.md](./docs/SPEC-phase1.md), [docs/SPEC-phase2.md](./docs/SPEC-phase2.md), [docs/SPEC-phase2-gaps.md](./docs/SPEC-phase2-gaps.md), and [docs/SPEC-issues-17-18.md](./docs/SPEC-issues-17-18.md) hold the architecture and current status.
 
 ---
 
@@ -42,7 +42,7 @@ Our multi-agent core is directly inspired by [`stablyai/orca`](https://github.co
 | **Headless Daemon (`orca serve`)** | A long-lived **Bridge Daemon** owns processes, job states, SQLite persistence, and session IDs across short-lived client turns. | Alexa is the primary client surface (plus HTTP status/health), rather than Electron/mobile UIs. |
 | **`SessionAdapter` / `AgentAdapter`** | Protocol-agnostic driver interface translating disparate agent outputs into structured turns, tool-progress events, approvals, and errors. | Events are tuned for **voice latency & TTS summarization**, not UI chat bubbles or diff viewers. |
 | **First-Class `ACP` (`AcpSession`)** | Native **Agent Client Protocol** driver over `stdio` (`initialize`, `session/new`, turn streaming, permission requests). Gives instant multi-agent support. | Exposed through the same `AgentDriver` contract as native drivers. |
-| **Dedicated Native Drivers** | Direct structured integrations (`claude-code` `stream-json`, `codex` JSONL, `opencode` HTTP+SSE, `hermes` HTTP/webhook) so zero extra wrappers are required. | Keep drivers focused on headless execution + resume + cancel + permission flags. |
+| **Dedicated Native Drivers** | Direct structured integrations (`claude-code` `stream-json`, `codex` JSONL, `opencode` HTTP+SSE / ACP, `hermes` ACP/HTTP, `http-agent` webhook/runs/OpenAI-chat) so zero extra wrappers are required. | Keep drivers focused on headless execution + resume + cancel + permission flags. |
 | **Fallback (`node-pty`)** | Concept of a universal fallback for unsupported CLIs. | **Omit `node-pty`/xterm/Electron/worktree UI.** Replace with `generic-cli` (clean stdout/JSON subprocesses) because voice TTS cannot read raw ANSI TUI escapes. |
 
 ---
@@ -55,7 +55,7 @@ packages/
 ├── drivers/         # Depends only on @any-agent-alexa/core (types/contracts)
 ├── alexa-skill/     # Alexa Skill handlers, signature verification, interaction models
 ├── bridge-server/   # Fastify/Hono HTTP server wiring core + drivers + alexa-skill
-└── cli/             # CLI entrypoint (`init`, `start`, `doctor`, `pair`)
+└── cli/             # CLI entrypoint (`init`, `start`, `doctor`, `set-pin`)
 ```
 
 ### Dependency Rules (Strict DAG)
@@ -67,14 +67,14 @@ packages/
 
 1. **Alexa Surface (`packages/alexa-skill`)**
    - Intents:
-     - `AskAgentIntent`: carrier phrases with optional `{agent}` slot and `AMAZON.SearchQuery` `{query}` slot (e.g., *"dile a {agent} que {query}"*, *"pregunta {query}"*).
-     - `SwitchContextIntent`: *"cambia a {agent}"* / *"usa el proyecto {project}"*.
-     - `ConfirmPinIntent`: *"confirmo con pin {pin}"* / verbal confirmation for `confirm-write` jobs.
+     - `AskAgentIntent`: a single `AMAZON.SearchQuery` `{query}` slot; the gateway parses an optional leading agent name and sends only the clean prompt to the driver.
+     - `SwitchContextIntent`: a single `AMAZON.SearchQuery` `{target}` slot with optional agent/workspace qualifiers (e.g., *"cambia a Claude"*, *"usa el proyecto backend"*, *"Claude en backend"*).
+     - `ConfirmPinIntent`: *"confirmo con pin {pin}"* / verbal PIN for `confirm-write` pre-flight and mid-run approvals.
      - `StatusIntent`: *"cómo va"*, *"cuál es el estado"*.
      - `ResultIntent`: *"léeme el resultado"*.
      - `CancelIntent`: *"cancela la tarea"*.
      - Standard built-ins: `AMAZON.HelpIntent`, `AMAZON.StopIntent`, `AMAZON.CancelIntent`, `AMAZON.FallbackIntent`.
-   - Includes `skill-package/` templates (initially `es-ES` / `es-MX` and `en-US`) for `ask-cli` or manual import.
+   - Includes `skill-package/` templates for `es-ES`, `es-MX`, `es-US`, and `en-US` for `ask-cli` or manual import.
 
 2. **Bridge Core (`packages/core`)**
    - **Router (`AgentWorkspaceResolver`):**
@@ -147,7 +147,7 @@ export interface AgentDriver {
 
 - **`acp` (Phase 1):** Spawns any ACP-compliant binary over `stdio`, performs `initialize` + `session/new` (or resume), maps tool-call/message notifications to `progress` / `completed`, and bridges permission elicitation to `needs_approval`.
 - **`claude-code` (Phase 1):** Spawns `claude -p <prompt> --output-format stream-json --verbose` (plus `--resume <id>` when continuing, `--permission-mode plan` when `read-only`). Parses NDJSON events into `session_bound`, `progress` (tool use), `completed`, `error`.
-- **`opencode` (Phase 1):** Connects to local or remote `opencode serve` via HTTP + SSE (`@opencode-ai/sdk` or direct HTTP/SSE), creates/reuses session, subscribes to `session.idle` / `session.error` / `message.part.updated` / `permission.updated`.
+- **`opencode` (Phase 1/2):** Detects 1.x vs 2.x. 1.x connects to local or remote `opencode serve` via HTTP + SSE, creates/reuses a session, and subscribes to `session.idle` / `session.error` / `message.part.updated` / `permission.updated`. 2.x delegates to the ACP driver via `opencode acp`.
 - **`generic-cli` (Phase 1):** Declarative command + arg template for arbitrary local CLI agents. **Security rule:** ALWAYS spawn with explicit argument arrays (`child_process.spawn(bin, args, { shell: false })`); NEVER interpolate voice transcripts into a shell string.
 - **`codex` (Phase 2):** Spawns `codex exec --json` / `codex exec resume` (with `--sandbox read-only` vs `workspace-write`), parsing JSONL thread/turn/item events.
 - **`hermes` (Phase 2):** Spawns `hermes acp` (`>= 0.23.0`, checked via `hermes acp --version` and searching `~/.local/bin/hermes` / `$HERMES_HOME/bin/hermes`), normalizing `<tool>: <preview>` titles and unconfigured-provider errors (`HERMES_NO_PROVIDER`), with optional HTTP transport delegation.
@@ -161,14 +161,16 @@ export interface AgentDriver {
 2. **Fail-Closed Auth:** If `ALEXA_APP_ID` or `ALLOWED_ALEXA_USER_IDS` is missing/empty in production mode, refuse requests rather than defaulting to allow-all. Always run Alexa certificate/signature/timestamp validation on the `/alexa` webhook.
 3. **Never Expose Agents Directly:** Only the Bridge endpoint sits behind Cloudflare Tunnel / Tailscale Funnel / reverse proxy.
 4. **Testability Without Hardware:** Every package must be unit/integration tested using Alexa JSON request envelope fixtures, fake/mocked `AgentDriver` streams, and subprocess fixtures — no physical Echo device or live paid API calls required in CI.
-5. **Strict YAGNI per Phase:** Do not build Phase 3 (`alexa-mcp`, Telegram) or Phase 4 (WebSocket Relay + OAuth) inside Phase 1 PRs; only preserve clean interfaces so they fit naturally later.
+5. **Strict YAGNI per Phase:** Do not build Phase 3 (`alexa-mcp`, Telegram) or Phase 4 (WebSocket Relay + OAuth) inside earlier-phase PRs; only preserve clean interfaces so they fit naturally later.
 
 ---
 
 ## 7. Phased Delivery Plan
 
 - **Phase 1 (MVP) — implemented:** Monorepo scaffold, `core` (Router, JobManager, Wait-with-Budget, SQLite, Level-0 `VoiceFormatter`, BCP-47 voice locale catalogs), `drivers` (`acp`, `claude-code`, `opencode` 1.x/2.x, `generic-cli`), `alexa-skill` (direct HTTPS endpoint + `skill-package/`), `bridge-server`, `cli` (`init`, `start`, `doctor`).
-  - **Verified E2E:** build/typecheck/356 tests, local synthetic Alexa request, real Alexa skill through Tailscale Funnel, `403` fail-closed allowlist then successful launch, Wait-with-Budget pending + `ResultIntent`, OpenCode 1.x HTTP & 2.x ACP auto-detection, buildable interaction models ([#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) all resolved).
-- **Phase 2 — specified in [`docs/SPEC-phase2.md`](./docs/SPEC-phase2.md):** `codex`, `hermes` (`hermes acp` + optional HTTP), and `http-agent` (webhook / `/v1/runs` / OpenAI-compatible OpenClaw) drivers; dual verbal PIN confirmation gate (pre-flight + mid-run `confirm-write` with `scrypt` hash and lockout) + loopback `/api/approvals` + `any-agent-alexa set-pin`; live tool-progress narration (localized tool categories/steps in `StatusIntent` + best-effort Alexa Progressive Response `VoicePlayer.Speak`); optional Level-1 LLM `VoiceFormatter` with strict timeout fallback to Level 0.
+  - **Verified E2E:** build/typecheck/full offline suite, local synthetic Alexa request, real Alexa skill through Tailscale Funnel, `403` fail-closed allowlist then successful launch, Wait-with-Budget pending + `ResultIntent`, OpenCode 1.x HTTP & 2.x ACP auto-detection, buildable interaction models ([#2](https://github.com/Migueaali12/any-agent-to-alexa/issues/2), [#3](https://github.com/Migueaali12/any-agent-to-alexa/issues/3), [#4](https://github.com/Migueaali12/any-agent-to-alexa/issues/4) all resolved).
+- **Phase 2 — implemented in [`docs/SPEC-phase2.md`](./docs/SPEC-phase2.md):** `codex`, `hermes` (`hermes acp` + optional HTTP), and `http-agent` (webhook / `/v1/runs` / OpenAI-compatible OpenClaw) drivers; dual verbal PIN confirmation gate (pre-flight + mid-run `confirm-write` with `scrypt` hash and lockout) + loopback `/api/approvals` + `any-agent-alexa set-pin`; live tool-progress narration (localized tool categories/steps in `StatusIntent` + best-effort Alexa Progressive Response `VoicePlayer.Speak`); optional Level-1 LLM `VoiceFormatter` with strict timeout fallback to Level 0.
+- **Phase 2 gaps — implemented in [`docs/SPEC-phase2-gaps.md`](./docs/SPEC-phase2-gaps.md) (PR [#16](https://github.com/Migueaali12/any-agent-to-alexa/pull/16)):** first-class `es-US`, single `target` `AMAZON.SearchQuery` for `SwitchContextIntent`, OpenCode 2.4.x ACP tool-progress extraction, contextual `LaunchRequest`, fail-closed `read-only` ACP guard with `doctor` warning, and strict 4-digit PINs.
+- **Post-Phase-2 fixes — implemented in [`docs/SPEC-issues-17-18.md`](./docs/SPEC-issues-17-18.md) (PR [#19](https://github.com/Migueaali12/any-agent-to-alexa/pull/19)):** #18 ACP `session/load` replay isolation before the new prompt, and #17 workspace-aware `READ_ONLY_WRITE_DENIED` speech with a deterministic writable-workspace suggestion.
 - **Phase 3:** Outbound notifications (Telegram / ntfy) + `alexa-mcp` server for reverse `Agent → Alexa` control.
 - **Phase 4:** Optional Relay server + OAuth 2.0 Account Linking for a universal published Alexa Skill.

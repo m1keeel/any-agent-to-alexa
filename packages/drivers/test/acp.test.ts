@@ -271,6 +271,31 @@ describe("AcpDriver", () => {
     expect(events.some(settled)).toBe(false);
   });
 
+  it.each([true, false])(
+    "rejects the removed pauseOnWriteInConfirmMode key in healthcheck and startRun (%s)",
+    async (legacyValue) => {
+      const driver = new AcpDriver();
+      const config = {
+        command: "/missing/acp-binary",
+        pauseOnWriteInConfirmMode: legacyValue,
+      };
+
+      const health = await driver.healthcheck(config);
+      expect(health.ok).toBe(false);
+      expect(health.detail).toContain("rename it to requireMidRunPin");
+
+      const events: NormalizedEvent[] = [];
+      await expect(
+        driver.startRun(
+          input("hello", { externalSessionId: "existing-session" }),
+          config,
+          (event) => events.push(event)
+        )
+      ).rejects.toThrow(/rename it to requireMidRunPin/);
+      expect(events).toEqual([]);
+    }
+  );
+
   it("healthchecks executables and reports missing binaries", async () => {
     const driver = new AcpDriver();
     expect((await driver.healthcheck({ command: fixture })).ok).toBe(true);

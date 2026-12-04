@@ -1,6 +1,6 @@
 # Phase 2 Engineering Specification — `any-agent-to-alexa`
 
-**Status:** Approved Architecture Baseline (Ready for Implementation)  
+**Status:** Implemented (historical Phase 2 baseline; current state in [AGENTS.md](../AGENTS.md))
 **Source of Truth:** [AGENTS.md](../AGENTS.md) · [SPEC-phase1.md](./SPEC-phase1.md)  
 **Target Phase:** Phase 2 (Full Multi-Agent Drivers, Verbal PIN Gate, Live Progress Narration & Level-1 VoiceFormatter)
 

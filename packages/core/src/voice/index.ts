@@ -30,7 +30,6 @@ export {
 export {
   dialogStrings,
   formatterText,
-  isSpanishLocale,
   message,
   speechLanguage,
 } from "./messages.js";

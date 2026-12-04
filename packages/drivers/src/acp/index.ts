@@ -15,6 +15,7 @@ import {
   buildSpawnEnv,
   ensureWorkspaceDirectory,
   isExecutableAvailable,
+  rejectLegacyPauseOnWriteKey,
   tail,
   terminateChild,
 } from "../shared/index.js";
@@ -33,22 +34,22 @@ export const AcpMcpServerSchema = z.object({
     .optional(),
 });
 
-export const AcpConfigSchema = z.object({
-  command: z.string().min(1),
-  args: z.array(z.string()).default([]),
-  env: z.record(z.string()).optional(),
-  mcpServers: z.array(AcpMcpServerSchema).default([]),
-  initTimeoutMs: z.number().int().positive().default(10000),
-  healthcheckArgs: z.array(z.string()).optional(),
-  /**
-   * When true, write/execute permission requests received while running in
-   * `confirm-write` are held for a mid-run verbal PIN instead of being
-   * auto-allowed after the pre-flight PIN.
-   */
-  requireMidRunPin: z.boolean().default(false),
-  /** Backward-compatible alias for `requireMidRunPin`. */
-  pauseOnWriteInConfirmMode: z.boolean().optional(),
-});
+export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
+  z.object({
+    command: z.string().min(1),
+    args: z.array(z.string()).default([]),
+    env: z.record(z.string()).optional(),
+    mcpServers: z.array(AcpMcpServerSchema).default([]),
+    initTimeoutMs: z.number().int().positive().default(10000),
+    healthcheckArgs: z.array(z.string()).optional(),
+    /**
+     * When true, write/execute permission requests received while running in
+     * `confirm-write` are held for a mid-run verbal PIN instead of being
+     * auto-allowed after the pre-flight PIN.
+     */
+    requireMidRunPin: z.boolean().default(false),
+  })
+);
 
 export type AcpConfig = z.infer<typeof AcpConfigSchema>;
 
@@ -571,9 +572,7 @@ export class AcpDriver implements AgentDriver {
       // confirm-write: the pre-flight PIN already authorized this turn, so the
       // default is to allow. Opt-in `requireMidRunPin` holds the request open
       // for a second verbal PIN via RunHandle.respondApproval.
-      const requireMidRunPin =
-        config.requireMidRunPin || config.pauseOnWriteInConfirmMode === true;
-      if (requireMidRunPin) {
+      if (config.requireMidRunPin) {
         pendingApprovals.set(String(id), {
           rpcId: id,
           ...(allowOption !== undefined ? { allowOption } : {}),

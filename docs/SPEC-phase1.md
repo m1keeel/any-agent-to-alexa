@@ -1,6 +1,6 @@
 # Phase 1 Engineering Specification — `any-agent-to-alexa`
 
-**Status:** Approved Architecture Baseline (Ready for Implementation)  
+**Status:** Implemented (historical Phase 1 baseline; current state in [AGENTS.md](../AGENTS.md))
 **Source of Truth:** [AGENTS.md](../AGENTS.md)  
 **Target Phase:** Phase 1 (MVP Core: `User → Alexa → Bridge → Agent → Alexa`)
 

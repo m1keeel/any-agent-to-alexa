@@ -36,10 +36,10 @@ export function resolveEffectiveSecurityMode(
 }
 
 /**
- * @deprecated Phase 1 name kept for backward compatibility. Phase 2 allows all
- * three modes; only truly unknown runtime values fail closed.
+ * All three security modes are executable; only truly unknown runtime values
+ * fail closed.
  */
-export function assertPhase1PolicyAllowed(mode: SecurityMode): void {
+export function assertPolicyAllowed(mode: SecurityMode): void {
   if (mode !== "read-only" && mode !== "confirm-write" && mode !== "auto") {
     throw new PolicyError("POLICY_UNKNOWN_SECURITY_MODE", `Unknown security mode: ${String(mode)}`);
   }
@@ -99,7 +99,7 @@ export class PolicyEngine {
   }
 
   assertAllowed(mode: SecurityMode): void {
-    assertPhase1PolicyAllowed(mode);
+    assertPolicyAllowed(mode);
   }
 
   hasConfiguredPin(): boolean {
