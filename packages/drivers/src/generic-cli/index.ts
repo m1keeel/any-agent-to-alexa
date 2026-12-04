@@ -26,13 +26,13 @@ export const GenericCliConfigSchema = z
     outputMode: z.enum(['text', 'json']).default('text'),
     jsonResultPath: z.string().min(1).optional(),
     jsonSessionIdPath: z.string().min(1).optional(),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     healthcheckArgs: z.array(z.string()).optional(),
   })
   .superRefine((config, ctx) => {
     if (!config.argsTemplate.some((arg) => arg.includes('{{prompt}}'))) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['argsTemplate'],
         message: 'argsTemplate MUST contain "{{prompt}}" in one of its items',
       })

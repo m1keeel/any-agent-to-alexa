@@ -28,7 +28,7 @@ export const CodexConfigSchema = z.object({
   /** Pass --skip-git-repo-check so non-git workspaces do not fail. */
   skipGitRepoCheck: z.boolean().default(true),
   extraArgs: z.array(z.string()).default([]),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 })
 
 export type CodexConfig = z.infer<typeof CodexConfigSchema>

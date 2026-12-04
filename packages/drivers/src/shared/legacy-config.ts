@@ -4,9 +4,9 @@ const LEGACY_PAUSE_KEY = 'pauseOnWriteInConfirmMode'
 const LEGACY_PAUSE_MESSAGE =
   'pauseOnWriteInConfirmMode was removed; rename it to requireMidRunPin.'
 
-type LegacyPauseGuard<T extends z.ZodTypeAny> = z.ZodPipeline<
-  z.ZodType<z.input<T>, z.ZodTypeDef, z.input<T>>,
-  T
+type LegacyPauseGuard<Out, In> = z.ZodPipe<
+  z.ZodCustom<In, In>,
+  z.ZodType<Out, In>
 >
 
 /**
@@ -17,11 +17,11 @@ type LegacyPauseGuard<T extends z.ZodTypeAny> = z.ZodPipeline<
  * The guard keeps the base schema's input type: `z.input` remains the config
  * object shape instead of widening to `unknown`.
  */
-export function rejectLegacyPauseOnWriteKey<T extends z.ZodTypeAny>(
-  schema: T,
-): LegacyPauseGuard<T> {
+export function rejectLegacyPauseOnWriteKey<Out, In>(
+  schema: z.ZodType<Out, In>,
+): LegacyPauseGuard<Out, In> {
   return z
-    .custom<z.input<T>>(
+    .custom<In>(
       (value) =>
         value === null ||
         typeof value !== 'object' ||

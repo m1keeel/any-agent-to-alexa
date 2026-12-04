@@ -24,7 +24,7 @@ export const ClaudeCodeConfigSchema = z.object({
   autoPermissionMode: z
     .enum(['bypassPermissions', 'acceptEdits', 'dontAsk'])
     .default('bypassPermissions'),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 })
 
 export type ClaudeCodeConfig = z.infer<typeof ClaudeCodeConfigSchema>

@@ -12,7 +12,7 @@ export const SetupStageSchema = z.enum([
 export const SetupStateSchema = z.object({
   version: z.literal(1),
   stage: SetupStageSchema,
-  draft: z.record(z.unknown()),
+  draft: z.record(z.string(), z.unknown()),
   applicationId: z.string().trim().min(1).optional(),
   allowedUserIds: z.array(z.string().trim().min(1)).default([]),
   createdAt: z.string().min(1),
