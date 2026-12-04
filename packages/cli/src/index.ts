@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-import { Command } from "commander";
-import { runStart } from "./commands/start.js";
-import { runDoctor } from "./commands/doctor.js";
+import { realpathSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import { Command } from 'commander'
+import { runStart } from './commands/start.js'
+import { runDoctor } from './commands/doctor.js'
 import {
   runAgentsAdd,
   runAgentsConfigure,
@@ -11,7 +11,7 @@ import {
   runAgentsList,
   runAgentsRemove,
   type AgentCommandOptions,
-} from "./commands/agents.js";
+} from './commands/agents.js'
 import {
   runWorkspacesAdd,
   runWorkspacesConfigure,
@@ -19,414 +19,492 @@ import {
   runWorkspacesList,
   runWorkspacesRemove,
   type WorkspaceCommandOptions,
-} from "./commands/workspaces.js";
+} from './commands/workspaces.js'
 import {
   runLocalesDefault,
   runLocalesDisable,
   runLocalesEnable,
   runLocalesList,
-} from "./commands/locales.js";
+} from './commands/locales.js'
 import {
   runSecurityMode,
   runSecurityPin,
   runSecurityShow,
-} from "./commands/security.js";
+} from './commands/security.js'
 import {
   runInvocationReset,
   runInvocationSet,
   runInvocationShow,
-} from "./commands/invocation.js";
-import { runConfigPath, runConfigShow } from "./commands/config.js";
-import { runSetup, type SetupCommandOptions } from "./commands/setup.js";
-import type { GlobalCliOptions } from "./commands/common.js";
+} from './commands/invocation.js'
+import { runConfigPath, runConfigShow } from './commands/config.js'
+import { runSetup, type SetupCommandOptions } from './commands/setup.js'
+import type { GlobalCliOptions } from './commands/common.js'
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = '0.1.0'
 
 interface StartCliOptions {
-  port?: string;
-  localPort?: string;
+  port?: string
+  localPort?: string
 }
 
 interface DoctorCliOptions {
-  json?: boolean;
+  json?: boolean
 }
 
 interface LocaleCliOptions {
-  default?: string;
+  default?: string
 }
 
 interface InvocationCliOptions {
-  locale?: string;
+  locale?: string
 }
 
 function collect(value: string, previous: string[]): string[] {
-  return [...previous, value];
+  return [...previous, value]
 }
 
 function parseIntOption(value: string | undefined): number | undefined {
   if (value === undefined) {
-    return undefined;
+    return undefined
   }
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) ? parsed : Number.NaN;
+  const parsed = Number.parseInt(value, 10)
+  return Number.isFinite(parsed) ? parsed : Number.NaN
 }
 
 function globalOptions(program: Command): GlobalCliOptions {
   const options = program.opts<{
-    config?: string;
-    dryRun?: boolean;
-    json?: boolean;
-    yes?: boolean;
-    accessible?: boolean;
-  }>();
+    config?: string
+    dryRun?: boolean
+    json?: boolean
+    yes?: boolean
+    accessible?: boolean
+  }>()
   return {
     ...(options.config !== undefined ? { config: options.config } : {}),
     ...(options.dryRun === true ? { dryRun: true } : {}),
     ...(options.json === true ? { json: true } : {}),
     ...(options.yes === true ? { yes: true } : {}),
     ...(options.accessible === true ? { accessible: true } : {}),
-  };
+  }
 }
 
 function addAgentOptions(command: Command): Command {
   return command
-    .option("--id <agentId>", "agent id (defaults to the driver id)")
-    .option("--display-name <name>", "display name")
-    .option("--alias <alias>", "spoken alias (repeatable)", collect, [])
-    .option("--enabled", "enable the agent")
-    .option("--no-enabled", "disable the agent")
-    .option("--driver-config <json>", "advanced driverConfig JSON object")
-    .option("--command <command>", "driver executable")
-    .option("--model <model>", "model name")
-    .option("--profile <profile>", "profile name")
-    .option("--opencode-binary <binary>", "OpenCode executable")
-    .option("--base-url <url>", "base URL")
-    .option("--opencode-version <version>", "OpenCode version preference")
-    .option("--transport <transport>", "transport preference")
-    .option("--hermes-binary <binary>", "Hermes executable")
-    .option("--http-mode <mode>", "HTTP agent mode")
-    .option("--bearer-token-env <name>", "environment variable containing a bearer token")
-    .option("--bearer-token <token>", "bearer token (prefer an environment variable)")
-    .option("--auth-username <username>", "HTTP username")
-    .option("--auth-password <password>", "HTTP password")
-    .option("--auto-permission-mode <mode>", "Claude permission mode for auto writes")
-    .option("--write-sandbox <mode>", "Codex write sandbox")
-    .option("--arg <value>", "argument (repeatable)", collect, [])
-    .option("--env <KEY=VALUE>", "driver environment entry (repeatable)", collect, [])
-    .option("--args-template <json>", "generic-cli argsTemplate JSON array")
-    .option("--output-mode <mode>", "generic-cli output mode");
+    .option('--id <agentId>', 'agent id (defaults to the driver id)')
+    .option('--display-name <name>', 'display name')
+    .option('--alias <alias>', 'spoken alias (repeatable)', collect, [])
+    .option('--enabled', 'enable the agent')
+    .option('--no-enabled', 'disable the agent')
+    .option('--driver-config <json>', 'advanced driverConfig JSON object')
+    .option('--command <command>', 'driver executable')
+    .option('--model <model>', 'model name')
+    .option('--profile <profile>', 'profile name')
+    .option('--opencode-binary <binary>', 'OpenCode executable')
+    .option('--base-url <url>', 'base URL')
+    .option('--opencode-version <version>', 'OpenCode version preference')
+    .option('--transport <transport>', 'transport preference')
+    .option('--hermes-binary <binary>', 'Hermes executable')
+    .option('--http-mode <mode>', 'HTTP agent mode')
+    .option(
+      '--bearer-token-env <name>',
+      'environment variable containing a bearer token',
+    )
+    .option(
+      '--bearer-token <token>',
+      'bearer token (prefer an environment variable)',
+    )
+    .option('--auth-username <username>', 'HTTP username')
+    .option('--auth-password <password>', 'HTTP password')
+    .option(
+      '--auto-permission-mode <mode>',
+      'Claude permission mode for auto writes',
+    )
+    .option('--write-sandbox <mode>', 'Codex write sandbox')
+    .option('--arg <value>', 'argument (repeatable)', collect, [])
+    .option(
+      '--env <KEY=VALUE>',
+      'driver environment entry (repeatable)',
+      collect,
+      [],
+    )
+    .option('--args-template <json>', 'generic-cli argsTemplate JSON array')
+    .option('--output-mode <mode>', 'generic-cli output mode')
 }
 
 export function buildProgram(): Command {
-  const program = new Command();
+  const program = new Command()
   program
-    .name("aata")
+    .name('aata')
     .description(
-      "AATA: self-hosted bridge that connects AI agents to Amazon Alexa"
+      'AATA: self-hosted bridge that connects AI agents to Amazon Alexa',
     )
     .version(CLI_VERSION)
-    .option("-c, --config <path>", "override ~/.any-agent-alexa/config.json")
-    .option("--dry-run", "print the resolved plan without applying changes")
-    .option("--json", "print a redacted JSON result")
-    .option("--yes", "approve the resolved scope without prompting")
-    .option("--accessible", "use accessible prompt rendering");
+    .option('-c, --config <path>', 'override ~/.any-agent-alexa/config.json')
+    .option('--dry-run', 'print the resolved plan without applying changes')
+    .option('--json', 'print a redacted JSON result')
+    .option('--yes', 'approve the resolved scope without prompting')
+    .option('--accessible', 'use accessible prompt rendering')
 
   program
-    .command("setup")
-    .description("Guided first-run setup, reconciliation and resume")
-    .option("--resume", "resume a setup after the manual Alexa console steps")
-    .option("--application-id <id>", "Alexa Skill ID")
-    .option("--user-id <id>", "allowed Alexa user ID (repeatable)", collect, [])
-    .option("--agent <driver>", "agent driver to enable (repeatable)", collect, [])
-    .option("--locale <locale>", "locale to enable (repeatable)", collect, [])
-    .option("--default-locale <locale>", "default Alexa locale")
-    .option("--default-agent <agentId>", "default agent id")
-    .option("--workspace <path>", "workspace path (repeatable)", collect, [])
-    .option("--default-workspace <workspaceId>", "default workspace id")
-    .option("--mode <mode>", "default security mode")
-    .option("--pin <digits>", "4-digit verbal PIN for confirm-write")
-    .option("--endpoint-url <url>", "public HTTPS URL ending in /alexa")
+    .command('setup')
+    .description('Guided first-run setup, reconciliation and resume')
+    .option('--resume', 'resume a setup after the manual Alexa console steps')
+    .option('--application-id <id>', 'Alexa Skill ID')
+    .option('--user-id <id>', 'allowed Alexa user ID (repeatable)', collect, [])
     .option(
-      "--invocation <locale=phrase>",
-      "invocation name override (repeatable)",
+      '--agent <driver>',
+      'agent driver to enable (repeatable)',
       collect,
-      []
+      [],
     )
-    .option("--create-directory", "create missing workspace directories")
+    .option('--locale <locale>', 'locale to enable (repeatable)', collect, [])
+    .option('--default-locale <locale>', 'default Alexa locale')
+    .option('--default-agent <agentId>', 'default agent id')
+    .option('--workspace <path>', 'workspace path (repeatable)', collect, [])
+    .option('--default-workspace <workspaceId>', 'default workspace id')
+    .option('--mode <mode>', 'default security mode')
+    .option('--pin <digits>', '4-digit verbal PIN for confirm-write')
+    .option('--endpoint-url <url>', 'public HTTPS URL ending in /alexa')
+    .option(
+      '--invocation <locale=phrase>',
+      'invocation name override (repeatable)',
+      collect,
+      [],
+    )
+    .option('--create-directory', 'create missing workspace directories')
     .action(async (options: SetupCommandOptions) => {
       process.exitCode = await runSetup({
         ...globalOptions(program),
         ...options,
-      });
-    });
+      })
+    })
 
   program
-    .command("start")
-    .description("Start the Alexa webhook and loopback admin API")
-    .option("--port <n>", "public webhook port")
-    .option("--local-port <n>", "local admin API port")
+    .command('start')
+    .description('Start the Alexa webhook and loopback admin API')
+    .option('--port <n>', 'public webhook port')
+    .option('--local-port <n>', 'local admin API port')
     .action(async (options: StartCliOptions) => {
-      const port = parseIntOption(options.port);
-      const localPort = parseIntOption(options.localPort);
-      const global = globalOptions(program);
+      const port = parseIntOption(options.port)
+      const localPort = parseIntOption(options.localPort)
+      const global = globalOptions(program)
       process.exitCode = await runStart({
         ...(global.config !== undefined ? { configPath: global.config } : {}),
         ...(port !== undefined ? { port } : {}),
         ...(localPort !== undefined ? { localPort } : {}),
-      });
-    });
+      })
+    })
 
   program
-    .command("doctor")
-    .description("Check runtime, config, security, database and drivers")
-    .option("--json", "print a JSON report")
+    .command('doctor')
+    .description('Check runtime, config, security, database and drivers')
+    .option('--json', 'print a JSON report')
     .action(async (options: DoctorCliOptions) => {
-      const global = globalOptions(program);
+      const global = globalOptions(program)
       process.exitCode = await runDoctor({
         ...(global.config !== undefined ? { configPath: global.config } : {}),
         json: options.json === true || program.opts().json === true,
-      });
-    });
+      })
+    })
 
-  const agents = program.command("agents").description("Manage agents");
+  const agents = program.command('agents').description('Manage agents')
   agents
-    .command("list")
-    .description("List configured agents")
+    .command('list')
+    .description('List configured agents')
     .action(async () => {
-      process.exitCode = await runAgentsList(globalOptions(program));
-    });
+      process.exitCode = await runAgentsList(globalOptions(program))
+    })
   addAgentOptions(
     agents
-      .command("add")
-      .description("Add an agent interactively or from flags")
-      .argument("[driver]", "driver kind")
+      .command('add')
+      .description('Add an agent interactively or from flags')
+      .argument('[driver]', 'driver kind'),
   ).action(async (driver: string | undefined, options: AgentCommandOptions) => {
     process.exitCode = await runAgentsAdd({
       ...globalOptions(program),
       ...options,
       ...(driver !== undefined ? { driver } : {}),
-    });
-  });
+    })
+  })
   addAgentOptions(
-    agents.command("configure").description("Configure an existing agent").argument("<agentId>")
+    agents
+      .command('configure')
+      .description('Configure an existing agent')
+      .argument('<agentId>'),
   ).action(async (agentId: string, options: AgentCommandOptions) => {
     process.exitCode = await runAgentsConfigure(agentId, {
       ...globalOptions(program),
       ...options,
-    });
-  });
+    })
+  })
   agents
-    .command("remove")
-    .description("Remove an agent")
-    .argument("<agentId>")
+    .command('remove')
+    .description('Remove an agent')
+    .argument('<agentId>')
     .action(async (agentId: string) => {
-      process.exitCode = await runAgentsRemove(agentId, globalOptions(program));
-    });
+      process.exitCode = await runAgentsRemove(agentId, globalOptions(program))
+    })
   agents
-    .command("default")
-    .description("Set the default agent")
-    .argument("<agentId>")
+    .command('default')
+    .description('Set the default agent')
+    .argument('<agentId>')
     .action(async (agentId: string) => {
-      process.exitCode = await runAgentsDefault(agentId, globalOptions(program));
-    });
+      process.exitCode = await runAgentsDefault(agentId, globalOptions(program))
+    })
 
-  const workspaces = program.command("workspaces").description("Manage workspaces");
+  const workspaces = program
+    .command('workspaces')
+    .description('Manage workspaces')
   workspaces
-    .command("list")
-    .description("List configured workspaces")
+    .command('list')
+    .description('List configured workspaces')
     .action(async () => {
-      process.exitCode = await runWorkspacesList(globalOptions(program));
-    });
+      process.exitCode = await runWorkspacesList(globalOptions(program))
+    })
   const addWorkspaceOptions = (command: Command): Command =>
     command
-      .option("--id <workspaceId>", "workspace id")
-      .option("--path <directory>", "workspace directory")
-      .option("--display-name <name>", "display name")
-      .option("--alias <alias>", "spoken alias (repeatable)", collect, [])
-      .option("--default-agent <agentId>", "workspace default agent")
-      .option("--create-directory", "create an empty missing directory")
-      .option("--override <agent=mode>", "workspace security override (repeatable)", collect, []);
+      .option('--id <workspaceId>', 'workspace id')
+      .option('--path <directory>', 'workspace directory')
+      .option('--display-name <name>', 'display name')
+      .option('--alias <alias>', 'spoken alias (repeatable)', collect, [])
+      .option('--default-agent <agentId>', 'workspace default agent')
+      .option('--create-directory', 'create an empty missing directory')
+      .option(
+        '--override <agent=mode>',
+        'workspace security override (repeatable)',
+        collect,
+        [],
+      )
   addWorkspaceOptions(
     workspaces
-      .command("add")
-      .description("Add a workspace")
-      .argument("[workspaceId]", "workspace id")
+      .command('add')
+      .description('Add a workspace')
+      .argument('[workspaceId]', 'workspace id'),
   ).action(
-    async (workspaceId: string | undefined, options: WorkspaceCommandOptions) => {
+    async (
+      workspaceId: string | undefined,
+      options: WorkspaceCommandOptions,
+    ) => {
       process.exitCode = await runWorkspacesAdd(workspaceId, {
         ...globalOptions(program),
         ...options,
-      });
-    }
-  );
+      })
+    },
+  )
   addWorkspaceOptions(
     workspaces
-      .command("configure")
-      .description("Configure an existing workspace")
-      .argument("<workspaceId>")
+      .command('configure')
+      .description('Configure an existing workspace')
+      .argument('<workspaceId>'),
   ).action(async (workspaceId: string, options: WorkspaceCommandOptions) => {
     process.exitCode = await runWorkspacesConfigure(workspaceId, {
       ...globalOptions(program),
       ...options,
-    });
-  });
+    })
+  })
   workspaces
-    .command("remove")
-    .description("Remove a workspace")
-    .argument("<workspaceId>")
+    .command('remove')
+    .description('Remove a workspace')
+    .argument('<workspaceId>')
     .action(async (workspaceId: string) => {
-      process.exitCode = await runWorkspacesRemove(workspaceId, globalOptions(program));
-    });
+      process.exitCode = await runWorkspacesRemove(
+        workspaceId,
+        globalOptions(program),
+      )
+    })
   workspaces
-    .command("default")
-    .description("Set the default workspace")
-    .argument("<workspaceId>")
+    .command('default')
+    .description('Set the default workspace')
+    .argument('<workspaceId>')
     .action(async (workspaceId: string) => {
-      process.exitCode = await runWorkspacesDefault(workspaceId, globalOptions(program));
-    });
+      process.exitCode = await runWorkspacesDefault(
+        workspaceId,
+        globalOptions(program),
+      )
+    })
 
-  const locales = program.command("locales").description("Manage Alexa locales");
+  const locales = program.command('locales').description('Manage Alexa locales')
   locales
-    .command("list")
-    .description("List supported and enabled locales")
+    .command('list')
+    .description('List supported and enabled locales')
     .action(async () => {
-      process.exitCode = await runLocalesList(globalOptions(program));
-    });
+      process.exitCode = await runLocalesList(globalOptions(program))
+    })
   locales
-    .command("enable")
-    .description("Enable a locale and regenerate the skill package")
-    .argument("<locale>")
+    .command('enable')
+    .description('Enable a locale and regenerate the skill package')
+    .argument('<locale>')
     .action(async (locale: string) => {
-      process.exitCode = await runLocalesEnable(locale, globalOptions(program));
-    });
+      process.exitCode = await runLocalesEnable(locale, globalOptions(program))
+    })
   locales
-    .command("disable")
-    .description("Disable a locale and regenerate the skill package")
-    .argument("<locale>")
-    .option("--default <locale>", "replacement default locale")
+    .command('disable')
+    .description('Disable a locale and regenerate the skill package')
+    .argument('<locale>')
+    .option('--default <locale>', 'replacement default locale')
     .action(async (locale: string, options: LocaleCliOptions) => {
       process.exitCode = await runLocalesDisable(locale, {
         ...globalOptions(program),
-        ...(options.default !== undefined ? { defaultLocale: options.default } : {}),
-      });
-    });
+        ...(options.default !== undefined
+          ? { defaultLocale: options.default }
+          : {}),
+      })
+    })
   locales
-    .command("default")
-    .description("Set the default locale and regenerate the skill package")
-    .argument("<locale>")
+    .command('default')
+    .description('Set the default locale and regenerate the skill package')
+    .argument('<locale>')
     .action(async (locale: string) => {
-      process.exitCode = await runLocalesDefault(locale, globalOptions(program));
-    });
+      process.exitCode = await runLocalesDefault(locale, globalOptions(program))
+    })
 
-  const security = program.command("security").description("Show and change security settings");
+  const security = program
+    .command('security')
+    .description('Show and change security settings')
   security
-    .command("show")
-    .description("Show resolved security modes and their source")
+    .command('show')
+    .description('Show resolved security modes and their source')
     .action(async () => {
-      process.exitCode = await runSecurityShow(globalOptions(program));
-    });
+      process.exitCode = await runSecurityShow(globalOptions(program))
+    })
   security
-    .command("mode")
-    .description("Set an agent or workspace security mode")
-    .option("--agent <agentId>", "agent id")
-    .option("--workspace <workspaceId>", "workspace id")
-    .option("--mode <mode>", "read-only, confirm-write or auto")
-    .option("--pin <digits>", "4-digit PIN to configure with confirm-write")
-    .action(async (options: { agent?: string; workspace?: string; mode?: string; pin?: string }) => {
-      process.exitCode = await runSecurityMode({
-        ...globalOptions(program),
-        ...options,
-      });
-    });
+    .command('mode')
+    .description('Set an agent or workspace security mode')
+    .option('--agent <agentId>', 'agent id')
+    .option('--workspace <workspaceId>', 'workspace id')
+    .option('--mode <mode>', 'read-only, confirm-write or auto')
+    .option('--pin <digits>', '4-digit PIN to configure with confirm-write')
+    .action(
+      async (options: {
+        agent?: string
+        workspace?: string
+        mode?: string
+        pin?: string
+      }) => {
+        process.exitCode = await runSecurityMode({
+          ...globalOptions(program),
+          ...options,
+        })
+      },
+    )
   security
-    .command("pin")
-    .description("Set or clear the verbal PIN")
-    .option("--pin <digits>", "4-digit PIN for automation")
-    .option("--clear", "remove the configured PIN")
+    .command('pin')
+    .description('Set or clear the verbal PIN')
+    .option('--pin <digits>', '4-digit PIN for automation')
+    .option('--clear', 'remove the configured PIN')
     .action(async (options: { pin?: string; clear?: boolean }) => {
       process.exitCode = await runSecurityPin({
         ...globalOptions(program),
         ...options,
-      });
-    });
+      })
+    })
 
-  const invocation = program.command("invocation").description("Manage invocation names");
+  const invocation = program
+    .command('invocation')
+    .description('Manage invocation names')
   invocation
-    .command("show")
-    .description("Show invocation names for enabled locales")
+    .command('show')
+    .description('Show invocation names for enabled locales')
     .action(async () => {
-      process.exitCode = await runInvocationShow(globalOptions(program));
-    });
+      process.exitCode = await runInvocationShow(globalOptions(program))
+    })
   invocation
-    .command("set")
-    .description("Set an invocation name override")
-    .option("--locale <locale>", "locale")
-    .argument("<phrase...>", "invocation phrase")
+    .command('set')
+    .description('Set an invocation name override')
+    .option('--locale <locale>', 'locale')
+    .argument('<phrase...>', 'invocation phrase')
     .action(async (phrase: string[], options: InvocationCliOptions) => {
       process.exitCode = await runInvocationSet(phrase, {
         ...globalOptions(program),
         ...(options.locale !== undefined ? { locale: options.locale } : {}),
-      });
-    });
+      })
+    })
   invocation
-    .command("reset")
-    .description("Remove an invocation name override")
-    .option("--locale <locale>", "locale")
+    .command('reset')
+    .description('Remove an invocation name override')
+    .option('--locale <locale>', 'locale')
     .action(async (options: InvocationCliOptions) => {
       process.exitCode = await runInvocationReset({
         ...globalOptions(program),
         ...(options.locale !== undefined ? { locale: options.locale } : {}),
-      });
-    });
+      })
+    })
 
-  const config = program.command("config").description("Inspect configuration");
+  const config = program.command('config').description('Inspect configuration')
   config
-    .command("path")
-    .description("Print the resolved config path")
+    .command('path')
+    .description('Print the resolved config path')
     .action(async () => {
-      process.exitCode = await runConfigPath(globalOptions(program));
-    });
+      process.exitCode = await runConfigPath(globalOptions(program))
+    })
   config
-    .command("show")
-    .description("Print the redacted effective configuration")
+    .command('show')
+    .description('Print the redacted effective configuration')
     .action(async () => {
-      process.exitCode = await runConfigShow(globalOptions(program));
-    });
+      process.exitCode = await runConfigShow(globalOptions(program))
+    })
 
-  return program;
+  return program
 }
 
-export async function main(argv: readonly string[] = process.argv): Promise<number> {
-  const program = buildProgram();
-  await program.parseAsync([...argv], { from: "node" });
-  return typeof process.exitCode === "number" ? process.exitCode : 0;
+export async function main(
+  argv: readonly string[] = process.argv,
+): Promise<number> {
+  const program = buildProgram()
+  await program.parseAsync([...argv], { from: 'node' })
+  return typeof process.exitCode === 'number' ? process.exitCode : 0
 }
 
 function invokedDirectly(): boolean {
-  const scriptPath = process.argv[1];
+  const scriptPath = process.argv[1]
   if (scriptPath === undefined) {
-    return false;
+    return false
   }
   try {
-    return import.meta.url === pathToFileURL(realpathSync(scriptPath)).href;
+    return import.meta.url === pathToFileURL(realpathSync(scriptPath)).href
   } catch {
-    return false;
+    return false
   }
 }
 
 if (invokedDirectly()) {
   void main().catch((error: unknown) => {
-    console.error((error as Error).message);
-    process.exitCode = 1;
-  });
+    console.error((error as Error).message)
+    process.exitCode = 1
+  })
 }
 
-export { runSetup } from "./commands/setup.js";
-export { runStart } from "./commands/start.js";
-export { runDoctor, diagnose } from "./commands/doctor.js";
-export { runAgentsAdd, runAgentsConfigure, runAgentsDefault, runAgentsList, runAgentsRemove } from "./commands/agents.js";
-export { runWorkspacesAdd, runWorkspacesConfigure, runWorkspacesDefault, runWorkspacesList, runWorkspacesRemove } from "./commands/workspaces.js";
-export { runLocalesDefault, runLocalesDisable, runLocalesEnable, runLocalesList } from "./commands/locales.js";
-export { runSecurityMode, runSecurityPin, runSecurityShow } from "./commands/security.js";
-export { runInvocationReset, runInvocationSet, runInvocationShow } from "./commands/invocation.js";
-export { runConfigPath, runConfigShow } from "./commands/config.js";
+export { runSetup } from './commands/setup.js'
+export { runStart } from './commands/start.js'
+export { runDoctor, diagnose } from './commands/doctor.js'
+export {
+  runAgentsAdd,
+  runAgentsConfigure,
+  runAgentsDefault,
+  runAgentsList,
+  runAgentsRemove,
+} from './commands/agents.js'
+export {
+  runWorkspacesAdd,
+  runWorkspacesConfigure,
+  runWorkspacesDefault,
+  runWorkspacesList,
+  runWorkspacesRemove,
+} from './commands/workspaces.js'
+export {
+  runLocalesDefault,
+  runLocalesDisable,
+  runLocalesEnable,
+  runLocalesList,
+} from './commands/locales.js'
+export {
+  runSecurityMode,
+  runSecurityPin,
+  runSecurityShow,
+} from './commands/security.js'
+export {
+  runInvocationReset,
+  runInvocationSet,
+  runInvocationShow,
+} from './commands/invocation.js'
+export { runConfigPath, runConfigShow } from './commands/config.js'

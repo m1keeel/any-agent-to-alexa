@@ -1,0 +1,10 @@
+dist/
+node_modules/
+artifacts/
+pnpm-lock.yaml
+tests/fixtures/
+.any-agent-alexa/
+.agents/
+.claude/
+.kiro/
+*.tsbuildinfo

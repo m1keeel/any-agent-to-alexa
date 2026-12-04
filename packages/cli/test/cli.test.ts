@@ -5,50 +5,55 @@ import {
   statSync,
   symlinkSync,
   writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+} from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
 import {
   BridgeConfigSchema,
   ConfigError,
   parseConfig,
   verifyPin,
-} from "@any-agent-alexa/core";
-import { runAgentsAdd, runAgentsDefault, runAgentsList, runAgentsRemove } from "../src/commands/agents.js";
-import { runConfigPath, runConfigShow } from "../src/commands/config.js";
+} from '@any-agent-alexa/core'
+import {
+  runAgentsAdd,
+  runAgentsDefault,
+  runAgentsList,
+  runAgentsRemove,
+} from '../src/commands/agents.js'
+import { runConfigPath, runConfigShow } from '../src/commands/config.js'
 import {
   runLocalesDefault,
   runLocalesDisable,
   runLocalesEnable,
   runLocalesList,
-} from "../src/commands/locales.js";
+} from '../src/commands/locales.js'
 import {
   runSecurityMode,
   runSecurityPin,
   runSecurityShow,
-} from "../src/commands/security.js";
+} from '../src/commands/security.js'
 import {
   runInvocationReset,
   runInvocationSet,
   runInvocationShow,
-} from "../src/commands/invocation.js";
+} from '../src/commands/invocation.js'
 import {
   runWorkspacesAdd,
   runWorkspacesDefault,
   runWorkspacesList,
   runWorkspacesRemove,
-} from "../src/commands/workspaces.js";
-import { runSetup } from "../src/commands/setup.js";
-import { runPairingFlow } from "../src/setup/pairing.js";
-import { runStart } from "../src/commands/start.js";
+} from '../src/commands/workspaces.js'
+import { runSetup } from '../src/commands/setup.js'
+import { runPairingFlow } from '../src/setup/pairing.js'
+import { runStart } from '../src/commands/start.js'
 import {
   buildTransactionPlan,
   applyTransaction,
-} from "../src/config/transaction.js";
-import { loadSetupState } from "../src/config/setup-state.js";
-import { redactSecrets } from "../src/config/redact.js";
-import { ConfigStore } from "../src/config/store.js";
-import { writeJsonResult } from "../src/ui/output.js";
+} from '../src/config/transaction.js'
+import { loadSetupState } from '../src/config/setup-state.js'
+import { redactSecrets } from '../src/config/redact.js'
+import { ConfigStore } from '../src/config/store.js'
+import { writeJsonResult } from '../src/ui/output.js'
 import {
   captureIo,
   freePort,
@@ -56,387 +61,417 @@ import {
   scriptedPrompt,
   tempDir,
   writeCliConfig,
-} from "./helpers.js";
+} from './helpers.js'
 
 function parseJson(lines: readonly string[]): Record<string, unknown> {
-  return JSON.parse(lines.join("\n")) as Record<string, unknown>;
+  return JSON.parse(lines.join('\n')) as Record<string, unknown>
 }
 
 function writeMinimalConfig(
   dir: string,
-  options: { workspaces?: Record<string, unknown> } = {}
+  options: { workspaces?: Record<string, unknown> } = {},
 ): string {
   const config = {
     version: 1,
-    server: { host: "127.0.0.1", port: 3456 },
-    localApi: { enabled: true, host: "127.0.0.1", port: 3457 },
+    server: { host: '127.0.0.1', port: 3456 },
+    localApi: { enabled: true, host: '127.0.0.1', port: 3457 },
     alexa: {
-      applicationId: "amzn1.ask.skill.test",
-      allowedUserIds: ["amzn1.ask.account.test"],
-      defaultLocale: "en-US",
+      applicationId: 'amzn1.ask.skill.test',
+      allowedUserIds: ['amzn1.ask.account.test'],
+      defaultLocale: 'en-US',
     },
-    storage: { dbPath: join(dir, "bridge.db") },
+    storage: { dbPath: join(dir, 'bridge.db') },
     agents: {
       claude: {
-        driver: "generic-cli",
-        displayName: "Claude",
-        aliases: ["claude"],
+        driver: 'generic-cli',
+        displayName: 'Claude',
+        aliases: ['claude'],
         enabled: true,
         driverConfig: {
           command: process.execPath,
-          argsTemplate: ["-e", "console.log(process.argv[1])", "{{prompt}}"],
+          argsTemplate: ['-e', 'console.log(process.argv[1])', '{{prompt}}'],
         },
       },
     },
-    ...(options.workspaces !== undefined ? { workspaces: options.workspaces } : {}),
-  };
-  const path = join(dir, "config.json");
-  writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
-  return path;
+    ...(options.workspaces !== undefined
+      ? { workspaces: options.workspaces }
+      : {}),
+  }
+  const path = join(dir, 'config.json')
+  writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`)
+  return path
 }
 
 function expectConfigCode(fn: () => void, code: string): void {
   try {
-    fn();
-    throw new Error(`Expected ConfigError ${code}`);
+    fn()
+    throw new Error(`Expected ConfigError ${code}`)
   } catch (error) {
-    expect(error).toBeInstanceOf(ConfigError);
-    expect((error as ConfigError).code).toBe(code);
+    expect(error).toBeInstanceOf(ConfigError)
+    expect((error as ConfigError).code).toBe(code)
   }
 }
 
-describe("config inspection", () => {
-  it("prints the resolved config path and redacts secrets", async () => {
-    const dir = tempDir();
+describe('config inspection', () => {
+  it('prints the resolved config path and redacts secrets', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      driver: "http-agent",
+      driver: 'http-agent',
       driverConfig: {
-        baseUrl: "https://agent.example.test",
-        bearerToken: "super-secret-token",
-        bearerTokenEnv: "AGENT_TOKEN",
-        headers: { Authorization: "Bearer abc" },
-        apiKeyEnv: "AGENT_KEY",
+        baseUrl: 'https://agent.example.test',
+        bearerToken: 'super-secret-token',
+        bearerTokenEnv: 'AGENT_TOKEN',
+        headers: { Authorization: 'Bearer abc' },
+        apiKeyEnv: 'AGENT_KEY',
       },
-    });
+    })
 
-    const pathCapture = captureIo();
+    const pathCapture = captureIo()
     expect(
-      await runConfigPath({ configPath, json: true, io: pathCapture.io, interactive: false })
-    ).toBe(0);
+      await runConfigPath({
+        configPath,
+        json: true,
+        io: pathCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
     expect(parseJson(pathCapture.out)).toMatchObject({
-      status: "ready",
+      status: 'ready',
       configPath,
       data: { path: configPath },
-    });
+    })
 
-    const showCapture = captureIo();
+    const showCapture = captureIo()
     expect(
-      await runConfigShow({ configPath, json: true, io: showCapture.io, interactive: false })
-    ).toBe(0);
+      await runConfigShow({
+        configPath,
+        json: true,
+        io: showCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
     const envelope = parseJson(showCapture.out) as {
       data: {
-        agents: Record<string, { driverConfig: Record<string, unknown> }>;
-      };
-    };
-    const driverConfig = envelope.data.agents["claude"]!.driverConfig;
-    expect(driverConfig["baseUrl"]).toBe("https://agent.example.test");
-    expect(driverConfig["bearerToken"]).toBe("<redacted>");
-    expect(driverConfig["headers"]).toBe("<redacted>");
-    expect(driverConfig["bearerTokenEnv"]).toBe("AGENT_TOKEN");
-    expect(driverConfig["apiKeyEnv"]).toBe("AGENT_KEY");
-  });
+        agents: Record<string, { driverConfig: Record<string, unknown> }>
+      }
+    }
+    const driverConfig = envelope.data.agents['claude']!.driverConfig
+    expect(driverConfig['baseUrl']).toBe('https://agent.example.test')
+    expect(driverConfig['bearerToken']).toBe('<redacted>')
+    expect(driverConfig['headers']).toBe('<redacted>')
+    expect(driverConfig['bearerTokenEnv']).toBe('AGENT_TOKEN')
+    expect(driverConfig['apiKeyEnv']).toBe('AGENT_KEY')
+  })
 
-  it("redacts recursively, including nested arrays and headers", () => {
+  it('redacts recursively, including nested arrays and headers', () => {
     const redacted = redactSecrets({
-      security: { pinHash: "a", pinSalt: "b" },
+      security: { pinHash: 'a', pinSalt: 'b' },
       driverConfig: {
-        auth: { bearerToken: "token", password: "pw", username: "user" },
-        headers: { Authorization: "x", "X-Other": "y" },
-        entries: [{ accessToken: "x", label: "ok" }],
+        auth: { bearerToken: 'token', password: 'pw', username: 'user' },
+        headers: { Authorization: 'x', 'X-Other': 'y' },
+        entries: [{ accessToken: 'x', label: 'ok' }],
       },
-      apiKeyEnv: "KEY",
-    }) as Record<string, unknown>;
-    const driverConfig = redacted["driverConfig"] as Record<string, unknown>;
-    expect(redacted["security"]).toEqual({
-      pinHash: "<redacted>",
-      pinSalt: "<redacted>",
-    });
-    expect(driverConfig["headers"]).toBe("<redacted>");
-    expect(driverConfig["auth"]).toMatchObject({
-      bearerToken: "<redacted>",
-      password: "<redacted>",
-      username: "user",
-    });
-    expect(driverConfig["entries"]).toEqual([
-      { accessToken: "<redacted>", label: "ok" },
-    ]);
-    expect(redacted["apiKeyEnv"]).toBe("KEY");
-  });
+      apiKeyEnv: 'KEY',
+    }) as Record<string, unknown>
+    const driverConfig = redacted['driverConfig'] as Record<string, unknown>
+    expect(redacted['security']).toEqual({
+      pinHash: '<redacted>',
+      pinSalt: '<redacted>',
+    })
+    expect(driverConfig['headers']).toBe('<redacted>')
+    expect(driverConfig['auth']).toMatchObject({
+      bearerToken: '<redacted>',
+      password: '<redacted>',
+      username: 'user',
+    })
+    expect(driverConfig['entries']).toEqual([
+      { accessToken: '<redacted>', label: 'ok' },
+    ])
+    expect(redacted['apiKeyEnv']).toBe('KEY')
+  })
 
-  it("redacts the JSON envelope centrally", () => {
-    const capture = captureIo();
+  it('redacts the JSON envelope centrally', () => {
+    const capture = captureIo()
     writeJsonResult(capture.io, {
-      status: "ready",
+      status: 'ready',
       actions: [],
       changed: false,
-      configPath: "/tmp/config.json",
+      configPath: '/tmp/config.json',
       data: {
-        driverConfig: { bearerToken: "secret-token", apiKeyEnv: "AGENT_KEY" },
-        headers: { Authorization: "Bearer secret" },
-        security: { pinHash: "hash", pinSalt: "salt" },
+        driverConfig: { bearerToken: 'secret-token', apiKeyEnv: 'AGENT_KEY' },
+        headers: { Authorization: 'Bearer secret' },
+        security: { pinHash: 'hash', pinSalt: 'salt' },
       },
-    });
-    const text = capture.out.join("\n");
-    expect(text).not.toContain("secret-token");
-    expect(text).not.toContain("Bearer secret");
-    expect(text).not.toContain('"hash"');
-    expect(text).toContain("<redacted>");
-    expect(text).toContain("AGENT_KEY");
-  });
+    })
+    const text = capture.out.join('\n')
+    expect(text).not.toContain('secret-token')
+    expect(text).not.toContain('Bearer secret')
+    expect(text).not.toContain('"hash"')
+    expect(text).toContain('<redacted>')
+    expect(text).toContain('AGENT_KEY')
+  })
 
-  it("fails cleanly for a missing config", async () => {
-    const dir = tempDir();
-    const capture = captureIo();
+  it('fails cleanly for a missing config', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
     const code = await runConfigShow({
-      configPath: join(dir, "missing.json"),
+      configPath: join(dir, 'missing.json'),
       json: true,
       io: capture.io,
       interactive: false,
-    });
-    expect(code).toBe(1);
+    })
+    expect(code).toBe(1)
     expect(parseJson(capture.out)).toMatchObject({
-      status: "error",
-      error: { code: "CONFIG_NOT_FOUND" },
-    });
-  });
-});
+      status: 'error',
+      error: { code: 'CONFIG_NOT_FOUND' },
+    })
+  })
+})
 
-describe("agent management", () => {
-  it("lists configured agents without secrets", async () => {
-    const dir = tempDir();
+describe('agent management', () => {
+  it('lists configured agents without secrets', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      driver: "http-agent",
+      driver: 'http-agent',
       driverConfig: {
-        baseUrl: "https://agent.example.test",
-        bearerToken: "secret",
+        baseUrl: 'https://agent.example.test',
+        bearerToken: 'secret',
       },
-    });
-    const capture = captureIo();
+    })
+    const capture = captureIo()
     expect(
-      await runAgentsList({ configPath, json: true, io: capture.io, interactive: false })
-    ).toBe(0);
+      await runAgentsList({
+        configPath,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
     const envelope = parseJson(capture.out) as {
-      data: Array<Record<string, unknown>>;
-    };
+      data: Array<Record<string, unknown>>
+    }
     expect(envelope.data[0]).toMatchObject({
-      id: "claude",
-      driver: "http-agent",
-      displayName: "Claude",
+      id: 'claude',
+      driver: 'http-agent',
+      displayName: 'Claude',
       enabled: true,
       default: true,
-      securityMode: "read-only",
-    });
-    expect(JSON.stringify(envelope)).not.toContain("secret");
-  });
+      securityMode: 'read-only',
+    })
+    expect(JSON.stringify(envelope)).not.toContain('secret')
+  })
 
-  it("adds, defaults and refuses to remove referenced agents", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const addCapture = captureIo();
+  it('adds, defaults and refuses to remove referenced agents', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const addCapture = captureIo()
     expect(
       await runAgentsAdd({
         configPath,
-        driver: "generic-cli",
-        id: "helper",
+        driver: 'generic-cli',
+        id: 'helper',
         command: process.execPath,
-        argsTemplate: JSON.stringify(["-e", "console.log(process.argv[1])", "{{prompt}}"]),
-        alias: ["helper", "mi helper"],
+        argsTemplate: JSON.stringify([
+          '-e',
+          'console.log(process.argv[1])',
+          '{{prompt}}',
+        ]),
+        alias: ['helper', 'mi helper'],
         yes: true,
         json: true,
         io: addCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    const addEnvelope = parseJson(addCapture.out) as { status: string; changed: boolean };
-    expect(addEnvelope).toMatchObject({ status: "updated", changed: true });
+      }),
+    ).toBe(0)
+    const addEnvelope = parseJson(addCapture.out) as {
+      status: string
+      changed: boolean
+    }
+    expect(addEnvelope).toMatchObject({ status: 'updated', changed: true })
     const config = readConfig(configPath) as {
-      agents: Record<string, { aliases: string[] }>;
-    };
-    expect(config.agents["helper"]?.aliases).toEqual(["helper", "mi helper"]);
+      agents: Record<string, { aliases: string[] }>
+    }
+    expect(config.agents['helper']?.aliases).toEqual(['helper', 'mi helper'])
 
-    const defaultCapture = captureIo();
+    const defaultCapture = captureIo()
     expect(
-      await runAgentsDefault("helper", {
+      await runAgentsDefault('helper', {
         configPath,
         yes: true,
         json: true,
         io: defaultCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { defaults: { agentId: string } }).defaults.agentId
-    ).toBe("helper");
+      (readConfig(configPath) as { defaults: { agentId: string } }).defaults
+        .agentId,
+    ).toBe('helper')
 
-    const removeCapture = captureIo();
+    const removeCapture = captureIo()
     expect(
-      await runAgentsRemove("helper", {
+      await runAgentsRemove('helper', {
         configPath,
         yes: true,
         json: true,
         io: removeCapture.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(removeCapture.out)).toMatchObject({
-      status: "error",
-      error: { code: "AGENT_IS_DEFAULT" },
-    });
+      status: 'error',
+      error: { code: 'AGENT_IS_DEFAULT' },
+    })
     expect(
-      (readConfig(configPath) as { agents: Record<string, unknown> }).agents["helper"]
-    ).toBeDefined();
-  });
+      (readConfig(configPath) as { agents: Record<string, unknown> }).agents[
+        'helper'
+      ],
+    ).toBeDefined()
+  })
 
-  it("refuses to disable the last enabled agent", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+  it('refuses to disable the last enabled agent', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     const code = await runAgentsAdd({
       configPath,
-      driver: "generic-cli",
+      driver: 'generic-cli',
       yes: true,
       json: true,
       io: capture.io,
       interactive: false,
-    });
-    expect(code).toBe(0);
-    const configureCapture = captureIo();
-    const { runAgentsConfigure } = await import("../src/commands/agents.js");
-    const configureCode = await runAgentsConfigure("claude", {
+    })
+    expect(code).toBe(0)
+    const configureCapture = captureIo()
+    const { runAgentsConfigure } = await import('../src/commands/agents.js')
+    const configureCode = await runAgentsConfigure('claude', {
       configPath,
       enabled: false,
       yes: true,
       json: true,
       io: configureCapture.io,
       interactive: false,
-    });
-    expect(configureCode).toBe(0);
-    const disableLastCapture = captureIo();
-    const disableLastCode = await runAgentsConfigure("generic-cli", {
+    })
+    expect(configureCode).toBe(0)
+    const disableLastCapture = captureIo()
+    const disableLastCode = await runAgentsConfigure('generic-cli', {
       configPath,
       enabled: false,
       yes: true,
       json: true,
       io: disableLastCapture.io,
       interactive: false,
-    });
-    expect(disableLastCode).toBe(1);
+    })
+    expect(disableLastCode).toBe(1)
     expect(parseJson(disableLastCapture.out)).toMatchObject({
-      status: "error",
-      error: { code: "LAST_ENABLED_AGENT" },
-    });
+      status: 'error',
+      error: { code: 'LAST_ENABLED_AGENT' },
+    })
     expect(
-      (readConfig(configPath) as { agents: Record<string, { enabled: boolean }> })
-        .agents["generic-cli"]?.enabled
-    ).toBe(true);
+      (
+        readConfig(configPath) as {
+          agents: Record<string, { enabled: boolean }>
+        }
+      ).agents['generic-cli']?.enabled,
+    ).toBe(true)
 
-    const removeCapture = captureIo();
+    const removeCapture = captureIo()
     expect(
-      await runAgentsRemove("generic-cli", {
+      await runAgentsRemove('generic-cli', {
         configPath,
         yes: true,
         json: true,
         io: removeCapture.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(removeCapture.out)).toMatchObject({
-      status: "error",
-      error: { code: "LAST_ENABLED_AGENT" },
-    });
-  });
-});
+      status: 'error',
+      error: { code: 'LAST_ENABLED_AGENT' },
+    })
+  })
+})
 
-describe("workspace management", () => {
-  it("adds a workspace, sets it as default and refuses to remove the default", async () => {
-    const dir = tempDir();
-    const workspacePath = join(dir, "repo");
-    mkdirSync(workspacePath);
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+describe('workspace management', () => {
+  it('adds a workspace, sets it as default and refuses to remove the default', async () => {
+    const dir = tempDir()
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runWorkspacesAdd("repo", {
+      await runWorkspacesAdd('repo', {
         configPath,
         path: workspacePath,
-        displayName: "Repo",
-        alias: ["backend"],
-        defaultAgent: "claude",
+        displayName: 'Repo',
+        alias: ['backend'],
+        defaultAgent: 'claude',
         yes: true,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      defaults: { workspaceId: string };
-      workspaces: Record<string, { path: string; aliases: string[] }>;
-    };
-    expect(config.defaults.workspaceId).toBe("repo");
-    expect(config.workspaces["repo"]?.path).toBe(workspacePath);
-    expect(config.workspaces["repo"]?.aliases).toEqual(["backend"]);
+      defaults: { workspaceId: string }
+      workspaces: Record<string, { path: string; aliases: string[] }>
+    }
+    expect(config.defaults.workspaceId).toBe('repo')
+    expect(config.workspaces['repo']?.path).toBe(workspacePath)
+    expect(config.workspaces['repo']?.aliases).toEqual(['backend'])
 
-    const listCapture = captureIo();
+    const listCapture = captureIo()
     expect(
       await runWorkspacesList({
         configPath,
         json: true,
         io: listCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(parseJson(listCapture.out)).toMatchObject({
-      data: [{ id: "repo", default: true }],
-    });
+      data: [{ id: 'repo', default: true }],
+    })
 
-    const removeCapture = captureIo();
+    const removeCapture = captureIo()
     expect(
-      await runWorkspacesRemove("repo", {
+      await runWorkspacesRemove('repo', {
         configPath,
         yes: true,
         json: true,
         io: removeCapture.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(removeCapture.out)).toMatchObject({
-      error: { code: "WORKSPACE_IS_DEFAULT" },
-    });
-  });
+      error: { code: 'WORKSPACE_IS_DEFAULT' },
+    })
+  })
 
-  it("creates a missing workspace directory only when approved", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const missing = join(dir, "new-repo");
+  it('creates a missing workspace directory only when approved', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const missing = join(dir, 'new-repo')
 
-    const refused = captureIo();
+    const refused = captureIo()
     expect(
-      await runWorkspacesAdd("new-repo", {
+      await runWorkspacesAdd('new-repo', {
         configPath,
         path: missing,
         yes: true,
         json: true,
         io: refused.io,
         interactive: false,
-      })
-    ).toBe(1);
-    expect(existsSync(missing)).toBe(false);
+      }),
+    ).toBe(1)
+    expect(existsSync(missing)).toBe(false)
     expect(parseJson(refused.out)).toMatchObject({
-      error: { code: "WORKSPACE_PATH_MISSING" },
-    });
+      error: { code: 'WORKSPACE_PATH_MISSING' },
+    })
 
-    const created = captureIo();
+    const created = captureIo()
     expect(
-      await runWorkspacesAdd("new-repo", {
+      await runWorkspacesAdd('new-repo', {
         configPath,
         path: missing,
         createDirectory: true,
@@ -444,92 +479,93 @@ describe("workspace management", () => {
         json: true,
         io: created.io,
         interactive: false,
-      })
-    ).toBe(0);
-    expect(existsSync(missing)).toBe(true);
-    expect(statSync(missing).isDirectory()).toBe(true);
-  });
+      }),
+    ).toBe(0)
+    expect(existsSync(missing)).toBe(true)
+    expect(statSync(missing).isDirectory()).toBe(true)
+  })
 
-  it("persists mutations when defaults and workspaces are omitted", async () => {
-    const dir = tempDir();
-    const configPath = writeMinimalConfig(dir);
-    const agentCapture = captureIo();
+  it('persists mutations when defaults and workspaces are omitted', async () => {
+    const dir = tempDir()
+    const configPath = writeMinimalConfig(dir)
+    const agentCapture = captureIo()
     expect(
-      await runAgentsDefault("claude", {
+      await runAgentsDefault('claude', {
         configPath,
         yes: true,
         json: true,
         io: agentCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { defaults: { agentId: string } }).defaults.agentId
-    ).toBe("claude");
+      (readConfig(configPath) as { defaults: { agentId: string } }).defaults
+        .agentId,
+    ).toBe('claude')
 
-    const workspacePath = join(dir, "repo");
-    mkdirSync(workspacePath);
-    const addDir = tempDir();
-    const addConfig = writeMinimalConfig(addDir);
-    const addCapture = captureIo();
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
+    const addDir = tempDir()
+    const addConfig = writeMinimalConfig(addDir)
+    const addCapture = captureIo()
     expect(
-      await runWorkspacesAdd("repo", {
+      await runWorkspacesAdd('repo', {
         configPath: addConfig,
         path: workspacePath,
         yes: true,
         json: true,
         io: addCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const added = readConfig(addConfig) as {
-      defaults: { workspaceId: string };
-      workspaces: Record<string, { path: string }>;
-    };
-    expect(added.workspaces["repo"]?.path).toBe(workspacePath);
-    expect(added.defaults.workspaceId).toBe("repo");
+      defaults: { workspaceId: string }
+      workspaces: Record<string, { path: string }>
+    }
+    expect(added.workspaces['repo']?.path).toBe(workspacePath)
+    expect(added.defaults.workspaceId).toBe('repo')
 
-    const secondDir = tempDir();
-    const secondPath = join(secondDir, "repo");
-    mkdirSync(secondPath);
+    const secondDir = tempDir()
+    const secondPath = join(secondDir, 'repo')
+    mkdirSync(secondPath)
     const secondConfig = writeMinimalConfig(secondDir, {
       workspaces: {
         repo: {
           path: secondPath,
-          displayName: "Repo",
-          aliases: ["repo"],
+          displayName: 'Repo',
+          aliases: ['repo'],
           securityModeOverrides: {},
         },
       },
-    });
-    const defaultCapture = captureIo();
+    })
+    const defaultCapture = captureIo()
     expect(
-      await runWorkspacesDefault("repo", {
+      await runWorkspacesDefault('repo', {
         configPath: secondConfig,
         yes: true,
         json: true,
         io: defaultCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(secondConfig) as { defaults: { workspaceId: string } }).defaults
-        .workspaceId
-    ).toBe("repo");
-  });
+      (readConfig(secondConfig) as { defaults: { workspaceId: string } })
+        .defaults.workspaceId,
+    ).toBe('repo')
+  })
 
-  it("changes the default workspace", async () => {
-    const dir = tempDir();
-    const first = join(dir, "first");
-    const second = join(dir, "second");
-    mkdirSync(first);
-    mkdirSync(second);
-    const configPath = writeCliConfig(dir);
+  it('changes the default workspace', async () => {
+    const dir = tempDir()
+    const first = join(dir, 'first')
+    const second = join(dir, 'second')
+    mkdirSync(first)
+    mkdirSync(second)
+    const configPath = writeCliConfig(dir)
     for (const [id, path] of [
-      ["first", first],
-      ["second", second],
+      ['first', first],
+      ['second', second],
     ] as const) {
-      const capture = captureIo();
+      const capture = captureIo()
       expect(
         await runWorkspacesAdd(id, {
           configPath,
@@ -538,346 +574,382 @@ describe("workspace management", () => {
           json: true,
           io: capture.io,
           interactive: false,
-        })
-      ).toBe(0);
+        }),
+      ).toBe(0)
     }
-    const capture = captureIo();
+    const capture = captureIo()
     expect(
-      await runWorkspacesDefault("second", {
+      await runWorkspacesDefault('second', {
         configPath,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { defaults: { workspaceId: string } }).defaults.workspaceId
-    ).toBe("second");
-  });
-});
+      (readConfig(configPath) as { defaults: { workspaceId: string } }).defaults
+        .workspaceId,
+    ).toBe('second')
+  })
+})
 
-describe("locale and invocation management", () => {
-  it("enables a locale and regenerates the package", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+describe('locale and invocation management', () => {
+  it('enables a locale and regenerates the package', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runLocalesEnable("es-ES", {
+      await runLocalesEnable('es-ES', {
         configPath,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      alexa: { enabledLocales: string[]; defaultLocale: string };
-    };
-    expect(config.alexa.enabledLocales).toEqual(["en-US", "es-ES"]);
+      alexa: { enabledLocales: string[]; defaultLocale: string }
+    }
+    expect(config.alexa.enabledLocales).toEqual(['en-US', 'es-ES'])
     expect(
-      existsSync(join(dir, "skill-package", "interactionModels", "custom", "es-ES.json"))
-    ).toBe(true);
-    expect(capture.out.join("\n")).toContain("aata start");
-  });
+      existsSync(
+        join(dir, 'skill-package', 'interactionModels', 'custom', 'es-ES.json'),
+      ),
+    ).toBe(true)
+    expect(capture.out.join('\n')).toContain('aata start')
+  })
 
-  it("requires a replacement when disabling the default locale", async () => {
-    const dir = tempDir();
+  it('requires a replacement when disabling the default locale', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      enabledLocales: ["en-US", "es-ES"],
-      defaultLocale: "en-US",
-    });
-    const refused = captureIo();
+      enabledLocales: ['en-US', 'es-ES'],
+      defaultLocale: 'en-US',
+    })
+    const refused = captureIo()
     expect(
-      await runLocalesDisable("en-US", {
+      await runLocalesDisable('en-US', {
         configPath,
         json: true,
         io: refused.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(refused.out)).toMatchObject({
-      error: { code: "LOCALE_DEFAULT_REQUIRED" },
-    });
+      error: { code: 'LOCALE_DEFAULT_REQUIRED' },
+    })
 
-    const accepted = captureIo();
+    const accepted = captureIo()
     expect(
-      await runLocalesDisable("en-US", {
+      await runLocalesDisable('en-US', {
         configPath,
-        defaultLocale: "es-ES",
+        defaultLocale: 'es-ES',
         json: true,
         io: accepted.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      alexa: { enabledLocales: string[]; defaultLocale: string };
-    };
-    expect(config.alexa.enabledLocales).toEqual(["es-ES"]);
-    expect(config.alexa.defaultLocale).toBe("es-ES");
+      alexa: { enabledLocales: string[]; defaultLocale: string }
+    }
+    expect(config.alexa.enabledLocales).toEqual(['es-ES'])
+    expect(config.alexa.defaultLocale).toBe('es-ES')
     expect(
-      existsSync(join(dir, "skill-package", "interactionModels", "custom", "en-US.json"))
-    ).toBe(false);
-  });
+      existsSync(
+        join(dir, 'skill-package', 'interactionModels', 'custom', 'en-US.json'),
+      ),
+    ).toBe(false)
+  })
 
-  it("sets a locale as default and enables it when needed", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+  it('sets a locale as default and enables it when needed', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runLocalesDefault("es-MX", {
+      await runLocalesDefault('es-MX', {
         configPath,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      alexa: { enabledLocales: string[]; defaultLocale: string };
-    };
-    expect(config.alexa.enabledLocales).toEqual(["en-US", "es-MX"]);
-    expect(config.alexa.defaultLocale).toBe("es-MX");
-  });
+      alexa: { enabledLocales: string[]; defaultLocale: string }
+    }
+    expect(config.alexa.enabledLocales).toEqual(['en-US', 'es-MX'])
+    expect(config.alexa.defaultLocale).toBe('es-MX')
+  })
 
-  it("lists locales with default status", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+  it('lists locales with default status', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runLocalesList({ configPath, json: true, io: capture.io, interactive: false })
-    ).toBe(0);
-    const envelope = parseJson(capture.out) as { data: Array<Record<string, unknown>> };
-    expect(envelope.data.find((entry) => entry["locale"] === "en-US")).toMatchObject({
+      await runLocalesList({
+        configPath,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const envelope = parseJson(capture.out) as {
+      data: Array<Record<string, unknown>>
+    }
+    expect(
+      envelope.data.find((entry) => entry['locale'] === 'en-US'),
+    ).toMatchObject({
       enabled: true,
       default: true,
-    });
-  });
+    })
+  })
 
-  it("sets and resets an invocation name only for enabled locales", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+  it('sets and resets an invocation name only for enabled locales', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runInvocationSet(["my", "coding", "agent"], {
+      await runInvocationSet(['my', 'coding', 'agent'], {
         configPath,
-        locale: "en-US",
+        locale: 'en-US',
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { alexa: { invocationNames: Record<string, string> } })
-        .alexa.invocationNames["en-US"]
-    ).toBe("my coding agent");
+      (
+        readConfig(configPath) as {
+          alexa: { invocationNames: Record<string, string> }
+        }
+      ).alexa.invocationNames['en-US'],
+    ).toBe('my coding agent')
     const model = JSON.parse(
       readFileSync(
-        join(dir, "skill-package", "interactionModels", "custom", "en-US.json"),
-        "utf8"
-      )
-    ) as { interactionModel: { languageModel: { invocationName: string } } };
-    expect(model.interactionModel.languageModel.invocationName).toBe("my coding agent");
+        join(dir, 'skill-package', 'interactionModels', 'custom', 'en-US.json'),
+        'utf8',
+      ),
+    ) as { interactionModel: { languageModel: { invocationName: string } } }
+    expect(model.interactionModel.languageModel.invocationName).toBe(
+      'my coding agent',
+    )
 
-    const showCapture = captureIo();
+    const showCapture = captureIo()
     expect(
       await runInvocationShow({
         configPath,
         json: true,
         io: showCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(parseJson(showCapture.out)).toMatchObject({
-      data: [{ locale: "en-US", invocationName: "my coding agent", source: "override" }],
-    });
+      data: [
+        {
+          locale: 'en-US',
+          invocationName: 'my coding agent',
+          source: 'override',
+        },
+      ],
+    })
 
-    const disabled = captureIo();
+    const disabled = captureIo()
     expect(
-      await runInvocationSet(["mi", "agente"], {
+      await runInvocationSet(['mi', 'agente'], {
         configPath,
-        locale: "es-ES",
+        locale: 'es-ES',
         json: true,
         io: disabled.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(disabled.out)).toMatchObject({
-      error: { code: "LOCALE_NOT_ENABLED" },
-    });
+      error: { code: 'LOCALE_NOT_ENABLED' },
+    })
 
-    const reset = captureIo();
+    const reset = captureIo()
     expect(
       await runInvocationReset({
         configPath,
-        locale: "en-US",
+        locale: 'en-US',
         yes: true,
         json: true,
         io: reset.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { alexa: { invocationNames: Record<string, string> } })
-        .alexa.invocationNames["en-US"]
-    ).toBeUndefined();
-  });
+      (
+        readConfig(configPath) as {
+          alexa: { invocationNames: Record<string, string> }
+        }
+      ).alexa.invocationNames['en-US'],
+    ).toBeUndefined()
+  })
 
-  it("requires confirmation before resetting an invocation override", async () => {
-    const dir = tempDir();
+  it('requires confirmation before resetting an invocation override', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      invocationNames: { "en-US": "my coding agent" },
-    });
-    const before = readFileSync(configPath, "utf8");
-    const refused = captureIo();
+      invocationNames: { 'en-US': 'my coding agent' },
+    })
+    const before = readFileSync(configPath, 'utf8')
+    const refused = captureIo()
     expect(
       await runInvocationReset({
         configPath,
-        locale: "en-US",
+        locale: 'en-US',
         json: true,
         io: refused.io,
         interactive: false,
-      })
-    ).toBe(1);
-    expect(parseJson(refused.out)).toMatchObject({ status: "needs_confirmation" });
-    expect(readFileSync(configPath, "utf8")).toBe(before);
-    expect(existsSync(join(dir, "skill-package"))).toBe(false);
+      }),
+    ).toBe(1)
+    expect(parseJson(refused.out)).toMatchObject({
+      status: 'needs_confirmation',
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+    expect(existsSync(join(dir, 'skill-package'))).toBe(false)
 
-    const accepted = captureIo();
+    const accepted = captureIo()
     expect(
       await runInvocationReset({
         configPath,
-        locale: "en-US",
+        locale: 'en-US',
         yes: true,
         json: true,
         io: accepted.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { alexa: { invocationNames: Record<string, string> } })
-        .alexa.invocationNames["en-US"]
-    ).toBeUndefined();
+      (
+        readConfig(configPath) as {
+          alexa: { invocationNames: Record<string, string> }
+        }
+      ).alexa.invocationNames['en-US'],
+    ).toBeUndefined()
     const model = JSON.parse(
       readFileSync(
-        join(dir, "skill-package", "interactionModels", "custom", "en-US.json"),
-        "utf8"
-      )
-    ) as { interactionModel: { languageModel: { invocationName: string } } };
-    expect(model.interactionModel.languageModel.invocationName).toBe("my agent");
-  });
+        join(dir, 'skill-package', 'interactionModels', 'custom', 'en-US.json'),
+        'utf8',
+      ),
+    ) as { interactionModel: { languageModel: { invocationName: string } } }
+    expect(model.interactionModel.languageModel.invocationName).toBe('my agent')
+  })
 
-  it("rejects unsafe invocation names", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
+  it('rejects unsafe invocation names', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
     for (const phrase of [
-      ["alexa", "assistant"],
-      ["my", "agent", "2"],
-      ["de", "agente"],
+      ['alexa', 'assistant'],
+      ['my', 'agent', '2'],
+      ['de', 'agente'],
     ]) {
-      const capture = captureIo();
+      const capture = captureIo()
       expect(
         await runInvocationSet(phrase, {
           configPath,
-          locale: "en-US",
+          locale: 'en-US',
           json: true,
           io: capture.io,
           interactive: false,
-        })
-      ).toBe(1);
+        }),
+      ).toBe(1)
       expect(parseJson(capture.out)).toMatchObject({
-        error: { code: "INVOCATION_INVALID" },
-      });
+        error: { code: 'INVOCATION_INVALID' },
+      })
     }
-  });
-});
+  })
+})
 
-describe("security management", () => {
-  it("stores only a salted PIN hash and rejects confirm-write without a PIN", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const refused = captureIo();
+describe('security management', () => {
+  it('stores only a salted PIN hash and rejects confirm-write without a PIN', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const refused = captureIo()
     expect(
       await runSecurityMode({
         configPath,
-        agent: "claude",
-        mode: "confirm-write",
+        agent: 'claude',
+        mode: 'confirm-write',
         json: true,
         io: refused.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(refused.out)).toMatchObject({
-      error: { code: "SECURITY_PIN_REQUIRED" },
-    });
+      error: { code: 'SECURITY_PIN_REQUIRED' },
+    })
 
-    const pinCapture = captureIo();
+    const pinCapture = captureIo()
     expect(
       await runSecurityPin({
         configPath,
-        pin: "1234",
+        pin: '1234',
         json: true,
         io: pinCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      security: { pinHash: string; pinSalt: string };
-    };
-    expect(verifyPin("1234", config.security.pinHash, config.security.pinSalt)).toBe(
-      true
-    );
-    expect(JSON.stringify(config)).not.toContain("1234");
+      security: { pinHash: string; pinSalt: string }
+    }
+    expect(
+      verifyPin('1234', config.security.pinHash, config.security.pinSalt),
+    ).toBe(true)
+    expect(JSON.stringify(config)).not.toContain('1234')
 
-    const modeCapture = captureIo();
+    const modeCapture = captureIo()
     expect(
       await runSecurityMode({
         configPath,
-        agent: "claude",
-        mode: "confirm-write",
+        agent: 'claude',
+        mode: 'confirm-write',
         json: true,
         io: modeCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     expect(
-      (readConfig(configPath) as { agents: Record<string, { securityMode: string }> })
-        .agents["claude"]?.securityMode
-    ).toBe("confirm-write");
-  });
+      (
+        readConfig(configPath) as {
+          agents: Record<string, { securityMode: string }>
+        }
+      ).agents['claude']?.securityMode,
+    ).toBe('confirm-write')
+  })
 
-  it("requires --yes for auto mode and can clear the PIN", async () => {
-    const dir = tempDir();
+  it('requires --yes for auto mode and can clear the PIN', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
       pin: undefined,
-      securityMode: "read-only",
-    });
-    const autoRefused = captureIo();
+      securityMode: 'read-only',
+    })
+    const autoRefused = captureIo()
     expect(
       await runSecurityMode({
         configPath,
-        agent: "claude",
-        mode: "auto",
+        agent: 'claude',
+        mode: 'auto',
         json: true,
         io: autoRefused.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(autoRefused.out)).toMatchObject({
-      status: "needs_confirmation",
-    });
+      status: 'needs_confirmation',
+    })
 
-    const autoAccepted = captureIo();
+    const autoAccepted = captureIo()
     expect(
       await runSecurityMode({
         configPath,
-        agent: "claude",
-        mode: "auto",
+        agent: 'claude',
+        mode: 'auto',
         yes: true,
         json: true,
         io: autoAccepted.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
 
-    const clearRefused = captureIo();
+    const clearRefused = captureIo()
     expect(
       await runSecurityPin({
         configPath,
@@ -885,208 +957,223 @@ describe("security management", () => {
         json: true,
         io: clearRefused.io,
         interactive: false,
-      })
-    ).toBe(1);
-    expect(parseJson(clearRefused.out)).toMatchObject({ status: "needs_confirmation" });
-  });
+      }),
+    ).toBe(1)
+    expect(parseJson(clearRefused.out)).toMatchObject({
+      status: 'needs_confirmation',
+    })
+  })
 
-  it("shows effective modes and their source without hashes", async () => {
-    const dir = tempDir();
-    const workspacePath = join(dir, "repo");
-    mkdirSync(workspacePath);
+  it('shows effective modes and their source without hashes', async () => {
+    const dir = tempDir()
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
     const configPath = writeCliConfig(dir, {
-      securityMode: "confirm-write",
+      securityMode: 'confirm-write',
       workspaces: {
         repo: {
           path: workspacePath,
-          displayName: "Repo",
-          aliases: ["repo"],
-          securityModeOverrides: { claude: "auto" },
+          displayName: 'Repo',
+          aliases: ['repo'],
+          securityModeOverrides: { claude: 'auto' },
         },
       },
-    });
-    const capture = captureIo();
+    })
+    const capture = captureIo()
     expect(
-      await runSecurityShow({ configPath, json: true, io: capture.io, interactive: false })
-    ).toBe(0);
-    const envelope = parseJson(capture.out) as { data: Array<Record<string, unknown>> };
+      await runSecurityShow({
+        configPath,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const envelope = parseJson(capture.out) as {
+      data: Array<Record<string, unknown>>
+    }
     expect(envelope.data).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          agentId: "claude",
+          agentId: 'claude',
           workspaceId: null,
-          mode: "confirm-write",
-          source: "global default",
+          mode: 'confirm-write',
+          source: 'global default',
         }),
         expect.objectContaining({
-          agentId: "claude",
-          workspaceId: "repo",
-          mode: "auto",
-          source: "workspace override",
+          agentId: 'claude',
+          workspaceId: 'repo',
+          mode: 'auto',
+          source: 'workspace override',
         }),
-      ])
-    );
-    expect(JSON.stringify(envelope)).not.toContain("pinHash");
-  });
-});
+      ]),
+    )
+    expect(JSON.stringify(envelope)).not.toContain('pinHash')
+  })
+})
 
-describe("setup", () => {
-  it("completes a fresh non-interactive setup with known IDs", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "nested", "config.json");
-    const capture = captureIo();
+describe('setup', () => {
+  it('completes a fresh non-interactive setup with known IDs', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'nested', 'config.json')
+    const capture = captureIo()
     expect(
       await runSetup({
         configPath,
-        agent: ["generic-cli"],
-        locale: ["en-US"],
-        applicationId: "amzn1.ask.skill.test",
-        userId: ["amzn1.ask.account.test"],
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
         yes: true,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    const envelope = parseJson(capture.out);
-    expect(envelope).toMatchObject({ status: "ready", changed: true });
+      }),
+    ).toBe(0)
+    const envelope = parseJson(capture.out)
+    expect(envelope).toMatchObject({ status: 'ready', changed: true })
     const config = readConfig(configPath) as {
-      alexa: { applicationId: string; allowedUserIds: string[]; enabledLocales: string[] };
-      agents: Record<string, unknown>;
-    };
-    expect(config.alexa.applicationId).toBe("amzn1.ask.skill.test");
-    expect(config.alexa.allowedUserIds).toEqual(["amzn1.ask.account.test"]);
-    expect(config.alexa.enabledLocales).toEqual(["en-US"]);
-    expect(Object.keys(config.agents)).toEqual(["generic-cli"]);
-    expect(existsSync(join(dir, "nested", "setup.json"))).toBe(false);
-    expect(statSync(join(dir, "nested", "skill-package", "skill.json")).isFile()).toBe(
-      true
-    );
-    if (process.platform !== "win32") {
-      expect(statSync(join(dir, "nested", "config.json")).mode & 0o777).toBe(0o600);
+      alexa: {
+        applicationId: string
+        allowedUserIds: string[]
+        enabledLocales: string[]
+      }
+      agents: Record<string, unknown>
     }
-  });
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.test')
+    expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.test'])
+    expect(config.alexa.enabledLocales).toEqual(['en-US'])
+    expect(Object.keys(config.agents)).toEqual(['generic-cli'])
+    expect(existsSync(join(dir, 'nested', 'setup.json'))).toBe(false)
+    expect(
+      statSync(join(dir, 'nested', 'skill-package', 'skill.json')).isFile(),
+    ).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, 'nested', 'config.json')).mode & 0o777).toBe(
+        0o600,
+      )
+    }
+  })
 
-  it("prints manual next steps exactly once in human mode", async () => {
-    const manualDir = tempDir();
-    const manualCapture = captureIo();
+  it('prints manual next steps exactly once in human mode', async () => {
+    const manualDir = tempDir()
+    const manualCapture = captureIo()
     expect(
       await runSetup({
-        configPath: join(manualDir, "config.json"),
-        agent: ["generic-cli"],
-        locale: ["en-US"],
+        configPath: join(manualDir, 'config.json'),
+        agent: ['generic-cli'],
+        locale: ['en-US'],
         yes: true,
         io: manualCapture.io,
         interactive: false,
-      })
-    ).toBe(1);
-    const manualText = manualCapture.out.join("\n");
+      }),
+    ).toBe(1)
+    const manualText = manualCapture.out.join('\n')
     expect(
-      manualText.split("NEXT STEPS — MANUAL ALEXA SKILL SETUP").length - 1
-    ).toBe(1);
+      manualText.split('NEXT STEPS — MANUAL ALEXA SKILL SETUP').length - 1,
+    ).toBe(1)
 
-    const readyDir = tempDir();
-    const readyCapture = captureIo();
+    const readyDir = tempDir()
+    const readyCapture = captureIo()
     expect(
       await runSetup({
-        configPath: join(readyDir, "config.json"),
-        agent: ["generic-cli"],
-        locale: ["en-US"],
-        applicationId: "amzn1.ask.skill.test",
-        userId: ["amzn1.ask.account.test"],
+        configPath: join(readyDir, 'config.json'),
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
         yes: true,
         io: readyCapture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    const readyText = readyCapture.out.join("\n");
-    expect(readyText.split("AATA is configured locally.").length - 1).toBe(1);
-  });
+      }),
+    ).toBe(0)
+    const readyText = readyCapture.out.join('\n')
+    expect(readyText.split('AATA is configured locally.').length - 1).toBe(1)
+  })
 
-  it("writes resumable setup state without a runnable config, then resumes", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "config.json");
-    const first = captureIo();
+  it('writes resumable setup state without a runnable config, then resumes', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const first = captureIo()
     expect(
       await runSetup({
         configPath,
-        agent: ["generic-cli"],
-        locale: ["en-US"],
+        agent: ['generic-cli'],
+        locale: ['en-US'],
         yes: true,
         json: true,
         io: first.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(first.out)).toMatchObject({
-      status: "needs_alexa_setup",
+      status: 'needs_alexa_setup',
       changed: true,
-    });
-    expect(existsSync(configPath)).toBe(false);
-    const state = loadSetupState(join(dir, "setup.json"));
-    expect(state).not.toBeNull();
-    expect(state?.applicationId).toBeUndefined();
-    expect(existsSync(join(dir, "skill-package", "skill.json"))).toBe(true);
+    })
+    expect(existsSync(configPath)).toBe(false)
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state).not.toBeNull()
+    expect(state?.applicationId).toBeUndefined()
+    expect(existsSync(join(dir, 'skill-package', 'skill.json'))).toBe(true)
 
-    const resumed = captureIo();
+    const resumed = captureIo()
     expect(
       await runSetup({
         configPath,
         resume: true,
-        applicationId: "amzn1.ask.skill.test",
-        userId: ["amzn1.ask.account.test"],
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
         json: true,
         io: resumed.io,
         interactive: false,
-      })
-    ).toBe(0);
-    expect(parseJson(resumed.out)).toMatchObject({ status: "ready" });
-    expect(existsSync(configPath)).toBe(true);
-    expect(existsSync(join(dir, "setup.json"))).toBe(false);
-  });
+      }),
+    ).toBe(0)
+    expect(parseJson(resumed.out)).toMatchObject({ status: 'ready' })
+    expect(existsSync(configPath)).toBe(true)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
 
-  it("fails actionably for resume without state", async () => {
-    const dir = tempDir();
-    const capture = captureIo();
+  it('fails actionably for resume without state', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
     expect(
       await runSetup({
-        configPath: join(dir, "config.json"),
+        configPath: join(dir, 'config.json'),
         resume: true,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(capture.out)).toMatchObject({
       error: {
-        code: "SETUP_STATE_NOT_FOUND",
+        code: 'SETUP_STATE_NOT_FOUND',
         message: "No resumable setup was found. Run 'aata setup' first.",
       },
-    });
-  });
+    })
+  })
 
-  it("requires explicit agent and locale scope for a fresh non-interactive setup", async () => {
-    const dir = tempDir();
-    const capture = captureIo();
+  it('requires explicit agent and locale scope for a fresh non-interactive setup', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
     expect(
       await runSetup({
-        configPath: join(dir, "config.json"),
+        configPath: join(dir, 'config.json'),
         yes: true,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(capture.out)).toMatchObject({
-      error: { code: "SETUP_SCOPE_REQUIRED" },
-    });
-    expect(existsSync(join(dir, "config.json"))).toBe(false);
-  });
+      error: { code: 'SETUP_SCOPE_REQUIRED' },
+    })
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+  })
 
-  it("dry-run writes nothing", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "new", "config.json");
-    const capture = captureIo();
+  it('dry-run writes nothing', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'new', 'config.json')
+    const capture = captureIo()
     expect(
       await runSetup({
         configPath,
@@ -1094,155 +1181,165 @@ describe("setup", () => {
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    expect(parseJson(capture.out)).toMatchObject({ status: "planned" });
-    expect(existsSync(join(dir, "new"))).toBe(false);
-  });
+      }),
+    ).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(existsSync(join(dir, 'new'))).toBe(false)
+  })
 
-  it("supports the interactive journey and reviews before applying", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "config.json");
-    let planConfirmations = 0;
+  it('supports the interactive journey and reviews before applying', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    let planConfirmations = 0
     const prompt = scriptedPrompt({
       text: (options) => {
-        if (options.message === "CLI executable") {
-          return process.execPath;
+        if (options.message === 'CLI executable') {
+          return process.execPath
         }
-        if (options.message.startsWith("Argument template")) {
+        if (options.message.startsWith('Argument template')) {
           return JSON.stringify([
-            "-e",
-            "console.log(process.argv[1])",
-            "{{prompt}}",
-          ]);
+            '-e',
+            'console.log(process.argv[1])',
+            '{{prompt}}',
+          ])
         }
-        if (options.message === "Invocation name for en-US") {
-          return "my agent";
+        if (options.message === 'Invocation name for en-US') {
+          return 'my agent'
         }
-        if (options.message.startsWith("Public HTTPS endpoint")) {
-          return "";
+        if (options.message.startsWith('Public HTTPS endpoint')) {
+          return ''
         }
-        if (options.message === "Alexa Skill ID (applicationId)") {
-          return "amzn1.ask.skill.test";
+        if (options.message === 'Alexa Skill ID (applicationId)') {
+          return 'amzn1.ask.skill.test'
         }
-        if (options.message === "Allowed Alexa user IDs (comma-separated)") {
-          return "amzn1.ask.account.test";
+        if (options.message === 'Allowed Alexa user IDs (comma-separated)') {
+          return 'amzn1.ask.account.test'
         }
-        return options.defaultValue ?? null;
+        return options.defaultValue ?? null
       },
       confirm: (options) => {
-        if (options.message === "Apply these changes?") {
-          planConfirmations += 1;
-          return true;
+        if (options.message === 'Apply these changes?') {
+          planConfirmations += 1
+          return true
         }
-        if (options.message === "Do you already know your Alexa Skill ID and user ID?") {
-          return true;
+        if (
+          options.message ===
+          'Do you already know your Alexa Skill ID and user ID?'
+        ) {
+          return true
         }
-        if (options.message === "Add a workspace?") {
-          return false;
+        if (options.message === 'Add a workspace?') {
+          return false
         }
-        return options.initialValue ?? false;
+        return options.initialValue ?? false
       },
-      select: <T extends string>(options: { message: string; options: ReadonlyArray<{ value: T }>; initialValue?: T }) => {
-        if (options.message === "Default Alexa locale") {
-          return "en-US" as T;
+      select: <T extends string>(options: {
+        message: string
+        options: ReadonlyArray<{ value: T }>
+        initialValue?: T
+      }) => {
+        if (options.message === 'Default Alexa locale') {
+          return 'en-US' as T
         }
-        if (options.message === "Output mode") {
-          return "text" as T;
+        if (options.message === 'Output mode') {
+          return 'text' as T
         }
-        if (options.message === "Default agent") {
-          return "generic-cli" as T;
+        if (options.message === 'Default agent') {
+          return 'generic-cli' as T
         }
-        if (options.message === "Default security mode") {
-          return "read-only" as T;
+        if (options.message === 'Default security mode') {
+          return 'read-only' as T
         }
-        return options.initialValue ?? options.options[0]?.value ?? null;
+        return options.initialValue ?? options.options[0]?.value ?? null
       },
-      multiselect: <T extends string>(options: { message: string; options: ReadonlyArray<{ value: T }> }) => {
-        if (options.message === "Alexa locales to enable") {
-          return ["en-US"] as T[];
+      multiselect: <T extends string>(options: {
+        message: string
+        options: ReadonlyArray<{ value: T }>
+      }) => {
+        if (options.message === 'Alexa locales to enable') {
+          return ['en-US'] as T[]
         }
-        if (options.message === "Agent drivers to enable") {
-          return ["generic-cli"] as T[];
+        if (options.message === 'Agent drivers to enable') {
+          return ['generic-cli'] as T[]
         }
-        return options.options.map((option) => option.value);
+        return options.options.map((option) => option.value)
       },
-    });
-    const capture = captureIo();
+    })
+    const capture = captureIo()
     const code = await runSetup({
       configPath,
       json: true,
       io: capture.io,
       prompt,
       interactive: true,
-    });
-    expect(code).toBe(0);
-    expect(parseJson(capture.out)).toMatchObject({ status: "ready" });
-    expect(planConfirmations).toBe(1);
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'ready' })
+    expect(planConfirmations).toBe(1)
     const config = readConfig(configPath) as {
-      alexa: { applicationId: string; allowedUserIds: string[] };
-      agents: Record<string, unknown>;
-    };
-    expect(config.alexa.applicationId).toBe("amzn1.ask.skill.test");
-    expect(config.alexa.allowedUserIds).toEqual(["amzn1.ask.account.test"]);
-    expect(Object.keys(config.agents)).toEqual(["generic-cli"]);
-  });
+      alexa: { applicationId: string; allowedUserIds: string[] }
+      agents: Record<string, unknown>
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.test')
+    expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.test'])
+    expect(Object.keys(config.agents)).toEqual(['generic-cli'])
+  })
 
-  it("configures confirm-write with a PIN and refuses --yes without explicit scope", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "config.json");
-    const capture = captureIo();
+  it('configures confirm-write with a PIN and refuses --yes without explicit scope', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
     expect(
       await runSetup({
         configPath,
-        agent: ["generic-cli"],
-        locale: ["en-US"],
-        mode: "confirm-write",
-        pin: "1234",
-        applicationId: "amzn1.ask.skill.test",
-        userId: ["amzn1.ask.account.test"],
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        mode: 'confirm-write',
+        pin: '1234',
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
         yes: true,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
+      }),
+    ).toBe(0)
     const config = readConfig(configPath) as {
-      defaults: { securityMode: string };
-      security: { pinHash: string; pinSalt: string };
-    };
-    expect(config.defaults.securityMode).toBe("confirm-write");
-    expect(verifyPin("1234", config.security.pinHash, config.security.pinSalt)).toBe(
-      true
-    );
+      defaults: { securityMode: string }
+      security: { pinHash: string; pinSalt: string }
+    }
+    expect(config.defaults.securityMode).toBe('confirm-write')
+    expect(
+      verifyPin('1234', config.security.pinHash, config.security.pinSalt),
+    ).toBe(true)
 
-    const missingPin = captureIo();
+    const missingPin = captureIo()
     expect(
       await runSetup({
-        configPath: join(tempDir(), "config.json"),
-        agent: ["generic-cli"],
-        locale: ["en-US"],
-        mode: "confirm-write",
-        applicationId: "amzn1.ask.skill.test",
-        userId: ["amzn1.ask.account.test"],
+        configPath: join(tempDir(), 'config.json'),
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        mode: 'confirm-write',
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
         yes: true,
         json: true,
         io: missingPin.io,
         interactive: false,
-      })
-    ).toBe(1);
+      }),
+    ).toBe(1)
     expect(parseJson(missingPin.out)).toMatchObject({
-      error: { code: "SETUP_PIN_REQUIRED" },
-    });
-  });
+      error: { code: 'SETUP_PIN_REQUIRED' },
+    })
+  })
 
-  it("preserves existing selections on re-run and never adds new agents implicitly", async () => {
-    const dir = tempDir();
+  it('preserves existing selections on re-run and never adds new agents implicitly', async () => {
+    const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      enabledLocales: ["en-US"],
-    });
-    const before = readConfig(configPath) as { agents: Record<string, unknown> };
-    const capture = captureIo();
+      enabledLocales: ['en-US'],
+    })
+    const before = readConfig(configPath) as { agents: Record<string, unknown> }
+    const capture = captureIo()
     expect(
       await runSetup({
         configPath,
@@ -1250,241 +1347,243 @@ describe("setup", () => {
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    const after = readConfig(configPath) as { agents: Record<string, unknown> };
-    expect(Object.keys(after.agents)).toEqual(Object.keys(before.agents));
-  });
+      }),
+    ).toBe(0)
+    const after = readConfig(configPath) as { agents: Record<string, unknown> }
+    expect(Object.keys(after.agents)).toEqual(Object.keys(before.agents))
+  })
 
-  it("preserves resumable state when pairing times out", async () => {
-    const dir = tempDir();
-    const configPath = join(dir, "config.json");
+  it('preserves resumable state when pairing times out', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
     expect(
       await runSetup({
         configPath,
-        agent: ["generic-cli"],
-        locale: ["en-US"],
+        agent: ['generic-cli'],
+        locale: ['en-US'],
         yes: true,
         json: true,
         io: captureIo().io,
         interactive: false,
-      })
-    ).toBe(1);
-    const statePath = join(dir, "setup.json");
-    const state = JSON.parse(readFileSync(statePath, "utf8")) as {
-      draft: { server: { port: number } };
-    };
-    state.draft.server.port = await freePort();
-    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-    const capture = captureIo();
+      }),
+    ).toBe(1)
+    const statePath = join(dir, 'setup.json')
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
+      draft: { server: { port: number } }
+    }
+    state.draft.server.port = await freePort()
+    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`)
+    const capture = captureIo()
     const code = await runSetup({
       configPath,
       resume: true,
-      applicationId: "amzn1.ask.skill.test",
-      endpointUrl: "https://voice.example.test/alexa",
+      applicationId: 'amzn1.ask.skill.test',
+      endpointUrl: 'https://voice.example.test/alexa',
       pairingTimeoutMs: 80,
       json: true,
       io: capture.io,
       prompt: scriptedPrompt({}),
       interactive: true,
-    });
-    expect(code).toBe(0);
-    expect(parseJson(capture.out)).toMatchObject({ status: "cancelled" });
-    expect(loadSetupState(statePath)).not.toBeNull();
-    expect(existsSync(configPath)).toBe(false);
-  });
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'cancelled' })
+    expect(loadSetupState(statePath)).not.toBeNull()
+    expect(existsSync(configPath)).toBe(false)
+  })
 
-  it("captures one verified pairing candidate and still returns 403", async () => {
-    const port = await freePort();
+  it('captures one verified pairing candidate and still returns 403', async () => {
+    const port = await freePort()
     const fixtureUrl = new URL(
-      "../../../tests/fixtures/alexa/es-ES.json",
-      import.meta.url
-    );
-    const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8")) as Record<
+      '../../../tests/fixtures/alexa/es-ES.json',
+      import.meta.url,
+    )
+    const fixture = JSON.parse(readFileSync(fixtureUrl, 'utf8')) as Record<
       string,
       Record<string, unknown>
-    >;
-    const envelope = fixture["askAgent"]!;
-    (
-      envelope["context"] as { System: { user: { userId: string } } }
-    ).System.user.userId = "amzn1.ask.account.paired";
-    let listening = (): void => undefined;
+    >
+    const envelope = fixture['askAgent']!
+    ;(
+      envelope['context'] as { System: { user: { userId: string } } }
+    ).System.user.userId = 'amzn1.ask.account.paired'
+    let listening = (): void => undefined
     const ready = new Promise<void>((resolve) => {
-      listening = resolve;
-    });
+      listening = resolve
+    })
     const prompt = scriptedPrompt({
       confirm: () => true,
-    });
+    })
     const flowPromise = runPairingFlow({
-      applicationId: "amzn1.ask.skill.test",
-      host: "127.0.0.1",
+      applicationId: 'amzn1.ask.skill.test',
+      host: '127.0.0.1',
       port,
       prompt,
       signatureVerifier: { verify: async () => undefined },
       timestampVerifier: { verify: async () => undefined },
       onListening: listening,
       timeoutMs: 5000,
-    });
-    await ready;
+    })
+    await ready
     const response = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
-      method: "POST",
+      method: 'POST',
       headers: {
-        "content-type": "application/json",
-        signaturecertchainurl: "https://speechlet.abslb-a-tf.example/cert.pem",
-        signature: "mock-signature",
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
       },
       body: JSON.stringify(envelope),
-    });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "pairing_required" });
-    const result = await flowPromise;
-    expect(result.status).toBe("confirmed");
-    if (result.status === "confirmed") {
-      expect(result.candidate.userId).toBe("amzn1.ask.account.paired");
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'pairing_required' })
+    const result = await flowPromise
+    expect(result.status).toBe('confirmed')
+    if (result.status === 'confirmed') {
+      expect(result.candidate.userId).toBe('amzn1.ask.account.paired')
     }
-  });
-});
+  })
+})
 
-describe("start", () => {
-  it("starts both listeners and cleans up through the started hook", async () => {
-    const dir = tempDir();
-    const serverPort = await freePort();
-    let localPort = await freePort();
+describe('start', () => {
+  it('starts both listeners and cleans up through the started hook', async () => {
+    const dir = tempDir()
+    const serverPort = await freePort()
+    let localPort = await freePort()
     while (localPort === serverPort) {
-      localPort = await freePort();
+      localPort = await freePort()
     }
-    const configPath = writeCliConfig(dir, { serverPort, localPort });
-    let started = false;
+    const configPath = writeCliConfig(dir, { serverPort, localPort })
+    let started = false
     const code = await runStart({
       configPath,
       manageSignals: false,
       logger: false,
       log: () => undefined,
       onStarted: async ({ runtime, servers }) => {
-        started = true;
+        started = true
         try {
-          expect(servers.publicApp.server.listening).toBe(true);
-          expect(servers.localApp.server.listening).toBe(true);
+          expect(servers.publicApp.server.listening).toBe(true)
+          expect(servers.localApp.server.listening).toBe(true)
         } finally {
-          await runtime.jobManager.shutdown();
-          await servers.close();
-          runtime.store.close();
+          await runtime.jobManager.shutdown()
+          await servers.close()
+          runtime.store.close()
         }
       },
-    });
-    expect(code).toBe(0);
-    expect(started).toBe(true);
-  });
+    })
+    expect(code).toBe(0)
+    expect(started).toBe(true)
+  })
 
-  it("returns 1 for a missing config", async () => {
-    const dir = tempDir();
+  it('returns 1 for a missing config', async () => {
+    const dir = tempDir()
     expect(
       await runStart({
-        configPath: join(dir, "missing.json"),
+        configPath: join(dir, 'missing.json'),
         manageSignals: false,
         logger: false,
         log: () => undefined,
-      })
-    ).toBe(1);
-  });
-});
+      }),
+    ).toBe(1)
+  })
+})
 
-describe("config transactions", () => {
-  it("detects a SHA-256 conflict without overwriting the newer file", () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const store = new ConfigStore({ configPath });
-    const loaded = store.load();
-    writeFileSync(configPath, `${JSON.stringify({ version: 1 }, null, 2)}\n`);
-    const newer = readFileSync(configPath, "utf8");
+describe('config transactions', () => {
+  it('detects a SHA-256 conflict without overwriting the newer file', () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const store = new ConfigStore({ configPath })
+    const loaded = store.load()
+    writeFileSync(configPath, `${JSON.stringify({ version: 1 }, null, 2)}\n`)
+    const newer = readFileSync(configPath, 'utf8')
     const plan = buildTransactionPlan({
       configPath,
       configText: `${loaded.rawText}`,
       configBeforeSha256: loaded.sha256,
-    });
-    expect(() => applyTransaction(plan)).toThrow(/changed while the plan/i);
-    expect(readFileSync(configPath, "utf8")).toBe(newer);
-  });
+    })
+    expect(() => applyTransaction(plan)).toThrow(/changed while the plan/i)
+    expect(readFileSync(configPath, 'utf8')).toBe(newer)
+  })
 
-  it("creates backups and 0600 config files", async () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const capture = captureIo();
+  it('creates backups and 0600 config files', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
     expect(
-      await runLocalesEnable("es-ES", {
+      await runLocalesEnable('es-ES', {
         configPath,
         json: true,
         io: capture.io,
         interactive: false,
-      })
-    ).toBe(0);
-    const envelope = parseJson(capture.out) as { backupPaths: string[] };
-    expect(envelope.backupPaths.length).toBeGreaterThan(0);
-    const backup = envelope.backupPaths.find((path) => path.includes("config.json.backup-"));
-    expect(backup).toBeDefined();
-    expect(readFileSync(backup!, "utf8")).toContain('"applicationId"');
-    if (process.platform !== "win32") {
-      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+      }),
+    ).toBe(0)
+    const envelope = parseJson(capture.out) as { backupPaths: string[] }
+    expect(envelope.backupPaths.length).toBeGreaterThan(0)
+    const backup = envelope.backupPaths.find((path) =>
+      path.includes('config.json.backup-'),
+    )
+    expect(backup).toBeDefined()
+    expect(readFileSync(backup!, 'utf8')).toContain('"applicationId"')
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600)
     }
-  });
+  })
 
-  it("rolls back config and package when generated JSON fails verification", () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const before = readFileSync(configPath, "utf8");
-    const store = new ConfigStore({ configPath });
-    const loaded = store.load();
-    const packagePath = join(dir, "skill-package");
+  it('rolls back config and package when generated JSON fails verification', () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const before = readFileSync(configPath, 'utf8')
+    const store = new ConfigStore({ configPath })
+    const loaded = store.load()
+    const packagePath = join(dir, 'skill-package')
     const plan = buildTransactionPlan({
       configPath,
       configText: `${JSON.stringify({ ...loaded.raw, version: 1, defaults: {} }, null, 2)}\n`,
       configBeforeSha256: loaded.sha256,
       skillPackagePath: packagePath,
-      skillPackageFiles: new Map([["skill.json", "{not-json"]]),
-    });
-    expect(() => applyTransaction(plan)).toThrow(/skill\.json|skill package/i);
-    expect(readFileSync(configPath, "utf8")).toBe(before);
-    expect(existsSync(packagePath)).toBe(false);
-  });
+      skillPackageFiles: new Map([['skill.json', '{not-json']]),
+    })
+    expect(() => applyTransaction(plan)).toThrow(/skill\.json|skill package/i)
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+    expect(existsSync(packagePath)).toBe(false)
+  })
 
-  it("refuses dangling symlinks for config, setup state and skill-package", () => {
-    const dir = tempDir();
-    const configLink = join(dir, "config.json");
-    const target = join(dir, "does-not-exist.json");
+  it('refuses dangling symlinks for config, setup state and skill-package', () => {
+    const dir = tempDir()
+    const configLink = join(dir, 'config.json')
+    const target = join(dir, 'does-not-exist.json')
     try {
-      symlinkSync(target, configLink);
+      symlinkSync(target, configLink)
     } catch {
-      return;
+      return
     }
-    const store = new ConfigStore({ configPath: configLink });
-    expectConfigCode(() => store.load(), "CONFIG_SYMLINK_REFUSED");
+    const store = new ConfigStore({ configPath: configLink })
+    expectConfigCode(() => store.load(), 'CONFIG_SYMLINK_REFUSED')
 
-    const setupLink = join(dir, "setup.json");
-    symlinkSync(join(dir, "missing-setup.json"), setupLink);
+    const setupLink = join(dir, 'setup.json')
+    symlinkSync(join(dir, 'missing-setup.json'), setupLink)
     expectConfigCode(
       () => loadSetupState(setupLink),
-      "SETUP_STATE_SYMLINK_REFUSED"
-    );
+      'SETUP_STATE_SYMLINK_REFUSED',
+    )
 
-    const realConfig = writeCliConfig(dir);
-    const packageLink = join(dir, "skill-package");
-    symlinkSync(join(dir, "missing-package"), packageLink);
+    const realConfig = writeCliConfig(dir)
+    const packageLink = join(dir, 'skill-package')
+    symlinkSync(join(dir, 'missing-package'), packageLink)
     const plan = buildTransactionPlan({
       configPath: realConfig,
       skillPackagePath: packageLink,
-      skillPackageFiles: new Map([["skill.json", "{}\n"]]),
-    });
+      skillPackageFiles: new Map([['skill.json', '{}\n']]),
+    })
     expectConfigCode(
       () => applyTransaction(plan),
-      "SKILL_PACKAGE_SYMLINK_REFUSED"
-    );
-  });
+      'SKILL_PACKAGE_SYMLINK_REFUSED',
+    )
+  })
 
-  it("validates a parsed config after mutation", () => {
-    const dir = tempDir();
-    const configPath = writeCliConfig(dir);
-    const config = readConfig(configPath);
-    expect(() => parseConfig(config)).not.toThrow();
-    expect(() => BridgeConfigSchema.parse({ ...config, version: 2 })).toThrow();
-  });
-});
+  it('validates a parsed config after mutation', () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const config = readConfig(configPath)
+    expect(() => parseConfig(config)).not.toThrow()
+    expect(() => BridgeConfigSchema.parse({ ...config, version: 2 })).toThrow()
+  })
+})

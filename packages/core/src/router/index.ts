@@ -1,91 +1,92 @@
-import type { BridgeConfig } from "../config/index.js";
-import type { UserContextRecord } from "../contracts/index.js";
-import type { SqliteStore } from "../storage/index.js";
+import type { BridgeConfig } from '../config/index.js'
+import type { UserContextRecord } from '../contracts/index.js'
+import type { SqliteStore } from '../storage/index.js'
 import {
   matchSpokenEntity,
   normalizeSpokenTerm,
   type MatchableEntity,
-} from "./matching.js";
+} from './matching.js'
 
 export interface ResolveRouterInput {
-  userId: string;
-  agentHint?: string;
-  workspaceHint?: string;
-  targetHint?: string;
+  userId: string
+  agentHint?: string
+  workspaceHint?: string
+  targetHint?: string
 }
 
 type TargetResolution =
   | { ok: true; agentHint?: string; workspaceHint?: string }
-  | { ok: false; errorCode: "AGENT_NOT_FOUND" | "WORKSPACE_NOT_FOUND" | "AMBIGUOUS_MATCH" };
+  | {
+      ok: false
+      errorCode: 'AGENT_NOT_FOUND' | 'WORKSPACE_NOT_FOUND' | 'AMBIGUOUS_MATCH'
+    }
 
 export type RouterResolution =
   | { ok: true; agentId: string; workspaceId: string | null }
   | {
-      ok: false;
+      ok: false
       errorCode:
-        | "AGENT_NOT_FOUND"
-        | "WORKSPACE_NOT_FOUND"
-        | "AMBIGUOUS_MATCH"
-        | "AGENT_NOT_SPECIFIED";
-    };
+        | 'AGENT_NOT_FOUND'
+        | 'WORKSPACE_NOT_FOUND'
+        | 'AMBIGUOUS_MATCH'
+        | 'AGENT_NOT_SPECIFIED'
+    }
 
 function normalizedHint(value: string | undefined): string | undefined {
   if (value === undefined) {
-    return undefined;
+    return undefined
   }
-  const trimmed = value.trim();
-  return trimmed === "" ? undefined : trimmed;
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
 function toEntities(
-  entries: Record<string, { displayName: string; aliases: string[] }>
+  entries: Record<string, { displayName: string; aliases: string[] }>,
 ): MatchableEntity[] {
   return Object.entries(entries).map(([id, entry]) => ({
     id,
     displayName: entry.displayName,
     aliases: entry.aliases,
-  }));
+  }))
 }
 
-const LEADING_TARGET_FILLER =
-  /^(?:(?:a|al|to|the|el|la|con|en|on|in)\s+)+/iu;
-const SINGLE_LEADING_TARGET_FILLER = /^(?:a|al|to|con|en|on|in)\s+/iu;
+const LEADING_TARGET_FILLER = /^(?:(?:a|al|to|the|el|la|con|en|on|in)\s+)+/iu
+const SINGLE_LEADING_TARGET_FILLER = /^(?:a|al|to|con|en|on|in)\s+/iu
 const COMPOUND_TARGET_PATTERN =
-  /(?:^|\s)(?:en el proyecto|en proyecto|en el workspace|en|in project|in the project|in workspace|in|on project|on)\s+(.+)$/iu;
+  /(?:^|\s)(?:en el proyecto|en proyecto|en el workspace|en|in project|in the project|in workspace|in|on project|on)\s+(.+)$/iu
 const WORKSPACE_TARGET_PREFIX =
-  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+(.+)$/iu;
-const AGENT_TARGET_PREFIX =
-  /^(?:(?:el|al|the)\s+)?(?:agente|agent)\s+(.+)$/iu;
+  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+(.+)$/iu
+const AGENT_TARGET_PREFIX = /^(?:(?:el|al|the)\s+)?(?:agente|agent)\s+(.+)$/iu
 const WORKSPACE_QUALIFIER_PREFIX =
-  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+/iu;
+  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+/iu
 
 function stripLeadingTargetFiller(value: string): string {
-  return value.replace(LEADING_TARGET_FILLER, "").trim();
+  return value.replace(LEADING_TARGET_FILLER, '').trim()
 }
 
 function stripSingleLeadingTargetFiller(value: string): string {
-  return value.replace(SINGLE_LEADING_TARGET_FILLER, "").trim();
+  return value.replace(SINGLE_LEADING_TARGET_FILLER, '').trim()
 }
 
 /** True when the hint exactly (or ignoring spaces) names an entity. */
 function isExactOrCompactEntityMatch(
   entities: MatchableEntity[],
-  hint: string
+  hint: string,
 ): boolean {
-  const normalizedHint = normalizeSpokenTerm(hint);
-  if (normalizedHint === "") {
-    return false;
+  const normalizedHint = normalizeSpokenTerm(hint)
+  if (normalizedHint === '') {
+    return false
   }
-  const compactHint = normalizedHint.replace(/\s+/g, "");
+  const compactHint = normalizedHint.replace(/\s+/g, '')
   return entities.some((entity) =>
     [entity.id, entity.displayName, ...entity.aliases].some((candidate) => {
-      const normalizedCandidate = normalizeSpokenTerm(candidate);
+      const normalizedCandidate = normalizeSpokenTerm(candidate)
       return (
         normalizedCandidate === normalizedHint ||
-        normalizedCandidate.replace(/\s+/g, "") === compactHint
-      );
-    })
-  );
+        normalizedCandidate.replace(/\s+/g, '') === compactHint
+      )
+    }),
+  )
 }
 
 /**
@@ -94,15 +95,18 @@ function isExactOrCompactEntityMatch(
  * not explicitly name a target.
  */
 export class AgentWorkspaceResolver {
-  private readonly config: BridgeConfig;
-  private readonly store: Pick<SqliteStore, "getUserContext" | "upsertUserContext">;
+  private readonly config: BridgeConfig
+  private readonly store: Pick<
+    SqliteStore,
+    'getUserContext' | 'upsertUserContext'
+  >
 
   constructor(
     config: BridgeConfig,
-    store: Pick<SqliteStore, "getUserContext" | "upsertUserContext">
+    store: Pick<SqliteStore, 'getUserContext' | 'upsertUserContext'>,
   ) {
-    this.config = config;
-    this.store = store;
+    this.config = config
+    this.store = store
   }
 
   enabledAgentEntities(): MatchableEntity[] {
@@ -113,39 +117,43 @@ export class AgentWorkspaceResolver {
           .map(([id, agent]) => [
             id,
             { displayName: agent.displayName, aliases: agent.aliases },
-          ])
-      )
-    );
+          ]),
+      ),
+    )
   }
 
   workspaceEntities(): MatchableEntity[] {
-    return toEntities(this.config.workspaces);
+    return toEntities(this.config.workspaces)
   }
 
   resolve(input: ResolveRouterInput): RouterResolution {
-    const context = this.store.getUserContext(input.userId);
+    const context = this.store.getUserContext(input.userId)
     const usesTargetHint =
-      input.agentHint === undefined && input.workspaceHint === undefined;
+      input.agentHint === undefined && input.workspaceHint === undefined
     const target: TargetResolution = usesTargetHint
       ? this.resolveTargetHints(input.targetHint)
-      : { ok: true };
+      : { ok: true }
     if (!target.ok) {
-      return target;
+      return target
     }
 
-    const workspaceHint = target.workspaceHint ?? input.workspaceHint;
-    const agentHint = target.agentHint ?? input.agentHint;
-    const workspace = this.resolveWorkspace(workspaceHint, context);
+    const workspaceHint = target.workspaceHint ?? input.workspaceHint
+    const agentHint = target.agentHint ?? input.agentHint
+    const workspace = this.resolveWorkspace(workspaceHint, context)
     if (!workspace.ok) {
-      return workspace;
+      return workspace
     }
 
-    const agent = this.resolveAgent(agentHint, workspace.workspaceId, context);
+    const agent = this.resolveAgent(agentHint, workspace.workspaceId, context)
     if (!agent.ok) {
-      return agent;
+      return agent
     }
 
-    return { ok: true, agentId: agent.agentId, workspaceId: workspace.workspaceId };
+    return {
+      ok: true,
+      agentId: agent.agentId,
+      workspaceId: workspace.workspaceId,
+    }
   }
 
   /**
@@ -153,222 +161,245 @@ export class AgentWorkspaceResolver {
    * `SwitchContextIntent` into explicit agent/workspace hints.
    */
   private resolveTargetHints(targetHint: string | undefined): TargetResolution {
-    const normalized = normalizedHint(targetHint);
+    const normalized = normalizedHint(targetHint)
     if (normalized === undefined) {
-      return { ok: true };
+      return { ok: true }
     }
 
-    const cleaned = stripLeadingTargetFiller(normalized);
+    const cleaned = stripLeadingTargetFiller(normalized)
     const result =
-      cleaned === ""
-        ? ({ ok: false, errorCode: "AGENT_NOT_FOUND" } as const)
-        : this.resolveCleanedTarget(cleaned);
+      cleaned === ''
+        ? ({ ok: false, errorCode: 'AGENT_NOT_FOUND' } as const)
+        : this.resolveCleanedTarget(cleaned)
     if (
       result.ok ||
-      (result.errorCode !== "AGENT_NOT_FOUND" && result.errorCode !== "WORKSPACE_NOT_FOUND")
+      (result.errorCode !== 'AGENT_NOT_FOUND' &&
+        result.errorCode !== 'WORKSPACE_NOT_FOUND')
     ) {
-      return result;
+      return result
     }
 
     // A multi-token filler strip can consume a real short name ("la", "in box").
     // Retry with one leading preposition before failing.
-    const singleCleaned = stripSingleLeadingTargetFiller(normalized);
-    if (singleCleaned === "" || singleCleaned === cleaned) {
-      return result;
+    const singleCleaned = stripSingleLeadingTargetFiller(normalized)
+    if (singleCleaned === '' || singleCleaned === cleaned) {
+      return result
     }
-    const fallback = this.resolveCleanedTarget(singleCleaned);
-    return fallback.ok ? fallback : result;
+    const fallback = this.resolveCleanedTarget(singleCleaned)
+    return fallback.ok ? fallback : result
   }
 
   private resolveCleanedTarget(cleaned: string): TargetResolution {
     // Compound "<agent> en/in/on <workspace>" targets.
-    let compoundFailure: TargetResolution | null = null;
-    const compound = COMPOUND_TARGET_PATTERN.exec(cleaned);
+    let compoundFailure: TargetResolution | null = null
+    const compound = COMPOUND_TARGET_PATTERN.exec(cleaned)
     if (compound !== null && compound.index > 0) {
-      const left = cleaned.slice(0, compound.index).trim();
-      const rawRight = compound[1]?.trim() ?? "";
-      const right = rawRight.replace(WORKSPACE_QUALIFIER_PREFIX, "").trim();
-      if (left !== "" && right !== "") {
-        const agentMatch = matchSpokenEntity(this.enabledAgentEntities(), left);
-        const workspaceMatch = matchSpokenEntity(this.workspaceEntities(), right);
+      const left = cleaned.slice(0, compound.index).trim()
+      const rawRight = compound[1]?.trim() ?? ''
+      const right = rawRight.replace(WORKSPACE_QUALIFIER_PREFIX, '').trim()
+      if (left !== '' && right !== '') {
+        const agentMatch = matchSpokenEntity(this.enabledAgentEntities(), left)
+        const workspaceMatch = matchSpokenEntity(
+          this.workspaceEntities(),
+          right,
+        )
         if (agentMatch.ok && workspaceMatch.ok) {
-          return { ok: true, agentHint: left, workspaceHint: right };
+          return { ok: true, agentHint: left, workspaceHint: right }
         }
         if (!agentMatch.ok) {
           compoundFailure = {
             ok: false,
             errorCode:
-              agentMatch.errorCode === "AMBIGUOUS_MATCH"
-                ? "AMBIGUOUS_MATCH"
-                : "AGENT_NOT_FOUND",
-          };
+              agentMatch.errorCode === 'AMBIGUOUS_MATCH'
+                ? 'AMBIGUOUS_MATCH'
+                : 'AGENT_NOT_FOUND',
+          }
         } else if (!workspaceMatch.ok) {
           compoundFailure = {
             ok: false,
             errorCode:
-              workspaceMatch.errorCode === "AMBIGUOUS_MATCH"
-                ? "AMBIGUOUS_MATCH"
-                : "WORKSPACE_NOT_FOUND",
-          };
+              workspaceMatch.errorCode === 'AMBIGUOUS_MATCH'
+                ? 'AMBIGUOUS_MATCH'
+                : 'WORKSPACE_NOT_FOUND',
+          }
         }
       }
     }
 
     // Explicit "proyecto/workspace/repo <name>" targets.
-    const workspacePrefix = WORKSPACE_TARGET_PREFIX.exec(cleaned);
+    const workspacePrefix = WORKSPACE_TARGET_PREFIX.exec(cleaned)
     if (workspacePrefix !== null) {
-      const hint = workspacePrefix[1]?.trim() ?? "";
-      if (hint !== "") {
-        const match = matchSpokenEntity(this.workspaceEntities(), hint);
+      const hint = workspacePrefix[1]?.trim() ?? ''
+      if (hint !== '') {
+        const match = matchSpokenEntity(this.workspaceEntities(), hint)
         if (!match.ok) {
           return {
             ok: false,
             errorCode:
-              match.errorCode === "AMBIGUOUS_MATCH"
-                ? "AMBIGUOUS_MATCH"
-                : "WORKSPACE_NOT_FOUND",
-          };
+              match.errorCode === 'AMBIGUOUS_MATCH'
+                ? 'AMBIGUOUS_MATCH'
+                : 'WORKSPACE_NOT_FOUND',
+          }
         }
-        return { ok: true, workspaceHint: hint };
+        return { ok: true, workspaceHint: hint }
       }
     }
 
     // Explicit "agente/agent <name>" targets.
-    const agentPrefix = AGENT_TARGET_PREFIX.exec(cleaned);
+    const agentPrefix = AGENT_TARGET_PREFIX.exec(cleaned)
     if (agentPrefix !== null) {
-      const hint = agentPrefix[1]?.trim() ?? "";
-      if (hint !== "") {
-        const match = matchSpokenEntity(this.enabledAgentEntities(), hint);
+      const hint = agentPrefix[1]?.trim() ?? ''
+      if (hint !== '') {
+        const match = matchSpokenEntity(this.enabledAgentEntities(), hint)
         if (!match.ok) {
           return {
             ok: false,
             errorCode:
-              match.errorCode === "AMBIGUOUS_MATCH"
-                ? "AMBIGUOUS_MATCH"
-                : "AGENT_NOT_FOUND",
-          };
+              match.errorCode === 'AMBIGUOUS_MATCH'
+                ? 'AMBIGUOUS_MATCH'
+                : 'AGENT_NOT_FOUND',
+          }
         }
-        return { ok: true, agentHint: hint };
+        return { ok: true, agentHint: hint }
       }
     }
 
     // Unqualified target: prefer a positive exact hit on one side over fuzzy
     // matches on both agents and workspaces.
-    const agentEntities = this.enabledAgentEntities();
-    const workspaceEntities = this.workspaceEntities();
-    const agentExact = isExactOrCompactEntityMatch(agentEntities, cleaned);
-    const workspaceExact = isExactOrCompactEntityMatch(workspaceEntities, cleaned);
+    const agentEntities = this.enabledAgentEntities()
+    const workspaceEntities = this.workspaceEntities()
+    const agentExact = isExactOrCompactEntityMatch(agentEntities, cleaned)
+    const workspaceExact = isExactOrCompactEntityMatch(
+      workspaceEntities,
+      cleaned,
+    )
     if (agentExact || workspaceExact) {
       if (agentExact && workspaceExact) {
-        return { ok: false, errorCode: "AMBIGUOUS_MATCH" };
+        return { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
       }
       return agentExact
         ? { ok: true, agentHint: cleaned }
-        : { ok: true, workspaceHint: cleaned };
+        : { ok: true, workspaceHint: cleaned }
     }
 
-    const agentMatch = matchSpokenEntity(agentEntities, cleaned);
-    const workspaceMatch = matchSpokenEntity(workspaceEntities, cleaned);
+    const agentMatch = matchSpokenEntity(agentEntities, cleaned)
+    const workspaceMatch = matchSpokenEntity(workspaceEntities, cleaned)
     if (agentMatch.ok && !workspaceMatch.ok) {
-      return workspaceMatch.errorCode === "AMBIGUOUS_MATCH"
-        ? { ok: false, errorCode: "AMBIGUOUS_MATCH" }
-        : { ok: true, agentHint: cleaned };
+      return workspaceMatch.errorCode === 'AMBIGUOUS_MATCH'
+        ? { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
+        : { ok: true, agentHint: cleaned }
     }
     if (workspaceMatch.ok && !agentMatch.ok) {
-      return agentMatch.errorCode === "AMBIGUOUS_MATCH"
-        ? { ok: false, errorCode: "AMBIGUOUS_MATCH" }
-        : { ok: true, workspaceHint: cleaned };
+      return agentMatch.errorCode === 'AMBIGUOUS_MATCH'
+        ? { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
+        : { ok: true, workspaceHint: cleaned }
     }
     if (agentMatch.ok && workspaceMatch.ok) {
-      return { ok: false, errorCode: "AMBIGUOUS_MATCH" };
+      return { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
     }
     if (
-      (!agentMatch.ok && agentMatch.errorCode === "AMBIGUOUS_MATCH") ||
-      (!workspaceMatch.ok && workspaceMatch.errorCode === "AMBIGUOUS_MATCH")
+      (!agentMatch.ok && agentMatch.errorCode === 'AMBIGUOUS_MATCH') ||
+      (!workspaceMatch.ok && workspaceMatch.errorCode === 'AMBIGUOUS_MATCH')
     ) {
-      return { ok: false, errorCode: "AMBIGUOUS_MATCH" };
+      return { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
     }
-    return compoundFailure ?? { ok: false, errorCode: "AGENT_NOT_FOUND" };
+    return compoundFailure ?? { ok: false, errorCode: 'AGENT_NOT_FOUND' }
   }
 
   resolveAndPersist(input: ResolveRouterInput): RouterResolution {
-    const result = this.resolve(input);
+    const result = this.resolve(input)
     if (result.ok) {
-      this.persistContext(input.userId, result.agentId, result.workspaceId);
+      this.persistContext(input.userId, result.agentId, result.workspaceId)
     }
-    return result;
+    return result
   }
 
-  persistContext(userId: string, agentId: string, workspaceId: string | null): void {
+  persistContext(
+    userId: string,
+    agentId: string,
+    workspaceId: string | null,
+  ): void {
     this.store.upsertUserContext(userId, {
       activeAgentId: agentId,
       activeWorkspaceId: workspaceId,
-    });
+    })
   }
 
   private resolveAgent(
     agentHint: string | undefined,
     workspaceId: string | null,
-    context: UserContextRecord | null
+    context: UserContextRecord | null,
   ):
     | { ok: true; agentId: string }
-    | { ok: false; errorCode: "AGENT_NOT_FOUND" | "AMBIGUOUS_MATCH" | "AGENT_NOT_SPECIFIED" } {
-    const hint = normalizedHint(agentHint);
-    const enabledAgents = this.enabledAgentEntities();
+    | {
+        ok: false
+        errorCode: 'AGENT_NOT_FOUND' | 'AMBIGUOUS_MATCH' | 'AGENT_NOT_SPECIFIED'
+      } {
+    const hint = normalizedHint(agentHint)
+    const enabledAgents = this.enabledAgentEntities()
 
     if (hint !== undefined) {
-      const match = matchSpokenEntity(enabledAgents, hint);
+      const match = matchSpokenEntity(enabledAgents, hint)
       if (!match.ok) {
         return {
           ok: false,
-          errorCode: match.errorCode === "AMBIGUOUS_MATCH" ? "AMBIGUOUS_MATCH" : "AGENT_NOT_FOUND",
-        };
+          errorCode:
+            match.errorCode === 'AMBIGUOUS_MATCH'
+              ? 'AMBIGUOUS_MATCH'
+              : 'AGENT_NOT_FOUND',
+        }
       }
-      return { ok: true, agentId: match.id };
+      return { ok: true, agentId: match.id }
     }
 
     const isEnabled = (agentId: string | null | undefined): agentId is string =>
-      agentId !== null && agentId !== undefined && this.config.agents[agentId]?.enabled === true;
+      agentId !== null &&
+      agentId !== undefined &&
+      this.config.agents[agentId]?.enabled === true
 
     if (isEnabled(context?.activeAgentId)) {
-      return { ok: true, agentId: context.activeAgentId };
+      return { ok: true, agentId: context.activeAgentId }
     }
 
     if (workspaceId !== null) {
-      const workspaceDefault = this.config.workspaces[workspaceId]?.defaultAgentId;
+      const workspaceDefault =
+        this.config.workspaces[workspaceId]?.defaultAgentId
       if (isEnabled(workspaceDefault)) {
-        return { ok: true, agentId: workspaceDefault };
+        return { ok: true, agentId: workspaceDefault }
       }
     }
 
     if (isEnabled(this.config.defaults.agentId)) {
-      return { ok: true, agentId: this.config.defaults.agentId };
+      return { ok: true, agentId: this.config.defaults.agentId }
     }
 
     if (enabledAgents.length === 1) {
-      return { ok: true, agentId: enabledAgents[0]!.id };
+      return { ok: true, agentId: enabledAgents[0]!.id }
     }
 
-    return { ok: false, errorCode: "AGENT_NOT_SPECIFIED" };
+    return { ok: false, errorCode: 'AGENT_NOT_SPECIFIED' }
   }
 
   private resolveWorkspace(
     workspaceHint: string | undefined,
-    context: UserContextRecord | null
+    context: UserContextRecord | null,
   ):
     | { ok: true; workspaceId: string | null }
-    | { ok: false; errorCode: "WORKSPACE_NOT_FOUND" | "AMBIGUOUS_MATCH" } {
-    const hint = normalizedHint(workspaceHint);
+    | { ok: false; errorCode: 'WORKSPACE_NOT_FOUND' | 'AMBIGUOUS_MATCH' } {
+    const hint = normalizedHint(workspaceHint)
 
     if (hint !== undefined) {
-      const match = matchSpokenEntity(this.workspaceEntities(), hint);
+      const match = matchSpokenEntity(this.workspaceEntities(), hint)
       if (!match.ok) {
         return {
           ok: false,
-          errorCode: match.errorCode === "AMBIGUOUS_MATCH" ? "AMBIGUOUS_MATCH" : "WORKSPACE_NOT_FOUND",
-        };
+          errorCode:
+            match.errorCode === 'AMBIGUOUS_MATCH'
+              ? 'AMBIGUOUS_MATCH'
+              : 'WORKSPACE_NOT_FOUND',
+        }
       }
-      return { ok: true, workspaceId: match.id };
+      return { ok: true, workspaceId: match.id }
     }
 
     if (
@@ -376,16 +407,16 @@ export class AgentWorkspaceResolver {
       context?.activeWorkspaceId !== undefined &&
       context.activeWorkspaceId in this.config.workspaces
     ) {
-      return { ok: true, workspaceId: context.activeWorkspaceId };
+      return { ok: true, workspaceId: context.activeWorkspaceId }
     }
 
     if (
       this.config.defaults.workspaceId !== undefined &&
       this.config.defaults.workspaceId in this.config.workspaces
     ) {
-      return { ok: true, workspaceId: this.config.defaults.workspaceId };
+      return { ok: true, workspaceId: this.config.defaults.workspaceId }
     }
 
-    return { ok: true, workspaceId: null };
+    return { ok: true, workspaceId: null }
   }
 }

@@ -17,6 +17,15 @@
     "forceConsistentCasingInFileNames": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,
-    "types": ["node"]
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@any-agent-alexa/core": ["./packages/core/src/index.ts"],
+      "@any-agent-alexa/drivers": ["./packages/drivers/src/index.ts"],
+      "@any-agent-alexa/alexa-skill": ["./packages/alexa-skill/src/index.ts"],
+      "@any-agent-alexa/bridge-server": [
+        "./packages/bridge-server/src/index.ts"
+      ]
+    }
   }
 }

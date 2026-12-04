@@ -1,180 +1,201 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
 
 interface InteractionModel {
   interactionModel: {
     languageModel: {
-      invocationName: string;
+      invocationName: string
       intents: Array<{
-        name: string;
-        slots?: Array<{ name: string; type: string; samples?: string[] }>;
-        samples?: string[];
-      }>;
-      types: Array<{ name: string; values: Array<{ name: { value: string } }> }>;
-    };
-  };
+        name: string
+        slots?: Array<{ name: string; type: string; samples?: string[] }>
+        samples?: string[]
+      }>
+      types: Array<{ name: string; values: Array<{ name: { value: string } }> }>
+    }
+  }
 }
 
 function readJson<T>(relative: string): T {
   return JSON.parse(
-    readFileSync(new URL(`../skill-package/${relative}`, import.meta.url), "utf8")
-  ) as T;
+    readFileSync(
+      new URL(`../skill-package/${relative}`, import.meta.url),
+      'utf8',
+    ),
+  ) as T
 }
 
-describe("skill-package manifest", () => {
-  it("declares the four locales and the tunnel endpoint", () => {
-    const manifest = readJson<Record<string, unknown>>("skill.json");
-    expect(manifest["manifestVersion"]).toBe("1.0");
-    const publishing = manifest["publishingInformation"] as {
-      locales: Record<string, unknown>;
-    };
+describe('skill-package manifest', () => {
+  it('declares the four locales and the tunnel endpoint', () => {
+    const manifest = readJson<Record<string, unknown>>('skill.json')
+    expect(manifest['manifestVersion']).toBe('1.0')
+    const publishing = manifest['publishingInformation'] as {
+      locales: Record<string, unknown>
+    }
     expect(Object.keys(publishing.locales).sort()).toEqual([
-      "en-US",
-      "es-ES",
-      "es-MX",
-      "es-US",
-    ]);
+      'en-US',
+      'es-ES',
+      'es-MX',
+      'es-US',
+    ])
 
-    const apis = manifest["apis"] as {
-      custom: { endpoint: { uri: string; sslCertificateType: string } };
-    };
-    expect(apis.custom.endpoint.uri).toBe("https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa");
-    expect(apis.custom.endpoint.sslCertificateType).toBe("Wildcard");
-  });
-});
+    const apis = manifest['apis'] as {
+      custom: { endpoint: { uri: string; sslCertificateType: string } }
+    }
+    expect(apis.custom.endpoint.uri).toBe(
+      'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa',
+    )
+    expect(apis.custom.endpoint.sslCertificateType).toBe('Wildcard')
+  })
+})
 
-describe.each(["es-ES", "es-MX", "es-US", "en-US"])(
-  "interaction model %s",
+describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
+  'interaction model %s',
   (locale) => {
     const model = readJson<InteractionModel>(
-      `interactionModels/custom/${locale}.json`
-    ).interactionModel.languageModel;
+      `interactionModels/custom/${locale}.json`,
+    ).interactionModel.languageModel
 
-    it("uses the expected invocation name and no dead closed slot types", () => {
-      expect(model.invocationName).toBe(locale === "en-US" ? "my agent" : "mi agente");
-      expect(model.types).toEqual([]);
-    });
+    it('uses the expected invocation name and no dead closed slot types', () => {
+      expect(model.invocationName).toBe(
+        locale === 'en-US' ? 'my agent' : 'mi agente',
+      )
+      expect(model.types).toEqual([])
+    })
 
-    it("declares every custom and built-in intent", () => {
-      const names = new Set(model.intents.map((intent) => intent.name));
+    it('declares every custom and built-in intent', () => {
+      const names = new Set(model.intents.map((intent) => intent.name))
       for (const name of [
-        "AskAgentIntent",
-        "SwitchContextIntent",
-        "NewConversationIntent",
-        "StatusIntent",
-        "ResultIntent",
-        "CancelIntent",
-        "ConfirmPinIntent",
-        "AMAZON.HelpIntent",
-        "AMAZON.StopIntent",
-        "AMAZON.CancelIntent",
-        "AMAZON.FallbackIntent",
+        'AskAgentIntent',
+        'SwitchContextIntent',
+        'NewConversationIntent',
+        'StatusIntent',
+        'ResultIntent',
+        'CancelIntent',
+        'ConfirmPinIntent',
+        'AMAZON.HelpIntent',
+        'AMAZON.StopIntent',
+        'AMAZON.CancelIntent',
+        'AMAZON.FallbackIntent',
       ]) {
-        expect(names.has(name), `missing ${name}`).toBe(true);
+        expect(names.has(name), `missing ${name}`).toBe(true)
       }
-    });
+    })
 
-    it("has no slot-level samples anywhere (no dialog model)", () => {
+    it('has no slot-level samples anywhere (no dialog model)', () => {
       for (const intent of model.intents) {
         for (const slot of intent.slots ?? []) {
           expect(
             slot.samples,
-            `${intent.name}.${slot.name} must not declare samples`
-          ).toBeUndefined();
+            `${intent.name}.${slot.name} must not declare samples`,
+          ).toBeUndefined()
         }
       }
-    });
+    })
 
-    it("declares single SearchQuery slots for open-ended intents", () => {
-      const ask = model.intents.find((intent) => intent.name === "AskAgentIntent");
-      expect(ask?.slots).toEqual([{ name: "query", type: "AMAZON.SearchQuery" }]);
-      expect(ask?.samples?.length).toBeGreaterThan(0);
+    it('declares single SearchQuery slots for open-ended intents', () => {
+      const ask = model.intents.find(
+        (intent) => intent.name === 'AskAgentIntent',
+      )
+      expect(ask?.slots).toEqual([
+        { name: 'query', type: 'AMAZON.SearchQuery' },
+      ])
+      expect(ask?.samples?.length).toBeGreaterThan(0)
 
       const context = model.intents.find(
-        (intent) => intent.name === "SwitchContextIntent"
-      );
+        (intent) => intent.name === 'SwitchContextIntent',
+      )
       expect(context?.slots).toEqual([
-        { name: "target", type: "AMAZON.SearchQuery" },
-      ]);
-      expect(context?.samples?.length).toBeGreaterThan(0);
-    });
+        { name: 'target', type: 'AMAZON.SearchQuery' },
+      ])
+      expect(context?.samples?.length).toBeGreaterThan(0)
+    })
 
-    it("never combines AMAZON.SearchQuery with another slot in a sample", () => {
+    it('never combines AMAZON.SearchQuery with another slot in a sample', () => {
       for (const intent of model.intents) {
         const phraseSlots = (intent.slots ?? []).filter(
-          (slot) => slot.type === "AMAZON.SearchQuery"
-        );
+          (slot) => slot.type === 'AMAZON.SearchQuery',
+        )
         if (phraseSlots.length === 0) {
-          continue;
+          continue
         }
         expect(
           phraseSlots,
-          `${intent.name} must have exactly one SearchQuery slot`
-        ).toHaveLength(1);
+          `${intent.name} must have exactly one SearchQuery slot`,
+        ).toHaveLength(1)
         expect(
           intent.slots,
-          `${intent.name} must not mix SearchQuery with other slots`
-        ).toHaveLength(1);
+          `${intent.name} must not mix SearchQuery with other slots`,
+        ).toHaveLength(1)
 
         for (const sample of intent.samples ?? []) {
           const slotNames = [...sample.matchAll(/\{([^}]+)\}/g)].map(
-            (match) => match[1]
-          );
+            (match) => match[1],
+          )
           expect(
             slotNames,
-            `sample "${sample}" in "${intent.name}" mixes SearchQuery with another slot`
-          ).toEqual([phraseSlots[0]!.name]);
+            `sample "${sample}" in "${intent.name}" mixes SearchQuery with another slot`,
+          ).toEqual([phraseSlots[0]!.name])
         }
       }
-    });
+    })
 
-    it("wraps every AMAZON.SearchQuery sample in a carrier phrase", () => {
+    it('wraps every AMAZON.SearchQuery sample in a carrier phrase', () => {
       for (const intent of model.intents) {
         const phraseSlots = (intent.slots ?? []).filter(
-          (slot) => slot.type === "AMAZON.SearchQuery"
-        );
+          (slot) => slot.type === 'AMAZON.SearchQuery',
+        )
         if (phraseSlots.length === 0) {
-          continue;
+          continue
         }
-        const slotName = phraseSlots[0]!.name;
+        const slotName = phraseSlots[0]!.name
         for (const sample of intent.samples ?? []) {
-          expect(sample).toContain(`{${slotName}}`);
-          const firstToken = sample.split(/\s+/)[0];
-          expect(firstToken).not.toBe(`{${slotName}}`);
+          expect(sample).toContain(`{${slotName}}`)
+          const firstToken = sample.split(/\s+/)[0]
+          expect(firstToken).not.toBe(`{${slotName}}`)
           const carrier = sample
-            .replaceAll(`{${slotName}}`, " ")
-            .replace(/[^\p{L}\p{N}\s]/gu, " ")
-            .trim();
+            .replaceAll(`{${slotName}}`, ' ')
+            .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+            .trim()
           expect(
             carrier.length,
-            `sample "${sample}" has no carrier phrase`
-          ).toBeGreaterThan(0);
+            `sample "${sample}" has no carrier phrase`,
+          ).toBeGreaterThan(0)
         }
       }
-    });
+    })
 
-    it("uses a four-digit PIN slot for ConfirmPinIntent", () => {
-      const intent = model.intents.find((entry) => entry.name === "ConfirmPinIntent");
+    it('uses a four-digit PIN slot for ConfirmPinIntent', () => {
+      const intent = model.intents.find(
+        (entry) => entry.name === 'ConfirmPinIntent',
+      )
       expect(intent?.slots).toEqual([
-        { name: "pin", type: "AMAZON.FOUR_DIGIT_NUMBER" },
-      ]);
-    });
+        { name: 'pin', type: 'AMAZON.FOUR_DIGIT_NUMBER' },
+      ])
+    })
 
-    it("declares one-shot friendly status and result utterances", () => {
-      const status = model.intents.find((entry) => entry.name === "StatusIntent");
-      const result = model.intents.find((entry) => entry.name === "ResultIntent");
+    it('declares one-shot friendly status and result utterances', () => {
+      const status = model.intents.find(
+        (entry) => entry.name === 'StatusIntent',
+      )
+      const result = model.intents.find(
+        (entry) => entry.name === 'ResultIntent',
+      )
       expect(status?.samples).toContain(
-        locale === "en-US" ? "what happened with the task" : "qué pasó con la tarea"
-      );
+        locale === 'en-US'
+          ? 'what happened with the task'
+          : 'qué pasó con la tarea',
+      )
       expect(result?.samples).toContain(
-        locale === "en-US" ? "what was the answer" : "qué dijo"
-      );
-    });
+        locale === 'en-US' ? 'what was the answer' : 'qué dijo',
+      )
+    })
 
-    it("declares natural samples for NewConversationIntent", () => {
-      const intent = model.intents.find((entry) => entry.name === "NewConversationIntent");
-      expect(intent?.slots).toBeUndefined();
-      expect(intent?.samples).toHaveLength(4);
-    });
-  }
-);
+    it('declares natural samples for NewConversationIntent', () => {
+      const intent = model.intents.find(
+        (entry) => entry.name === 'NewConversationIntent',
+      )
+      expect(intent?.slots).toBeUndefined()
+      expect(intent?.samples).toHaveLength(4)
+    })
+  },
+)

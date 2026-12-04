@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   AlexaEndpointUrlSchema,
   BridgeConfigSchema,
@@ -17,355 +17,372 @@ import {
   SESSIONS_TTL_MAX_MS,
   SupportedLocaleSchema,
   speechLanguage,
-} from "../src/index.js";
-import { baseConfigInput } from "./helpers.js";
+} from '../src/index.js'
+import { baseConfigInput } from './helpers.js'
 
-const tempDirs: string[] = [];
+const tempDirs: string[] = []
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "aaa-config-"));
-  tempDirs.push(dir);
-  return dir;
+  const dir = mkdtempSync(join(tmpdir(), 'aaa-config-'))
+  tempDirs.push(dir)
+  return dir
 }
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true })
   }
-});
+})
 
 function writeConfig(input: unknown): string {
-  const path = join(tempDir(), "config.json");
-  writeFileSync(path, JSON.stringify(input));
-  return path;
+  const path = join(tempDir(), 'config.json')
+  writeFileSync(path, JSON.stringify(input))
+  return path
 }
 
-describe("BridgeConfigSchema", () => {
-  it("applies documented defaults", () => {
-    const config = parseConfig(baseConfigInput(), {});
-    expect(config.server).toEqual({ host: "127.0.0.1", port: 3456 });
-    expect(config.localApi.enabled).toBe(true);
-    expect(config.alexa.defaultLocale).toBe("es-ES");
-    expect(config.alexa.syncBudgetMs).toBe(5000);
-    expect(config.alexa.devBypassSignature).toBe(false);
-    expect(config.defaults.securityMode).toBe("read-only");
-    expect(config.defaults.jobTimeoutMs).toBe(300000);
-    expect(config.voice.maxSpokenChars).toBe(600);
-    expect(config.voice.maxSentences).toBe(3);
-    expect(config.sessions.resetOnLaunch).toBe(false);
-    expect(config.sessions.ttlMs).toBe(0);
+describe('BridgeConfigSchema', () => {
+  it('applies documented defaults', () => {
+    const config = parseConfig(baseConfigInput(), {})
+    expect(config.server).toEqual({ host: '127.0.0.1', port: 3456 })
+    expect(config.localApi.enabled).toBe(true)
+    expect(config.alexa.defaultLocale).toBe('es-ES')
+    expect(config.alexa.syncBudgetMs).toBe(5000)
+    expect(config.alexa.devBypassSignature).toBe(false)
+    expect(config.defaults.securityMode).toBe('read-only')
+    expect(config.defaults.jobTimeoutMs).toBe(300000)
+    expect(config.voice.maxSpokenChars).toBe(600)
+    expect(config.voice.maxSentences).toBe(3)
+    expect(config.sessions.resetOnLaunch).toBe(false)
+    expect(config.sessions.ttlMs).toBe(0)
     expect(config.security).toEqual({
       approvalTtlMs: 180000,
       maxPinAttempts: 3,
       lockoutDurationMs: 300000,
-    });
+    })
     expect(config.alexa.progressiveResponse).toEqual({
       enabled: true,
       delayMs: 1200,
       timeoutMs: 1500,
-    });
+    })
     expect(config.voice.llmSummarizer).toEqual({
       enabled: false,
-      baseUrl: "https://api.openai.com/v1",
-      apiKeyEnv: "OPENAI_API_KEY",
-      model: "gpt-4o-mini",
+      baseUrl: 'https://api.openai.com/v1',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      model: 'gpt-4o-mini',
       timeoutMs: 1500,
       minCharsForLlm: 240,
-    });
-  });
+    })
+  })
 
-  it("requires pinHash and pinSalt to be configured together", () => {
-    const hashOnly = baseConfigInput();
-    hashOnly["security"] = { pinHash: "a".repeat(64) };
-    expect(BridgeConfigSchema.safeParse(hashOnly).success).toBe(false);
+  it('requires pinHash and pinSalt to be configured together', () => {
+    const hashOnly = baseConfigInput()
+    hashOnly['security'] = { pinHash: 'a'.repeat(64) }
+    expect(BridgeConfigSchema.safeParse(hashOnly).success).toBe(false)
 
-    const saltOnly = baseConfigInput();
-    saltOnly["security"] = { pinSalt: "b".repeat(32) };
-    expect(BridgeConfigSchema.safeParse(saltOnly).success).toBe(false);
+    const saltOnly = baseConfigInput()
+    saltOnly['security'] = { pinSalt: 'b'.repeat(32) }
+    expect(BridgeConfigSchema.safeParse(saltOnly).success).toBe(false)
 
-    const both = baseConfigInput();
-    both["security"] = { pinHash: "a".repeat(64), pinSalt: "b".repeat(32) };
-    expect(BridgeConfigSchema.safeParse(both).success).toBe(true);
-  });
+    const both = baseConfigInput()
+    both['security'] = { pinHash: 'a'.repeat(64), pinSalt: 'b'.repeat(32) }
+    expect(BridgeConfigSchema.safeParse(both).success).toBe(true)
+  })
 
-  it("validates PIN hash/salt shapes and security bounds", () => {
-    const badHash = baseConfigInput();
-    badHash["security"] = { pinHash: "xyz", pinSalt: "b".repeat(32) };
-    expect(BridgeConfigSchema.safeParse(badHash).success).toBe(false);
+  it('validates PIN hash/salt shapes and security bounds', () => {
+    const badHash = baseConfigInput()
+    badHash['security'] = { pinHash: 'xyz', pinSalt: 'b'.repeat(32) }
+    expect(BridgeConfigSchema.safeParse(badHash).success).toBe(false)
 
-    const tooShortTtl = baseConfigInput();
-    tooShortTtl["security"] = { approvalTtlMs: 1000 };
-    expect(BridgeConfigSchema.safeParse(tooShortTtl).success).toBe(false);
+    const tooShortTtl = baseConfigInput()
+    tooShortTtl['security'] = { approvalTtlMs: 1000 }
+    expect(BridgeConfigSchema.safeParse(tooShortTtl).success).toBe(false)
 
-    const tooManyAttempts = baseConfigInput();
-    tooManyAttempts["security"] = { maxPinAttempts: 11 };
-    expect(BridgeConfigSchema.safeParse(tooManyAttempts).success).toBe(false);
-  });
+    const tooManyAttempts = baseConfigInput()
+    tooManyAttempts['security'] = { maxPinAttempts: 11 }
+    expect(BridgeConfigSchema.safeParse(tooManyAttempts).success).toBe(false)
+  })
 
-  it("accepts the Phase 2 progressive response and LLM summarizer settings", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["progressiveResponse"] = {
+  it('accepts the Phase 2 progressive response and LLM summarizer settings', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['progressiveResponse'] = {
       enabled: false,
       delayMs: 500,
       timeoutMs: 800,
-    };
-    (input["voice"] as Record<string, unknown>) = {
+    }
+    ;(input['voice'] as Record<string, unknown>) = {
       llmSummarizer: {
         enabled: true,
-        baseUrl: "http://127.0.0.1:11434/v1",
-        apiKeyEnv: "OLLAMA_API_KEY",
-        model: "llama3.2",
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        apiKeyEnv: 'OLLAMA_API_KEY',
+        model: 'llama3.2',
         timeoutMs: 900,
         minCharsForLlm: 300,
       },
-    };
-    const parsed = parseConfig(input, {});
-    expect(parsed.alexa.progressiveResponse.enabled).toBe(false);
-    expect(parsed.voice.llmSummarizer.enabled).toBe(true);
-    expect(parsed.voice.llmSummarizer.model).toBe("llama3.2");
-    expect(parsed.voice.llmSummarizer.minCharsForLlm).toBe(300);
-  });
+    }
+    const parsed = parseConfig(input, {})
+    expect(parsed.alexa.progressiveResponse.enabled).toBe(false)
+    expect(parsed.voice.llmSummarizer.enabled).toBe(true)
+    expect(parsed.voice.llmSummarizer.model).toBe('llama3.2')
+    expect(parsed.voice.llmSummarizer.minCharsForLlm).toBe(300)
+  })
 
-  it("accepts es-US as a first-class locale and maps speech language", () => {
-    expect(SupportedLocaleSchema.parse("es-US")).toBe("es-US");
-    expect(SupportedLocaleSchema.safeParse("es-AR").success).toBe(false);
-    expect(speechLanguage("es-US")).toBe("es-US");
-    expect(speechLanguage("es_us")).toBe("es-US");
-    expect(speechLanguage("es-AR")).toBe("es-ES");
-  });
+  it('accepts es-US as a first-class locale and maps speech language', () => {
+    expect(SupportedLocaleSchema.parse('es-US')).toBe('es-US')
+    expect(SupportedLocaleSchema.safeParse('es-AR').success).toBe(false)
+    expect(speechLanguage('es-US')).toBe('es-US')
+    expect(speechLanguage('es_us')).toBe('es-US')
+    expect(speechLanguage('es-AR')).toBe('es-ES')
+  })
 
-  it("rejects unknown driver kinds", () => {
-    const input = baseConfigInput();
-    (input["agents"] as Record<string, Record<string, unknown>>)["future"] = {
-      driver: "unknown-agent",
-      displayName: "Future",
-    };
-    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
-  });
+  it('rejects unknown driver kinds', () => {
+    const input = baseConfigInput()
+    ;(input['agents'] as Record<string, Record<string, unknown>>)['future'] = {
+      driver: 'unknown-agent',
+      displayName: 'Future',
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
 
-  it("validates session TTL bounds and defaults fail-safe", () => {
-    const negative = baseConfigInput();
-    negative["sessions"] = { ttlMs: -1 };
-    expect(BridgeConfigSchema.safeParse(negative).success).toBe(false);
+  it('validates session TTL bounds and defaults fail-safe', () => {
+    const negative = baseConfigInput()
+    negative['sessions'] = { ttlMs: -1 }
+    expect(BridgeConfigSchema.safeParse(negative).success).toBe(false)
 
-    const tooLong = baseConfigInput();
-    tooLong["sessions"] = { ttlMs: SESSIONS_TTL_MAX_MS + 1 };
-    expect(BridgeConfigSchema.safeParse(tooLong).success).toBe(false);
+    const tooLong = baseConfigInput()
+    tooLong['sessions'] = { ttlMs: SESSIONS_TTL_MAX_MS + 1 }
+    expect(BridgeConfigSchema.safeParse(tooLong).success).toBe(false)
 
-    const fractional = baseConfigInput();
-    fractional["sessions"] = { ttlMs: 1.5 };
-    expect(BridgeConfigSchema.safeParse(fractional).success).toBe(false);
+    const fractional = baseConfigInput()
+    fractional['sessions'] = { ttlMs: 1.5 }
+    expect(BridgeConfigSchema.safeParse(fractional).success).toBe(false)
 
-    const custom = baseConfigInput();
-    custom["sessions"] = { resetOnLaunch: false, ttlMs: 60_000 };
-    const parsed = parseConfig(custom, {});
-    expect(parsed.sessions).toEqual({ resetOnLaunch: false, ttlMs: 60_000 });
-  });
+    const custom = baseConfigInput()
+    custom['sessions'] = { resetOnLaunch: false, ttlMs: 60_000 }
+    const parsed = parseConfig(custom, {})
+    expect(parsed.sessions).toEqual({ resetOnLaunch: false, ttlMs: 60_000 })
+  })
 
-  it("rejects an empty allowedUserIds list (fail-closed)", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["allowedUserIds"] = [];
-    const result = BridgeConfigSchema.safeParse(input);
-    expect(result.success).toBe(false);
-  });
+  it('rejects an empty allowedUserIds list (fail-closed)', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['allowedUserIds'] = []
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+  })
 
-  it("rejects an empty applicationId (fail-closed)", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["applicationId"] = "   ";
-    const result = BridgeConfigSchema.safeParse(input);
-    expect(result.success).toBe(false);
-  });
+  it('rejects an empty applicationId (fail-closed)', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['applicationId'] = '   '
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+  })
 
-  it("rejects non-loopback localApi.host", () => {
-    const input = baseConfigInput();
-    (input["localApi"] as Record<string, unknown>)["host"] = "0.0.0.0";
-    const result = BridgeConfigSchema.safeParse(input);
-    expect(result.success).toBe(false);
-  });
+  it('rejects non-loopback localApi.host', () => {
+    const input = baseConfigInput()
+    ;(input['localApi'] as Record<string, unknown>)['host'] = '0.0.0.0'
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+  })
 
-  it("rejects localApi.port equal to server.port", () => {
-    const input = baseConfigInput();
-    (input["localApi"] as Record<string, unknown>)["port"] = 3456;
-    const result = BridgeConfigSchema.safeParse(input);
-    expect(result.success).toBe(false);
-  });
+  it('rejects localApi.port equal to server.port', () => {
+    const input = baseConfigInput()
+    ;(input['localApi'] as Record<string, unknown>)['port'] = 3456
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+  })
 
-  it("rejects unknown default agent/workspace references", () => {
-    const badAgent = baseConfigInput();
-    (badAgent["defaults"] as Record<string, unknown>) = { agentId: "missing" };
-    expect(BridgeConfigSchema.safeParse(badAgent).success).toBe(false);
+  it('rejects unknown default agent/workspace references', () => {
+    const badAgent = baseConfigInput()
+    ;(badAgent['defaults'] as Record<string, unknown>) = { agentId: 'missing' }
+    expect(BridgeConfigSchema.safeParse(badAgent).success).toBe(false)
 
-    const badWorkspace = baseConfigInput();
-    (badWorkspace["defaults"] as Record<string, unknown>) = { workspaceId: "missing" };
-    expect(BridgeConfigSchema.safeParse(badWorkspace).success).toBe(false);
-  });
+    const badWorkspace = baseConfigInput()
+    ;(badWorkspace['defaults'] as Record<string, unknown>) = {
+      workspaceId: 'missing',
+    }
+    expect(BridgeConfigSchema.safeParse(badWorkspace).success).toBe(false)
+  })
 
-  it("rejects workspace references to unknown agents", () => {
-    const input = baseConfigInput();
-    (input["workspaces"] as Record<string, unknown>) = {
+  it('rejects workspace references to unknown agents', () => {
+    const input = baseConfigInput()
+    ;(input['workspaces'] as Record<string, unknown>) = {
       repo: {
-        path: "/tmp/repo",
-        displayName: "Repo",
-        defaultAgentId: "missing",
-        securityModeOverrides: { ghost: "auto" },
+        path: '/tmp/repo',
+        displayName: 'Repo',
+        defaultAgentId: 'missing',
+        securityModeOverrides: { ghost: 'auto' },
       },
-    };
-    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
-  });
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
 
-  it("rejects syncBudgetMs outside 1000..6500", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["syncBudgetMs"] = 8000;
-    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
-  });
+  it('rejects syncBudgetMs outside 1000..6500', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['syncBudgetMs'] = 8000
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
 
-  it("keeps version-1 configs without new Alexa fields valid", () => {
-    const config = parseConfig(baseConfigInput(), {});
-    expect(config.alexa.enabledLocales).toBeUndefined();
-    expect(config.alexa.invocationNames).toEqual({});
-    expect(enabledLocalesOf(config)).toEqual(["es-ES"]);
-    expect(invocationNameOf(config, "es-ES")).toBe("mi agente");
-    expect(invocationNameOf(config, "en-US")).toBe("my agent");
-  });
+  it('keeps version-1 configs without new Alexa fields valid', () => {
+    const config = parseConfig(baseConfigInput(), {})
+    expect(config.alexa.enabledLocales).toBeUndefined()
+    expect(config.alexa.invocationNames).toEqual({})
+    expect(enabledLocalesOf(config)).toEqual(['es-ES'])
+    expect(invocationNameOf(config, 'es-ES')).toBe('mi agente')
+    expect(invocationNameOf(config, 'en-US')).toBe('my agent')
+  })
 
-  it("resolves enabled locales and invocation overrides", () => {
-    const input = baseConfigInput();
-    const alexa = input["alexa"] as Record<string, unknown>;
-    alexa["defaultLocale"] = "en-US";
-    alexa["enabledLocales"] = ["en-US", "es-ES"];
-    alexa["invocationNames"] = { "en-US": "my coding agent" };
-    const config = parseConfig(input, {});
-    expect(enabledLocalesOf(config)).toEqual(["en-US", "es-ES"]);
-    expect(invocationNameOf(config, "en-US")).toBe("my coding agent");
-    expect(invocationNameOf(config, "es-ES")).toBe("mi agente");
-  });
+  it('resolves enabled locales and invocation overrides', () => {
+    const input = baseConfigInput()
+    const alexa = input['alexa'] as Record<string, unknown>
+    alexa['defaultLocale'] = 'en-US'
+    alexa['enabledLocales'] = ['en-US', 'es-ES']
+    alexa['invocationNames'] = { 'en-US': 'my coding agent' }
+    const config = parseConfig(input, {})
+    expect(enabledLocalesOf(config)).toEqual(['en-US', 'es-ES'])
+    expect(invocationNameOf(config, 'en-US')).toBe('my coding agent')
+    expect(invocationNameOf(config, 'es-ES')).toBe('mi agente')
+  })
 
-  it("rejects duplicate enabled locales and a default outside the list", () => {
-    const duplicate = baseConfigInput();
-    (duplicate["alexa"] as Record<string, unknown>)["enabledLocales"] = [
-      "en-US",
-      "en-US",
-    ];
-    expect(BridgeConfigSchema.safeParse(duplicate).success).toBe(false);
+  it('rejects duplicate enabled locales and a default outside the list', () => {
+    const duplicate = baseConfigInput()
+    ;(duplicate['alexa'] as Record<string, unknown>)['enabledLocales'] = [
+      'en-US',
+      'en-US',
+    ]
+    expect(BridgeConfigSchema.safeParse(duplicate).success).toBe(false)
 
-    const outside = baseConfigInput();
-    (outside["alexa"] as Record<string, unknown>)["enabledLocales"] = ["en-US"];
-    expect(BridgeConfigSchema.safeParse(outside).success).toBe(false);
-  });
+    const outside = baseConfigInput()
+    ;(outside['alexa'] as Record<string, unknown>)['enabledLocales'] = ['en-US']
+    expect(BridgeConfigSchema.safeParse(outside).success).toBe(false)
+  })
 
-  it("rejects invocation overrides for disabled locales", () => {
-    const input = baseConfigInput();
-    const alexa = input["alexa"] as Record<string, unknown>;
-    alexa["enabledLocales"] = ["es-ES"];
-    alexa["invocationNames"] = { "en-US": "my agent" };
-    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
+  it('rejects invocation overrides for disabled locales', () => {
+    const input = baseConfigInput()
+    const alexa = input['alexa'] as Record<string, unknown>
+    alexa['enabledLocales'] = ['es-ES']
+    alexa['invocationNames'] = { 'en-US': 'my agent' }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
 
-    const legacy = baseConfigInput();
-    (legacy["alexa"] as Record<string, unknown>)["invocationNames"] = {
-      "en-US": "my agent",
-    };
-    expect(BridgeConfigSchema.safeParse(legacy).success).toBe(false);
-  });
+    const legacy = baseConfigInput()
+    ;(legacy['alexa'] as Record<string, unknown>)['invocationNames'] = {
+      'en-US': 'my agent',
+    }
+    expect(BridgeConfigSchema.safeParse(legacy).success).toBe(false)
+  })
 
-  it("accepts valid invocation names and rejects unsafe ones", () => {
-    for (const value of ["mi agente", "my agent", "mi equipo de código", "my dog's agent"]) {
-      const result = InvocationNameSchema.safeParse(value);
-      expect(result.success, value).toBe(true);
+  it('accepts valid invocation names and rejects unsafe ones', () => {
+    for (const value of [
+      'mi agente',
+      'my agent',
+      'mi equipo de código',
+      "my dog's agent",
+    ]) {
+      const result = InvocationNameSchema.safeParse(value)
+      expect(result.success, value).toBe(true)
     }
     for (const value of [
-      "agente",
-      "alexa assistant",
-      "my echo",
-      "my agent 2",
-      "my/agent",
-      "my agent!",
-      "de agente",
+      'agente',
+      'alexa assistant',
+      'my echo',
+      'my agent 2',
+      'my/agent',
+      'my agent!',
+      'de agente',
       "my 'agent",
     ]) {
       expect(
         InvocationNameSchema.safeParse(value).success,
-        `${value} should be rejected`
-      ).toBe(false);
+        `${value} should be rejected`,
+      ).toBe(false)
     }
     expect(
-      InvocationNamesSchema.safeParse({ "es-ES": "mi dog's agente" }).success
-    ).toBe(false);
+      InvocationNamesSchema.safeParse({ 'es-ES': "mi dog's agente" }).success,
+    ).toBe(false)
     expect(
-      InvocationNamesSchema.safeParse({ "en-US": "my dog's agent" }).success
-    ).toBe(true);
-    expect(InvocationNameSchema.parse("  MI   Agente  ")).toBe("mi agente");
-  });
+      InvocationNamesSchema.safeParse({ 'en-US': "my dog's agent" }).success,
+    ).toBe(true)
+    expect(InvocationNameSchema.parse('  MI   Agente  ')).toBe('mi agente')
+  })
 
-  it("accepts only HTTPS /alexa endpoint URLs", () => {
-    expect(AlexaEndpointUrlSchema.safeParse("https://example.test/alexa").success).toBe(
-      true
-    );
-    expect(AlexaEndpointUrlSchema.safeParse("https://example.test/alexa/").success).toBe(
-      true
-    );
+  it('accepts only HTTPS /alexa endpoint URLs', () => {
+    expect(
+      AlexaEndpointUrlSchema.safeParse('https://example.test/alexa').success,
+    ).toBe(true)
+    expect(
+      AlexaEndpointUrlSchema.safeParse('https://example.test/alexa/').success,
+    ).toBe(true)
     for (const value of [
-      "http://example.test/alexa",
-      "https://user:pass@example.test/alexa",
-      "https://example.test/alexa?x=1",
-      "https://example.test/alexa#fragment",
-      "https://example.test/other",
+      'http://example.test/alexa',
+      'https://user:pass@example.test/alexa',
+      'https://example.test/alexa?x=1',
+      'https://example.test/alexa#fragment',
+      'https://example.test/other',
     ]) {
-      expect(AlexaEndpointUrlSchema.safeParse(value).success, value).toBe(false);
+      expect(AlexaEndpointUrlSchema.safeParse(value).success, value).toBe(false)
     }
-  });
-});
+  })
+})
 
-describe("loadConfig", () => {
-  it("loads a valid file and expands the DB home path", () => {
-    const path = writeConfig(baseConfigInput());
-    const config = loadConfig({ path, env: {} });
-    expect(config.storage.dbPath.startsWith("~")).toBe(false);
-    expect(config.storage.dbPath.endsWith(join(".any-agent-alexa", "bridge.db"))).toBe(true);
-  });
-
-  it("fails closed when the file is missing", () => {
-    expect(() => loadConfig({ path: join(tempDir(), "missing.json"), env: {} })).toThrowError(
-      ConfigError
-    );
-    try {
-      loadConfig({ path: join(tempDir(), "missing.json"), env: {} });
-    } catch (error) {
-      expect((error as ConfigError).code).toBe("CONFIG_NOT_FOUND");
-    }
-  });
-
-  it("rejects devBypassSignature in production", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["devBypassSignature"] = true;
-    const path = writeConfig(input);
-    try {
-      loadConfig({ path, env: { NODE_ENV: "production" } });
-      expect.unreachable("expected production bypass to fail");
-    } catch (error) {
-      expect((error as ConfigError).code).toBe("CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD");
-    }
-  });
-
-  it("allows devBypassSignature only outside production", () => {
-    const input = baseConfigInput();
-    (input["alexa"] as Record<string, unknown>)["devBypassSignature"] = true;
-    const path = writeConfig(input);
-    const config = loadConfig({ path, env: {} });
-    expect(config.alexa.devBypassSignature).toBe(true);
-  });
-});
-
-describe("config paths", () => {
-  it("resolves explicit > env > default", () => {
-    expect(resolveConfigPath("/tmp/explicit.json", {})).toBe("/tmp/explicit.json");
+describe('loadConfig', () => {
+  it('loads a valid file and expands the DB home path', () => {
+    const path = writeConfig(baseConfigInput())
+    const config = loadConfig({ path, env: {} })
+    expect(config.storage.dbPath.startsWith('~')).toBe(false)
     expect(
-      resolveConfigPath(undefined, { ANY_AGENT_ALEXA_CONFIG: "/tmp/from-env.json" })
-    ).toBe("/tmp/from-env.json");
-    expect(resolveConfigPath(undefined, {})).toBe(expandHome("~/.any-agent-alexa/config.json"));
-  });
+      config.storage.dbPath.endsWith(join('.any-agent-alexa', 'bridge.db')),
+    ).toBe(true)
+  })
 
-  it("expands ~", () => {
-    expect(expandHome("~")).not.toBe("~");
-    expect(expandHome("~/foo")).not.toContain("~");
-  });
-});
+  it('fails closed when the file is missing', () => {
+    expect(() =>
+      loadConfig({ path: join(tempDir(), 'missing.json'), env: {} }),
+    ).toThrowError(ConfigError)
+    try {
+      loadConfig({ path: join(tempDir(), 'missing.json'), env: {} })
+    } catch (error) {
+      expect((error as ConfigError).code).toBe('CONFIG_NOT_FOUND')
+    }
+  })
+
+  it('rejects devBypassSignature in production', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['devBypassSignature'] = true
+    const path = writeConfig(input)
+    try {
+      loadConfig({ path, env: { NODE_ENV: 'production' } })
+      expect.unreachable('expected production bypass to fail')
+    } catch (error) {
+      expect((error as ConfigError).code).toBe(
+        'CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD',
+      )
+    }
+  })
+
+  it('allows devBypassSignature only outside production', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['devBypassSignature'] = true
+    const path = writeConfig(input)
+    const config = loadConfig({ path, env: {} })
+    expect(config.alexa.devBypassSignature).toBe(true)
+  })
+})
+
+describe('config paths', () => {
+  it('resolves explicit > env > default', () => {
+    expect(resolveConfigPath('/tmp/explicit.json', {})).toBe(
+      '/tmp/explicit.json',
+    )
+    expect(
+      resolveConfigPath(undefined, {
+        ANY_AGENT_ALEXA_CONFIG: '/tmp/from-env.json',
+      }),
+    ).toBe('/tmp/from-env.json')
+    expect(resolveConfigPath(undefined, {})).toBe(
+      expandHome('~/.any-agent-alexa/config.json'),
+    )
+  })
+
+  it('expands ~', () => {
+    expect(expandHome('~')).not.toBe('~')
+    expect(expandHome('~/foo')).not.toContain('~')
+  })
+})

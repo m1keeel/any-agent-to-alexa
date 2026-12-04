@@ -1,7 +1,7 @@
 {
   "name": "@any-agent-alexa/drivers",
   "version": "0.1.0",
-  "description": "Agent drivers (claude-code, acp, opencode, generic-cli) for any-agent-to-alexa",
+  "description": "Agent drivers (acp, claude-code, codex, hermes, opencode, http-agent, generic-cli) for any-agent-to-alexa",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

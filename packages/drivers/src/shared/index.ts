@@ -6,5 +6,5 @@ export {
   tail,
   terminateChild,
   type TerminateOptions,
-} from "./process.js";
-export { rejectLegacyPauseOnWriteKey } from "./legacy-config.js";
+} from './process.js'
+export { rejectLegacyPauseOnWriteKey } from './legacy-config.js'

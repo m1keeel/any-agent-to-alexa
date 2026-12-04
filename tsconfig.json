@@ -1,10 +1,10 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/core" },
-    { "path": "./packages/drivers" },
-    { "path": "./packages/alexa-skill" },
-    { "path": "./packages/bridge-server" },
-    { "path": "./packages/cli" }
+    { "path": "./packages/core/tsconfig.build.json" },
+    { "path": "./packages/drivers/tsconfig.build.json" },
+    { "path": "./packages/alexa-skill/tsconfig.build.json" },
+    { "path": "./packages/bridge-server/tsconfig.build.json" },
+    { "path": "./packages/cli/tsconfig.build.json" }
   ]
 }

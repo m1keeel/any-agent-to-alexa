@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { z } from "zod";
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { z } from 'zod'
 import {
   DriverError,
   type AgentCapabilities,
@@ -9,117 +9,124 @@ import {
   type NormalizedEvent,
   type RunHandle,
   type RunInput,
-} from "@any-agent-alexa/core";
+} from '@any-agent-alexa/core'
 import {
   buildSpawnEnv,
   ensureWorkspaceDirectory,
   tail,
   terminateChild,
-} from "../shared/index.js";
+} from '../shared/index.js'
 
 export const CodexConfigSchema = z.object({
-  command: z.string().min(1).default("codex"),
+  command: z.string().min(1).default('codex'),
   model: z.string().min(1).optional(),
   profile: z.string().min(1).optional(),
   /** Sandbox mode used when securityMode is "auto" or approved "confirm-write". */
   writeSandbox: z
-    .enum(["workspace-write", "danger-full-access"])
-    .default("workspace-write"),
-  /** Pass --skip-git-repo-check so non-git workspaces do not fail. Default true. */
+    .enum(['workspace-write', 'danger-full-access'])
+    .default('workspace-write'),
+  /** Pass --skip-git-repo-check so non-git workspaces do not fail. */
   skipGitRepoCheck: z.boolean().default(true),
   extraArgs: z.array(z.string()).default([]),
   env: z.record(z.string()).optional(),
-});
+})
 
-export type CodexConfig = z.infer<typeof CodexConfigSchema>;
+export type CodexConfig = z.infer<typeof CodexConfigSchema>
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = Record<string, unknown>
 
 function asRecord(value: unknown): JsonRecord | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
-    : null;
+    : null
 }
 
 function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+  return typeof value === 'string' ? value : undefined
 }
 
 function textFromContent(content: unknown): string {
   if (!Array.isArray(content)) {
-    return "";
+    return ''
   }
-  const parts: string[] = [];
+  const parts: string[] = []
   for (const block of content) {
-    const record = asRecord(block);
+    const record = asRecord(block)
     if (record === null) {
-      continue;
+      continue
     }
     if (
-      (record["type"] === "text" || record["type"] === "output_text") &&
-      typeof record["text"] === "string"
+      (record['type'] === 'text' || record['type'] === 'output_text') &&
+      typeof record['text'] === 'string'
     ) {
-      parts.push(record["text"]);
+      parts.push(record['text'])
     }
   }
-  return parts.join("");
+  return parts.join('')
 }
 
 const UNSAFE_CODEX_SANDBOX_ARGS = new Set([
-  "--sandbox",
-  "-s",
-  "--full-auto",
-  "--dangerously-bypass-approvals-and-sandbox",
-]);
+  '--sandbox',
+  '-s',
+  '--full-auto',
+  '--dangerously-bypass-approvals-and-sandbox',
+])
 
 function isUnsafeReadOnlyCodexArg(arg: string): boolean {
-  const lowered = arg.toLowerCase();
+  const lowered = arg.toLowerCase()
   if (UNSAFE_CODEX_SANDBOX_ARGS.has(lowered)) {
-    return true;
+    return true
   }
   return (
-    lowered.startsWith("--sandbox=") ||
-    lowered.startsWith("-s=") ||
-    lowered.startsWith("--ask-for-approval")
-  );
+    lowered.startsWith('--sandbox=') ||
+    lowered.startsWith('-s=') ||
+    lowered.startsWith('--ask-for-approval')
+  )
 }
 
 /** Builds the exact Codex argv. Prompts are always separate argv entries. */
 export function buildCodexArgs(
-  input: Pick<RunInput, "prompt" | "externalSessionId" | "securityMode">,
-  config: CodexConfig
+  input: Pick<RunInput, 'prompt' | 'externalSessionId' | 'securityMode'>,
+  config: CodexConfig,
 ): string[] {
-  if (input.securityMode === "read-only") {
-    const unsafe = config.extraArgs.find(isUnsafeReadOnlyCodexArg);
+  if (input.securityMode === 'read-only') {
+    const unsafe = config.extraArgs.find(isUnsafeReadOnlyCodexArg)
     if (unsafe !== undefined) {
       throw new DriverError(
-        "CODEX_UNSAFE_EXTRA_ARGS",
-        `Codex extraArgs must not override the read-only sandbox: ${unsafe}`
-      );
+        'CODEX_UNSAFE_EXTRA_ARGS',
+        `Codex extraArgs must not override the read-only sandbox: ${unsafe}`,
+      )
     }
   }
 
   // Extra args deliberately come before the security flags so the configured
   // sandbox always wins even in write-capable modes.
-  const flags: string[] = [...config.extraArgs];
+  const flags: string[] = [...config.extraArgs]
   flags.push(
-    "--sandbox",
-    input.securityMode === "read-only" ? "read-only" : config.writeSandbox
-  );
+    '--sandbox',
+    input.securityMode === 'read-only' ? 'read-only' : config.writeSandbox,
+  )
   if (config.model !== undefined) {
-    flags.push("--model", config.model);
+    flags.push('--model', config.model)
   }
   if (config.profile !== undefined) {
-    flags.push("--profile", config.profile);
+    flags.push('--profile', config.profile)
   }
   if (config.skipGitRepoCheck) {
-    flags.push("--skip-git-repo-check");
+    flags.push('--skip-git-repo-check')
   }
 
   if (input.externalSessionId !== undefined) {
-    return ["exec", "resume", "--json", ...flags, input.externalSessionId, input.prompt];
+    return [
+      'exec',
+      'resume',
+      '--json',
+      ...flags,
+      input.externalSessionId,
+      input.prompt,
+    ]
   }
-  return ["exec", "--json", ...flags, input.prompt];
+  return ['exec', '--json', ...flags, input.prompt]
 }
 
 /**
@@ -127,278 +134,294 @@ export function buildCodexArgs(
  * thread/turn/item stream without ever using a shell.
  */
 export class CodexDriver implements AgentDriver {
-  readonly kind = "codex";
+  readonly kind = 'codex'
   readonly capabilities: AgentCapabilities = {
     streaming: true,
     resumeSession: true,
     cancel: true,
     readOnlyFlag: true,
     approvalGate: false,
-  };
+  }
 
-  async healthcheck(config: Record<string, unknown>): Promise<HealthcheckResult> {
-    const parsed = CodexConfigSchema.safeParse(config);
+  async healthcheck(
+    config: Record<string, unknown>,
+  ): Promise<HealthcheckResult> {
+    const parsed = CodexConfigSchema.safeParse(config)
     if (!parsed.success) {
-      return { ok: false, detail: parsed.error.issues.map((i) => i.message).join("; ") };
+      return {
+        ok: false,
+        detail: parsed.error.issues.map((i) => i.message).join('; '),
+      }
     }
-    const command = parsed.data.command;
+    const command = parsed.data.command
 
     return await new Promise<HealthcheckResult>((resolveResult) => {
-      let settled = false;
-      let stdout = "";
-      let stderr = "";
-      let child;
+      let settled = false
+      let stdout = ''
+      let stderr = ''
+      let child
       try {
-        child = spawn(command, ["--version"], {
+        child = spawn(command, ['--version'], {
           shell: false,
           env: buildSpawnEnv(parsed.data.env),
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
       } catch (error) {
         resolveResult({
           ok: false,
           detail: `Cannot execute "${command}": ${(error as Error).message}`,
-        });
-        return;
+        })
+        return
       }
 
       const finish = (result: HealthcheckResult): void => {
         if (settled) {
-          return;
+          return
         }
-        settled = true;
-        clearTimeout(timer);
-        resolveResult(result);
-      };
+        settled = true
+        clearTimeout(timer)
+        resolveResult(result)
+      }
       const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        finish({ ok: false, detail: "codex --version timed out (3000 ms)" });
-      }, 3000);
-      timer.unref?.();
+        child.kill('SIGKILL')
+        finish({ ok: false, detail: 'codex --version timed out (3000 ms)' })
+      }, 3000)
+      timer.unref?.()
 
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
-      });
-      child.on("error", (error) => {
-        finish({ ok: false, detail: `Cannot execute "${command}": ${error.message}` });
-      });
-      child.on("close", (code) => {
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString('utf8')
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8')
+      })
+      child.on('error', (error) => {
+        finish({
+          ok: false,
+          detail: `Cannot execute "${command}": ${error.message}`,
+        })
+      })
+      child.on('close', (code) => {
         finish(
           code === 0
-            ? { ok: true, detail: stdout.trim() || "codex --version exited 0" }
-            : { ok: false, detail: tail(stderr, 500) || `Exited with code ${String(code)}` }
-        );
-      });
-    });
+            ? { ok: true, detail: stdout.trim() || 'codex --version exited 0' }
+            : {
+                ok: false,
+                detail: tail(stderr, 500) || `Exited with code ${String(code)}`,
+              },
+        )
+      })
+    })
   }
 
   async startRun(
     input: RunInput,
     rawConfig: Record<string, unknown>,
-    emit: (event: NormalizedEvent) => void
+    emit: (event: NormalizedEvent) => void,
   ): Promise<RunHandle> {
-    const config = CodexConfigSchema.parse(rawConfig);
-    ensureWorkspaceDirectory(input.cwd);
+    const config = CodexConfigSchema.parse(rawConfig)
+    ensureWorkspaceDirectory(input.cwd)
 
-    const args = buildCodexArgs(input, config);
+    const args = buildCodexArgs(input, config)
 
-    let child;
+    let child
     try {
       child = spawn(config.command, args, {
         cwd: input.cwd,
         shell: false,
         env: buildSpawnEnv(config.env),
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
     } catch (error) {
       throw new DriverError(
-        "CODEX_START_FAILED",
-        `Failed to spawn "${config.command}": ${(error as Error).message}`
-      );
+        'CODEX_START_FAILED',
+        `Failed to spawn "${config.command}": ${(error as Error).message}`,
+      )
     }
 
-    let settled = false;
-    let cancelled = false;
-    let stderr = "";
-    let lastAgentMessage = "";
+    let settled = false
+    let cancelled = false
+    let stderr = ''
+    let lastAgentMessage = ''
 
     const emitOnce = (event: NormalizedEvent): void => {
       if (!settled && !cancelled) {
-        emit(event);
+        emit(event)
       }
-    };
+    }
     const settle = (): void => {
-      settled = true;
-    };
-
-    const handleItem = (eventType: string, item: JsonRecord): void => {
-      const itemType = asString(item["type"]);
-      if (itemType === "command_execution") {
-        if (eventType === "item.started") {
-          emitOnce({
-            type: "progress",
-            toolName: "bash",
-            summary:
-              typeof item["command"] === "string"
-                ? `Running ${item["command"]}`
-                : "Running command",
-          });
-        }
-        return;
-      }
-
-      if (itemType === "mcp_tool_call" || itemType === "tool_call") {
-        if (
-          eventType === "item.started" ||
-          eventType === "item.updated" ||
-          eventType === "item.completed"
-        ) {
-          const tool = asString(item["tool"]) ?? asString(item["name"]) ?? "tool";
-          emitOnce({
-            type: "progress",
-            toolName: tool,
-            summary: `Using ${tool}`,
-          });
-        }
-        return;
-      }
-
-      if (itemType === "file_change" || itemType === "patch") {
-        if (
-          eventType === "item.started" ||
-          eventType === "item.updated" ||
-          eventType === "item.completed"
-        ) {
-          emitOnce({
-            type: "progress",
-            toolName: "edit",
-            summary: "Editing files",
-          });
-        }
-        return;
-      }
-
-      if (itemType === "agent_message" || itemType === "message") {
-        if (typeof item["text"] === "string" && item["text"].trim() !== "") {
-          lastAgentMessage = item["text"];
-        } else {
-          const contentText = textFromContent(item["content"]);
-          if (contentText.trim() !== "") {
-            lastAgentMessage = contentText;
-          }
-        }
-      }
-    };
-
-    if (child.stdout !== null) {
-      const lines = createInterface({ input: child.stdout });
-      lines.on("line", (line) => {
-        const trimmed = line.trim();
-        if (trimmed === "" || settled || cancelled) {
-          return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(trimmed);
-        } catch {
-          // Non-JSON diagnostics are ignored without crashing the stream.
-          return;
-        }
-        const event = asRecord(parsed);
-        if (event === null) {
-          return;
-        }
-        const type = asString(event["type"]);
-
-        if (type === "thread.started") {
-          const threadId =
-            asString(event["thread_id"]) ?? asString(event["threadId"]);
-          if (threadId !== undefined && threadId !== "") {
-            emitOnce({ type: "session_bound", externalSessionId: threadId });
-          }
-          return;
-        }
-
-        if (type === "item.started" || type === "item.updated" || type === "item.completed") {
-          const item = asRecord(event["item"]);
-          if (item !== null) {
-            handleItem(type, item);
-          }
-          return;
-        }
-
-        if (type === "turn.completed" || type === "thread.completed") {
-          emitOnce({ type: "completed", rawText: lastAgentMessage });
-          settle();
-          return;
-        }
-
-        if (type === "turn.failed" || type === "error") {
-          const errorRecord = asRecord(event["error"]);
-          const message =
-            asString(errorRecord?.["message"]) ??
-            asString(event["message"]) ??
-            "Codex execution failed";
-          emitOnce({
-            type: "error",
-            code: "CODEX_RUN_ERROR",
-            message,
-            recoverable: false,
-          });
-          settle();
-        }
-      });
+      settled = true
     }
 
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = tail(stderr + chunk.toString("utf8"), 500);
-    });
+    const handleItem = (eventType: string, item: JsonRecord): void => {
+      const itemType = asString(item['type'])
+      if (itemType === 'command_execution') {
+        if (eventType === 'item.started') {
+          emitOnce({
+            type: 'progress',
+            toolName: 'bash',
+            summary:
+              typeof item['command'] === 'string'
+                ? `Running ${item['command']}`
+                : 'Running command',
+          })
+        }
+        return
+      }
 
-    child.on("error", (error) => {
+      if (itemType === 'mcp_tool_call' || itemType === 'tool_call') {
+        if (
+          eventType === 'item.started' ||
+          eventType === 'item.updated' ||
+          eventType === 'item.completed'
+        ) {
+          const tool =
+            asString(item['tool']) ?? asString(item['name']) ?? 'tool'
+          emitOnce({
+            type: 'progress',
+            toolName: tool,
+            summary: `Using ${tool}`,
+          })
+        }
+        return
+      }
+
+      if (itemType === 'file_change' || itemType === 'patch') {
+        if (
+          eventType === 'item.started' ||
+          eventType === 'item.updated' ||
+          eventType === 'item.completed'
+        ) {
+          emitOnce({
+            type: 'progress',
+            toolName: 'edit',
+            summary: 'Editing files',
+          })
+        }
+        return
+      }
+
+      if (itemType === 'agent_message' || itemType === 'message') {
+        if (typeof item['text'] === 'string' && item['text'].trim() !== '') {
+          lastAgentMessage = item['text']
+        } else {
+          const contentText = textFromContent(item['content'])
+          if (contentText.trim() !== '') {
+            lastAgentMessage = contentText
+          }
+        }
+      }
+    }
+
+    if (child.stdout !== null) {
+      const lines = createInterface({ input: child.stdout })
+      lines.on('line', (line) => {
+        const trimmed = line.trim()
+        if (trimmed === '' || settled || cancelled) {
+          return
+        }
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(trimmed)
+        } catch {
+          // Non-JSON diagnostics are ignored without crashing the stream.
+          return
+        }
+        const event = asRecord(parsed)
+        if (event === null) {
+          return
+        }
+        const type = asString(event['type'])
+
+        if (type === 'thread.started') {
+          const threadId =
+            asString(event['thread_id']) ?? asString(event['threadId'])
+          if (threadId !== undefined && threadId !== '') {
+            emitOnce({ type: 'session_bound', externalSessionId: threadId })
+          }
+          return
+        }
+
+        if (
+          type === 'item.started' ||
+          type === 'item.updated' ||
+          type === 'item.completed'
+        ) {
+          const item = asRecord(event['item'])
+          if (item !== null) {
+            handleItem(type, item)
+          }
+          return
+        }
+
+        if (type === 'turn.completed' || type === 'thread.completed') {
+          emitOnce({ type: 'completed', rawText: lastAgentMessage })
+          settle()
+          return
+        }
+
+        if (type === 'turn.failed' || type === 'error') {
+          const errorRecord = asRecord(event['error'])
+          const message =
+            asString(errorRecord?.['message']) ??
+            asString(event['message']) ??
+            'Codex execution failed'
+          emitOnce({
+            type: 'error',
+            code: 'CODEX_RUN_ERROR',
+            message,
+            recoverable: false,
+          })
+          settle()
+        }
+      })
+    }
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = tail(stderr + chunk.toString('utf8'), 500)
+    })
+
+    child.on('error', (error) => {
       emitOnce({
-        type: "error",
-        code: "CODEX_SPAWN_ERROR",
+        type: 'error',
+        code: 'CODEX_SPAWN_ERROR',
         message: `Failed to start "${config.command}": ${error.message}`,
         recoverable: false,
-      });
-      settle();
-    });
+      })
+      settle()
+    })
 
-    child.on("close", (code) => {
+    child.on('close', (code) => {
       if (settled || cancelled) {
-        return;
+        return
       }
-      if (code === 0 && lastAgentMessage !== "") {
-        emitOnce({ type: "completed", rawText: lastAgentMessage });
-        settle();
-        return;
+      if (code === 0 && lastAgentMessage !== '') {
+        emitOnce({ type: 'completed', rawText: lastAgentMessage })
+        settle()
+        return
       }
       emitOnce({
-        type: "error",
+        type: 'error',
         code: `CODEX_EXIT_${String(code)}`,
         message: tail(stderr, 500) || `Codex exited with code ${String(code)}`,
         recoverable: false,
-      });
-      settle();
-    });
+      })
+      settle()
+    })
 
-    let cancelPromise: Promise<void> | null = null;
+    let cancelPromise: Promise<void> | null = null
     return {
       cancel: async (): Promise<void> => {
         if (cancelPromise !== null) {
-          return cancelPromise;
+          return cancelPromise
         }
-        cancelled = true;
+        cancelled = true
         cancelPromise = (async () => {
           if (child.exitCode === null && child.signalCode === null) {
-            await terminateChild(child);
+            await terminateChild(child)
           }
-        })();
-        return cancelPromise;
+        })()
+        return cancelPromise
       },
-    };
+    }
   }
 }

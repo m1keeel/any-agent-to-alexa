@@ -1,43 +1,38 @@
-export const REDACTED_VALUE = "<redacted>";
+export const REDACTED_VALUE = '<redacted>'
 
 const EXACT_SECRET_KEYS = new Set([
-  "pin",
-  "pinhash",
-  "pinsalt",
-  "password",
-  "apikey",
-  "bearertoken",
-  "accesstoken",
-  "refreshtoken",
-  "token",
-  "secret",
-  "authorization",
-  "headers",
-]);
+  'pin',
+  'pinhash',
+  'pinsalt',
+  'password',
+  'apikey',
+  'bearertoken',
+  'accesstoken',
+  'refreshtoken',
+  'token',
+  'secret',
+  'authorization',
+  'headers',
+])
 
-const SECRET_KEY_FRAGMENTS = [
-  "password",
-  "secret",
-  "apikey",
-  "authorization",
-];
+const SECRET_KEY_FRAGMENTS = ['password', 'secret', 'apikey', 'authorization']
 
-const SECRET_KEY_SUFFIXES = ["token", "pinhash", "pinsalt"];
+const SECRET_KEY_SUFFIXES = ['token', 'pinhash', 'pinsalt']
 
 export function isSecretKey(key: string): boolean {
-  const normalized = key.replace(/[-_\s]/g, "").toLowerCase();
+  const normalized = key.replace(/[-_\s]/g, '').toLowerCase()
   if (EXACT_SECRET_KEYS.has(normalized)) {
-    return true;
+    return true
   }
   // Environment-variable and path references are configuration pointers, not
   // secret values (e.g. apiKeyEnv, bearerTokenEnv).
-  if (normalized.endsWith("env") || normalized.endsWith("path")) {
-    return false;
+  if (normalized.endsWith('env') || normalized.endsWith('path')) {
+    return false
   }
   if (SECRET_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))) {
-    return true;
+    return true
   }
-  return SECRET_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+  return SECRET_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
 }
 
 /**
@@ -45,34 +40,37 @@ export function isSecretKey(key: string): boolean {
  * human plans, `config show`, list commands and the JSON envelope. There is no
  * unredacted output mode.
  */
-export function redactSecrets(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+export function redactSecrets(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
   if (Array.isArray(value)) {
     if (seen.has(value)) {
-      return "<circular>";
+      return '<circular>'
     }
-    seen.add(value);
-    return value.map((item) => redactSecrets(item, seen));
+    seen.add(value)
+    return value.map((item) => redactSecrets(item, seen))
   }
-  if (value === null || typeof value !== "object") {
-    return value;
+  if (value === null || typeof value !== 'object') {
+    return value
   }
   if (seen.has(value)) {
-    return "<circular>";
+    return '<circular>'
   }
-  seen.add(value);
-  const output: Record<string, unknown> = {};
+  seen.add(value)
+  const output: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
-    output[key] = isSecretKey(key) ? REDACTED_VALUE : redactSecrets(item, seen);
+    output[key] = isSecretKey(key) ? REDACTED_VALUE : redactSecrets(item, seen)
   }
-  return output;
+  return output
 }
 
 export function redactText(text: string, secrets: readonly string[]): string {
-  let output = text;
+  let output = text
   for (const secret of secrets) {
-    if (secret !== "") {
-      output = output.split(secret).join(REDACTED_VALUE);
+    if (secret !== '') {
+      output = output.split(secret).join(REDACTED_VALUE)
     }
   }
-  return output;
+  return output
 }

@@ -1,7 +1,7 @@
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
-import type { ChildProcess } from "node:child_process";
-import { DriverError } from "@any-agent-alexa/core";
+import { accessSync, constants, statSync } from 'node:fs'
+import { delimiter, isAbsolute, join } from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import { DriverError } from '@any-agent-alexa/core'
 
 /**
  * Validates a workspace path before spawning an agent. Fail-closed: a missing
@@ -9,20 +9,23 @@ import { DriverError } from "@any-agent-alexa/core";
  */
 export function ensureWorkspaceDirectory(cwd: string | undefined): void {
   if (cwd === undefined) {
-    return;
+    return
   }
   try {
     if (!statSync(cwd).isDirectory()) {
-      throw new DriverError("INVALID_WORKSPACE_PATH", `Workspace path is not a directory: ${cwd}`);
+      throw new DriverError(
+        'INVALID_WORKSPACE_PATH',
+        `Workspace path is not a directory: ${cwd}`,
+      )
     }
   } catch (error) {
     if (error instanceof DriverError) {
-      throw error;
+      throw error
     }
     throw new DriverError(
-      "INVALID_WORKSPACE_PATH",
-      `Workspace path does not exist or is not readable: ${cwd}`
-    );
+      'INVALID_WORKSPACE_PATH',
+      `Workspace path does not exist or is not readable: ${cwd}`,
+    )
   }
 }
 
@@ -31,50 +34,49 @@ export function ensureWorkspaceDirectory(cwd: string | undefined): void {
  * are removed and only the explicitly configured `driverConfig.env` entries
  * are merged on top of the inherited environment.
  */
-export function buildSpawnEnv(configured?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env["ANY_AGENT_ALEXA_CONFIG"];
-  delete env["ALLOWED_ALEXA_USER_IDS"];
-  delete env["ALEXA_APP_ID"];
-  return { ...env, ...(configured ?? {}) };
+export function buildSpawnEnv(
+  configured?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  delete env['ANY_AGENT_ALEXA_CONFIG']
+  delete env['ALLOWED_ALEXA_USER_IDS']
+  delete env['ALEXA_APP_ID']
+  return { ...env, ...(configured ?? {}) }
 }
 
-/** Returns true when the command can be resolved on PATH or as a file path. */
 export function isExecutableAvailable(
   command: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const candidates: string[] = [];
-  if (isAbsolute(command) || command.includes("/") || command.includes("\\")) {
-    candidates.push(command);
+  const candidates: string[] = []
+  if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
+    candidates.push(command)
   } else {
-    const pathValue = env["PATH"] ?? "";
+    const pathValue = env['PATH'] ?? ''
     for (const directory of pathValue.split(delimiter)) {
-      if (directory !== "") {
-        candidates.push(join(directory, command));
+      if (directory !== '') {
+        candidates.push(join(directory, command))
       }
     }
   }
 
   for (const candidate of candidates) {
     try {
-      const stat = statSync(candidate);
+      const stat = statSync(candidate)
       if (stat.isFile()) {
-        accessSync(candidate, constants.X_OK);
-        return true;
+        accessSync(candidate, constants.X_OK)
+        return true
       }
     } catch {
       // Keep looking.
     }
   }
-  return false;
+  return false
 }
 
 export interface TerminateOptions {
-  /** Grace period before SIGKILL. Default 3000 ms. */
-  graceMs?: number;
-  /** First signal sent. Default SIGTERM. */
-  signal?: NodeJS.Signals;
+  graceMs?: number
+  signal?: NodeJS.Signals
 }
 
 /**
@@ -82,66 +84,66 @@ export interface TerminateOptions {
  */
 export async function terminateChild(
   child: ChildProcess,
-  options: TerminateOptions = {}
+  options: TerminateOptions = {},
 ): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
-    return;
+    return
   }
 
-  const graceMs = options.graceMs ?? 3000;
-  const signal = options.signal ?? "SIGTERM";
+  const graceMs = options.graceMs ?? 3000
+  const signal = options.signal ?? 'SIGTERM'
 
   await new Promise<void>((resolve) => {
-    let done = false;
-    let killTimer: NodeJS.Timeout | undefined;
+    let done = false
     const finish = (): void => {
       if (done) {
-        return;
+        return
       }
-      done = true;
-      if (killTimer !== undefined) {
-        clearTimeout(killTimer);
-      }
-      resolve();
-    };
-
-    child.once("exit", finish);
-    try {
-      child.kill(signal);
-    } catch {
-      finish();
-      return;
+      done = true
+      clearTimeout(killTimer)
+      resolve()
     }
 
-    killTimer = setTimeout(() => {
+    child.once('exit', finish)
+
+    const killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         try {
-          child.kill("SIGKILL");
+          child.kill('SIGKILL')
         } catch {
           // Already gone.
         }
       }
-      finish();
-    }, graceMs);
-    killTimer.unref?.();
-  });
+      finish()
+    }, graceMs)
+    killTimer.unref?.()
+
+    try {
+      child.kill(signal)
+    } catch {
+      finish()
+    }
+  })
 }
 
 export function tail(input: string, maxChars = 500): string {
-  return input.length <= maxChars ? input : input.slice(input.length - maxChars);
+  return input.length <= maxChars ? input : input.slice(input.length - maxChars)
 }
 
-/** Reads a dot-separated path from a JSON value without throwing. */
 export function getJsonPath(value: unknown, path: string | undefined): unknown {
-  if (path === undefined || path === "") {
-    return undefined;
+  if (path === undefined || path === '') {
+    return undefined
   }
-  let current: unknown = value;
-  for (const segment of path.split(".")) {
-    if (current === null || typeof current !== "object" || Array.isArray(current)) {
-      return undefined;
+  let current: unknown = value
+  for (const segment of path.split('.')) {
+    if (
+      current === null ||
+      typeof current !== 'object' ||
+      Array.isArray(current)
+    ) {
+      return undefined
     }
-    current = (current as Record<string, unknown>)[segment];
+    current = (current as Record<string, unknown>)[segment]
   }
-  return current;
+  return current
 }

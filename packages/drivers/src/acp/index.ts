@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { resolve } from "node:path";
-import { z } from "zod";
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { resolve } from 'node:path'
+import { z } from 'zod'
 import {
   DriverError,
   type AgentCapabilities,
@@ -10,7 +10,7 @@ import {
   type NormalizedEvent,
   type RunHandle,
   type RunInput,
-} from "@any-agent-alexa/core";
+} from '@any-agent-alexa/core'
 import {
   buildSpawnEnv,
   ensureWorkspaceDirectory,
@@ -18,7 +18,7 @@ import {
   rejectLegacyPauseOnWriteKey,
   tail,
   terminateChild,
-} from "../shared/index.js";
+} from '../shared/index.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -29,10 +29,10 @@ export const AcpMcpServerSchema = z.object({
       z.object({
         name: z.string().min(1),
         value: z.string(),
-      })
+      }),
     )
     .optional(),
-});
+})
 
 export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
   z.object({
@@ -48,95 +48,98 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
      * auto-allowed after the pre-flight PIN.
      */
     requireMidRunPin: z.boolean().default(false),
-  })
-);
+  }),
+)
 
-export type AcpConfig = z.infer<typeof AcpConfigSchema>;
+export type AcpConfig = z.infer<typeof AcpConfigSchema>
 
-type JsonRpcRecord = Record<string, unknown>;
+type JsonRpcRecord = Record<string, unknown>
 
 interface PendingRequest {
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-  timer?: NodeJS.Timeout;
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer?: NodeJS.Timeout
 }
 
 class AcpRequestError extends DriverError {
-  readonly rpcCode: number;
-  readonly data: unknown;
+  readonly rpcCode: number
+  readonly data: unknown
 
   constructor(rpcCode: number, message: string, data: unknown) {
-    super("ACP_RPC_ERROR", message);
-    this.name = "AcpRequestError";
-    this.rpcCode = rpcCode;
-    this.data = data;
+    super('ACP_RPC_ERROR', message)
+    this.name = 'AcpRequestError'
+    this.rpcCode = rpcCode
+    this.data = data
   }
 }
 
 const OPENCODE_PROVIDER_LIMIT_NAMES = [
-  "provider.rate-limit",
-  "provider.quota",
-  "provider.free-limit",
-  "provider.budget-limit",
-  "provider.model-budget-limit",
-  "provider.chatgpt-limit",
-  "provider.go-limit",
-] as const;
+  'provider.rate-limit',
+  'provider.quota',
+  'provider.free-limit',
+  'provider.budget-limit',
+  'provider.model-budget-limit',
+  'provider.chatgpt-limit',
+  'provider.go-limit',
+] as const
 
 const FREE_MODEL_TRAINING_PATTERN =
-  /free models? (?:may|can) train on request data|free endpoints? that train|allow free endpoints that train/i;
+  /free models? (?:may|can) train on request data|free endpoints? that train|allow free endpoints that train/i
 
 /** Hermes emits `<tool>: <preview>` titles (e.g. "terminal: pytest -q"). */
-const ACP_TOOL_TITLE_PATTERN = /^([a-z][a-z0-9_]*)(?::\s+([\s\S]+)|$)/;
+const ACP_TOOL_TITLE_PATTERN = /^([a-z][a-z0-9_]*)(?::\s+([\s\S]+)|$)/
 const HERMES_NO_PROVIDER_PATTERN =
-  /^(?:\u26A0\uFE0F )?Hermes is not connected to any AI provider yet\./;
+  /^(?:\u26A0\uFE0F )?Hermes is not connected to any AI provider yet\./
 const HERMES_NO_PROVIDER_MESSAGE =
-  "Hermes is not connected to any AI provider yet. Run 'hermes model' to configure a provider.";
+  "Hermes is not connected to any AI provider yet. Run 'hermes model' to configure a provider."
 
 function isHermesNoProvider(text: string): boolean {
-  return HERMES_NO_PROVIDER_PATTERN.test(text.trim());
+  return HERMES_NO_PROVIDER_PATTERN.test(text.trim())
 }
 
-function normalizeAcpToolTitle(title: string): { toolName?: string; summary: string } {
-  const match = ACP_TOOL_TITLE_PATTERN.exec(title.trim());
+function normalizeAcpToolTitle(title: string): {
+  toolName?: string
+  summary: string
+} {
+  const match = ACP_TOOL_TITLE_PATTERN.exec(title.trim())
   if (match === null) {
-    return { summary: title };
+    return { summary: title }
   }
-  const prefix = match[1];
+  const prefix = match[1]
   return {
-    ...(prefix !== undefined && prefix !== "" ? { toolName: prefix } : {}),
+    ...(prefix !== undefined && prefix !== '' ? { toolName: prefix } : {}),
     summary: title,
-  };
+  }
 }
 
 function asRecord(value: unknown): JsonRpcRecord | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRpcRecord)
-    : null;
+    : null
 }
 
 function firstNonEmptyString(...values: unknown[]): string | undefined {
   for (const value of values) {
-    if (typeof value === "string" && value.trim() !== "") {
-      return value.trim();
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim()
     }
   }
-  return undefined;
+  return undefined
 }
 
 interface AcpToolCallInfo {
-  toolCallId?: string;
-  status?: string;
-  kind?: string;
-  rawName?: string;
-  rawTitle?: string;
-  toolName?: string;
-  summary: string;
-  inputPreview?: string;
-  hasExplicitMetadata: boolean;
+  toolCallId?: string
+  status?: string
+  kind?: string
+  rawName?: string
+  rawTitle?: string
+  toolName?: string
+  summary: string
+  inputPreview?: string
+  hasExplicitMetadata: boolean
 }
 
-const ACP_IDENTIFIER_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+const ACP_IDENTIFIER_PATTERN = /^[a-zA-Z0-9_.-]+$/
 
 /**
  * OpenCode 2.4.x carries tool metadata at the top level of `tool_call` /
@@ -145,65 +148,73 @@ const ACP_IDENTIFIER_PATTERN = /^[a-zA-Z0-9_.-]+$/;
  * speakable tool name and summary.
  */
 function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
-  const nested = asRecord(update["toolCall"]);
+  const nested = asRecord(update['toolCall'])
   const toolCallId = firstNonEmptyString(
-    update["toolCallId"],
-    update["id"],
-    nested?.["toolCallId"],
-    nested?.["id"]
-  );
-  const status = firstNonEmptyString(update["status"], nested?.["status"]);
-  const kind = firstNonEmptyString(update["kind"], nested?.["kind"]);
+    update['toolCallId'],
+    update['id'],
+    nested?.['toolCallId'],
+    nested?.['id'],
+  )
+  const status = firstNonEmptyString(update['status'], nested?.['status'])
+  const kind = firstNonEmptyString(update['kind'], nested?.['kind'])
   const rawName = firstNonEmptyString(
-    update["name"],
-    update["toolName"],
-    nested?.["name"],
-    nested?.["toolName"]
-  );
-  const rawTitle = firstNonEmptyString(update["title"], nested?.["title"]);
+    update['name'],
+    update['toolName'],
+    nested?.['name'],
+    nested?.['toolName'],
+  )
+  const rawTitle = firstNonEmptyString(update['title'], nested?.['title'])
   const rawInput =
-    asRecord(update["rawInput"]) ??
-    asRecord(update["input"]) ??
-    asRecord(nested?.["rawInput"]) ??
-    asRecord(nested?.["input"]);
+    asRecord(update['rawInput']) ??
+    asRecord(update['input']) ??
+    asRecord(nested?.['rawInput']) ??
+    asRecord(nested?.['input'])
 
-  const locations = Array.isArray(update["locations"])
-    ? update["locations"]
-    : Array.isArray(nested?.["locations"])
-      ? nested["locations"]
-      : undefined;
-  const firstLocation = asRecord(locations?.[0]);
-  const firstLocationPath = firstNonEmptyString(firstLocation?.["path"]);
+  const locations = Array.isArray(update['locations'])
+    ? update['locations']
+    : Array.isArray(nested?.['locations'])
+      ? nested['locations']
+      : undefined
+  const firstLocation = asRecord(locations?.[0])
+  const firstLocationPath = firstNonEmptyString(firstLocation?.['path'])
 
   const normalizedTitle =
-    rawTitle !== undefined ? normalizeAcpToolTitle(rawTitle) : undefined;
-  let toolName = normalizedTitle?.toolName ?? rawName ?? kind;
-  if (toolName === undefined && rawTitle !== undefined && ACP_IDENTIFIER_PATTERN.test(rawTitle)) {
-    toolName = rawTitle;
+    rawTitle !== undefined ? normalizeAcpToolTitle(rawTitle) : undefined
+  let toolName = normalizedTitle?.toolName ?? rawName ?? kind
+  if (
+    toolName === undefined &&
+    rawTitle !== undefined &&
+    ACP_IDENTIFIER_PATTERN.test(rawTitle)
+  ) {
+    toolName = rawTitle
   }
 
   const inputPreview =
     rawTitle === undefined || rawTitle === rawName || rawTitle === kind
       ? firstNonEmptyString(
-          rawInput?.["command"],
-          rawInput?.["filePath"],
-          rawInput?.["path"],
-          rawInput?.["pattern"],
-          rawInput?.["query"],
-          rawInput?.["url"],
-          firstLocationPath
+          rawInput?.['command'],
+          rawInput?.['filePath'],
+          rawInput?.['path'],
+          rawInput?.['pattern'],
+          rawInput?.['query'],
+          rawInput?.['url'],
+          firstLocationPath,
         )?.slice(0, 120)
-      : undefined;
+      : undefined
 
   let summary =
     rawTitle !== undefined && rawTitle !== rawName
       ? normalizedTitle?.summary
-      : undefined;
-  if (summary === undefined && toolName !== undefined && inputPreview !== undefined) {
-    summary = `${toolName}: ${inputPreview}`;
+      : undefined
+  if (
+    summary === undefined &&
+    toolName !== undefined &&
+    inputPreview !== undefined
+  ) {
+    summary = `${toolName}: ${inputPreview}`
   }
   if (summary === undefined) {
-    summary = rawTitle ?? toolName ?? "Running tool";
+    summary = rawTitle ?? toolName ?? 'Running tool'
   }
 
   return {
@@ -220,84 +231,95 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
       rawName !== undefined ||
       kind !== undefined ||
       inputPreview !== undefined,
-  };
+  }
 }
 
 const ACP_WRITE_TOOL_NAME_PATTERN =
-  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command)$/;
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command)$/
 
 function isWriteOrExecuteAcpTool(
   kind?: string,
   toolName?: string,
-  rawName?: string
+  rawName?: string,
 ): boolean {
-  const normalizedKind = kind?.toLowerCase();
+  const normalizedKind = kind?.toLowerCase()
   if (
-    normalizedKind === "edit" ||
-    normalizedKind === "write" ||
-    normalizedKind === "delete" ||
-    normalizedKind === "move" ||
-    normalizedKind === "execute"
+    normalizedKind === 'edit' ||
+    normalizedKind === 'write' ||
+    normalizedKind === 'delete' ||
+    normalizedKind === 'move' ||
+    normalizedKind === 'execute'
   ) {
-    return true;
+    return true
   }
   return [toolName, rawName].some(
     (candidate) =>
-      candidate !== undefined && ACP_WRITE_TOOL_NAME_PATTERN.test(candidate.toLowerCase())
-  );
+      candidate !== undefined &&
+      ACP_WRITE_TOOL_NAME_PATTERN.test(candidate.toLowerCase()),
+  )
 }
 
-function isSessionInOtherFolder(error: unknown, sessionId: string, cwd: string): boolean {
+function isSessionInOtherFolder(
+  error: unknown,
+  sessionId: string,
+  cwd: string,
+): boolean {
   if (!(error instanceof AcpRequestError) || error.rpcCode !== -32602) {
-    return false;
+    return false
   }
-  const data = asRecord(error.data);
+  const data = asRecord(error.data)
   return (
     data !== null &&
-    data["sessionId"] === sessionId &&
-    typeof data["cwd"] === "string" &&
-    data["cwd"] === cwd
-  );
+    data['sessionId'] === sessionId &&
+    typeof data['cwd'] === 'string' &&
+    data['cwd'] === cwd
+  )
 }
 
-function classifyOpenCodeProviderFailure(
-  error: unknown
-): { code: "OPENCODE_PROVIDER_LIMIT" | "OPENCODE_FREE_MODEL_REFUSED"; message: string } | null {
-  const text = error instanceof Error ? error.message : String(error);
-  const data = error instanceof AcpRequestError ? asRecord(error.data) : null;
-  const errorName = data !== null && typeof data["errorName"] === "string" ? data["errorName"] : undefined;
+function classifyOpenCodeProviderFailure(error: unknown): {
+  code: 'OPENCODE_PROVIDER_LIMIT' | 'OPENCODE_FREE_MODEL_REFUSED'
+  message: string
+} | null {
+  const text = error instanceof Error ? error.message : String(error)
+  const data = error instanceof AcpRequestError ? asRecord(error.data) : null
+  const errorName =
+    data !== null && typeof data['errorName'] === 'string'
+      ? data['errorName']
+      : undefined
   const providerLimit =
     (errorName !== undefined &&
-      (OPENCODE_PROVIDER_LIMIT_NAMES as readonly string[]).includes(errorName)) ||
-    OPENCODE_PROVIDER_LIMIT_NAMES.some((name) => text.includes(name));
-  const freeModelTraining = FREE_MODEL_TRAINING_PATTERN.test(text);
+      (OPENCODE_PROVIDER_LIMIT_NAMES as readonly string[]).includes(
+        errorName,
+      )) ||
+    OPENCODE_PROVIDER_LIMIT_NAMES.some((name) => text.includes(name))
+  const freeModelTraining = FREE_MODEL_TRAINING_PATTERN.test(text)
 
   if (!providerLimit && !freeModelTraining) {
-    return null;
+    return null
   }
 
   const freeModel =
     freeModelTraining ||
-    errorName === "provider.free-limit" ||
-    text.includes("provider.free-limit");
+    errorName === 'provider.free-limit' ||
+    text.includes('provider.free-limit')
   if (freeModel) {
     return {
-      code: "OPENCODE_FREE_MODEL_REFUSED",
+      code: 'OPENCODE_FREE_MODEL_REFUSED',
       message:
-        "OpenCode refused the request because the free model may train on request data. " +
-        "Configure a paid model in opencode.json and retry.",
-    };
+        'OpenCode refused the request because the free model may train on request data. ' +
+        'Configure a paid model in opencode.json and retry.',
+    }
   }
   return {
-    code: "OPENCODE_PROVIDER_LIMIT",
+    code: 'OPENCODE_PROVIDER_LIMIT',
     message:
-      `OpenCode reached a provider limit${errorName === undefined ? "" : ` (${errorName})`}. ` +
-      "Retry later and check your plan or provider credits.",
-  };
+      `OpenCode reached a provider limit${errorName === undefined ? '' : ` (${errorName})`}. ` +
+      'Retry later and check your plan or provider credits.',
+  }
 }
 
 function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
 }
 
 /**
@@ -308,265 +330,298 @@ function delay(ms: number): Promise<void> {
  * blocked by protocol handshakes.
  */
 export class AcpDriver implements AgentDriver {
-  readonly kind = "acp";
+  readonly kind = 'acp'
   readonly capabilities: AgentCapabilities = {
     streaming: true,
     resumeSession: true,
     cancel: true,
     readOnlyFlag: false,
     approvalGate: true,
-  };
+  }
 
-  async healthcheck(config: Record<string, unknown>): Promise<HealthcheckResult> {
-    const parsed = AcpConfigSchema.safeParse(config);
+  async healthcheck(
+    config: Record<string, unknown>,
+  ): Promise<HealthcheckResult> {
+    const parsed = AcpConfigSchema.safeParse(config)
     if (!parsed.success) {
-      return { ok: false, detail: parsed.error.issues.map((i) => i.message).join("; ") };
+      return {
+        ok: false,
+        detail: parsed.error.issues.map((i) => i.message).join('; '),
+      }
     }
-    const { command, healthcheckArgs } = parsed.data;
+    const { command, healthcheckArgs } = parsed.data
 
     if (healthcheckArgs === undefined) {
       return isExecutableAvailable(command)
         ? { ok: true, detail: `Found executable: ${command}` }
-        : { ok: false, detail: `Executable not found or not executable: ${command}` };
+        : {
+            ok: false,
+            detail: `Executable not found or not executable: ${command}`,
+          }
     }
 
     return await new Promise<HealthcheckResult>((resolveResult) => {
-      let settled = false;
-      let stderr = "";
-      let child;
+      let settled = false
+      let stderr = ''
+      let child
       try {
         child = spawn(command, healthcheckArgs, {
           shell: false,
           env: buildSpawnEnv(parsed.data.env),
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
       } catch (error) {
-        resolveResult({ ok: false, detail: (error as Error).message });
-        return;
+        resolveResult({ ok: false, detail: (error as Error).message })
+        return
       }
 
       const finish = (result: HealthcheckResult): void => {
         if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolveResult(result);
+          settled = true
+          clearTimeout(timer)
+          resolveResult(result)
         }
-      };
+      }
       const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        finish({ ok: false, detail: "ACP healthcheck timed out (3000 ms)" });
-      }, 3000);
-      timer.unref?.();
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
-      });
-      child.on("error", (error) => {
-        finish({ ok: false, detail: error.message });
-      });
-      child.on("close", (code) => {
+        child.kill('SIGKILL')
+        finish({ ok: false, detail: 'ACP healthcheck timed out (3000 ms)' })
+      }, 3000)
+      timer.unref?.()
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8')
+      })
+      child.on('error', (error) => {
+        finish({ ok: false, detail: error.message })
+      })
+      child.on('close', (code) => {
         finish(
           code === 0
             ? { ok: true, detail: `${command} healthcheck exited 0` }
-            : { ok: false, detail: tail(stderr, 500) || `Exited with code ${String(code)}` }
-        );
-      });
-    });
+            : {
+                ok: false,
+                detail: tail(stderr, 500) || `Exited with code ${String(code)}`,
+              },
+        )
+      })
+    })
   }
 
   async startRun(
     input: RunInput,
     rawConfig: Record<string, unknown>,
-    emit: (event: NormalizedEvent) => void
+    emit: (event: NormalizedEvent) => void,
   ): Promise<RunHandle> {
-    const config = AcpConfigSchema.parse(rawConfig);
-    ensureWorkspaceDirectory(input.cwd);
-    const absoluteCwd = resolve(input.cwd ?? process.cwd());
+    const config = AcpConfigSchema.parse(rawConfig)
+    ensureWorkspaceDirectory(input.cwd)
+    const absoluteCwd = resolve(input.cwd ?? process.cwd())
 
-    let child;
+    let child
     try {
       child = spawn(config.command, config.args, {
         cwd: input.cwd,
         shell: false,
         env: buildSpawnEnv(config.env),
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
     } catch (error) {
       throw new DriverError(
-        "ACP_START_FAILED",
-        `Failed to spawn "${config.command}": ${(error as Error).message}`
-      );
+        'ACP_START_FAILED',
+        `Failed to spawn "${config.command}": ${(error as Error).message}`,
+      )
     }
 
-    let settled = false;
-    let cancelled = false;
-    let stderr = "";
-    let sessionId: string | undefined;
-    let accumulatedText = "";
+    let settled = false
+    let cancelled = false
+    let stderr = ''
+    let sessionId: string | undefined
+    let accumulatedText = ''
     /** Turn boundary: `session/load` replay is ignored until the prompt starts. */
-    let promptStarted = false;
-    let nextRequestId = 2;
-    const pending = new Map<number, PendingRequest>();
+    let promptStarted = false
+    let nextRequestId = 2
+    const pending = new Map<number, PendingRequest>()
     const pendingApprovals = new Map<
       string,
       {
-        rpcId: unknown;
-        allowOption?: JsonRpcRecord;
-        rejectOption?: JsonRpcRecord;
+        rpcId: unknown
+        allowOption?: JsonRpcRecord
+        rejectOption?: JsonRpcRecord
       }
-    >();
-    let cancelPromise: Promise<void> | null = null;
+    >()
+    let cancelPromise: Promise<void> | null = null
     const toolCalls = new Map<
       string,
       {
-        toolName?: string;
-        rawName?: string;
-        kind?: string;
-        summary?: string;
-        emittedCount: number;
+        toolName?: string
+        rawName?: string
+        kind?: string
+        summary?: string
+        emittedCount: number
       }
-    >();
+    >()
 
     const emitOnce = (event: NormalizedEvent): void => {
       if (!settled && !cancelled) {
-        emit(event);
+        emit(event)
       }
-    };
+    }
 
     const fail = (code: string, message: string): void => {
       if (settled) {
-        return;
+        return
       }
-      emitOnce({ type: "error", code, message, recoverable: false });
-      settled = true;
-    };
+      emitOnce({ type: 'error', code, message, recoverable: false })
+      settled = true
+    }
 
     const write = (message: JsonRpcRecord): void => {
       if (child.stdin === null || child.stdin.destroyed) {
-        return;
+        return
       }
-      child.stdin.write(`${JSON.stringify(message)}\n`);
-    };
+      child.stdin.write(`${JSON.stringify(message)}\n`)
+    }
 
     const respondResult = (id: unknown, result: unknown): void => {
-      write({ jsonrpc: "2.0", id, result });
-    };
+      write({ jsonrpc: '2.0', id, result })
+    }
 
     const respondError = (id: unknown, code: number, message: string): void => {
-      write({ jsonrpc: "2.0", id, error: { code, message } });
-    };
+      write({ jsonrpc: '2.0', id, error: { code, message } })
+    }
 
-    const request = (method: string, params: unknown, timeoutMs?: number): Promise<unknown> => {
-      const id = nextRequestId;
-      nextRequestId += 1;
+    const request = (
+      method: string,
+      params: unknown,
+      timeoutMs?: number,
+    ): Promise<unknown> => {
+      const id = nextRequestId
+      nextRequestId += 1
       return new Promise<unknown>((resolveRequest, rejectRequest) => {
         const entry: PendingRequest = {
           resolve: (value) => {
             if (entry.timer !== undefined) {
-              clearTimeout(entry.timer);
+              clearTimeout(entry.timer)
             }
-            resolveRequest(value);
+            resolveRequest(value)
           },
           reject: (error) => {
             if (entry.timer !== undefined) {
-              clearTimeout(entry.timer);
+              clearTimeout(entry.timer)
             }
-            rejectRequest(error);
+            rejectRequest(error)
           },
-        };
+        }
         if (timeoutMs !== undefined) {
           entry.timer = setTimeout(() => {
-            pending.delete(id);
+            pending.delete(id)
             rejectRequest(
               new DriverError(
-                "ACP_REQUEST_TIMEOUT",
-                `ACP request "${method}" timed out after ${timeoutMs} ms`
-              )
-            );
-          }, timeoutMs);
-          entry.timer.unref?.();
+                'ACP_REQUEST_TIMEOUT',
+                `ACP request "${method}" timed out after ${timeoutMs} ms`,
+              ),
+            )
+          }, timeoutMs)
+          entry.timer.unref?.()
         }
-        pending.set(id, entry);
-        write({ jsonrpc: "2.0", id, method, params });
-      });
-    };
+        pending.set(id, entry)
+        write({ jsonrpc: '2.0', id, method, params })
+      })
+    }
 
     const rejectAllPending = (reason: string): void => {
       for (const [id, entry] of pending) {
-        pending.delete(id);
-        entry.reject(new DriverError("ACP_PROCESS_EXITED", reason));
+        pending.delete(id)
+        entry.reject(new DriverError('ACP_PROCESS_EXITED', reason))
       }
-    };
+    }
 
-    const resolveHeldApproval = (approvalId: string, approved: boolean): void => {
-      const held = pendingApprovals.get(approvalId);
+    const resolveHeldApproval = (
+      approvalId: string,
+      approved: boolean,
+    ): void => {
+      const held = pendingApprovals.get(approvalId)
       if (held === undefined) {
-        return;
+        return
       }
-      pendingApprovals.delete(approvalId);
-      const option = approved ? held.allowOption : held.rejectOption;
-      const optionId = option?.["optionId"];
-      if (typeof optionId === "string") {
-        respondResult(held.rpcId, { outcome: { outcome: "selected", optionId } });
+      pendingApprovals.delete(approvalId)
+      const option = approved ? held.allowOption : held.rejectOption
+      const optionId = option?.['optionId']
+      if (typeof optionId === 'string') {
+        respondResult(held.rpcId, {
+          outcome: { outcome: 'selected', optionId },
+        })
       } else {
-        respondResult(held.rpcId, { outcome: { outcome: "cancelled" } });
+        respondResult(held.rpcId, { outcome: { outcome: 'cancelled' } })
       }
-    };
+    }
 
     const rejectAllHeldApprovals = (): void => {
       for (const [approvalId] of [...pendingApprovals]) {
-        resolveHeldApproval(approvalId, false);
+        resolveHeldApproval(approvalId, false)
       }
-    };
+    }
 
-    const handlePermissionRequest = (id: unknown, params: JsonRpcRecord): void => {
-      const toolCall = asRecord(params["toolCall"]);
-      const toolKind = typeof toolCall?.["kind"] === "string" ? toolCall["kind"] : undefined;
+    const handlePermissionRequest = (
+      id: unknown,
+      params: JsonRpcRecord,
+    ): void => {
+      const toolCall = asRecord(params['toolCall'])
+      const toolKind =
+        typeof toolCall?.['kind'] === 'string' ? toolCall['kind'] : undefined
       const title =
-        typeof toolCall?.["title"] === "string"
-          ? toolCall["title"]
-          : "Write/execute permission requested";
-      const rawOptions = Array.isArray(params["options"]) ? params["options"] : [];
+        typeof toolCall?.['title'] === 'string'
+          ? toolCall['title']
+          : 'Write/execute permission requested'
+      const rawOptions = Array.isArray(params['options'])
+        ? params['options']
+        : []
       const options = rawOptions
         .map((option) => asRecord(option))
-        .filter((option): option is JsonRpcRecord => option !== null);
+        .filter((option): option is JsonRpcRecord => option !== null)
       const allowOption = options.find(
-        (option) => option["kind"] === "allow_once" || option["kind"] === "allow_always"
-      );
+        (option) =>
+          option['kind'] === 'allow_once' || option['kind'] === 'allow_always',
+      )
       const rejectOption = options.find(
-        (option) => option["kind"] === "reject_once" || option["kind"] === "reject_always"
-      );
+        (option) =>
+          option['kind'] === 'reject_once' ||
+          option['kind'] === 'reject_always',
+      )
 
       const selectOption = (option: JsonRpcRecord | undefined): void => {
-        const optionId = option?.["optionId"];
-        if (typeof optionId === "string") {
-          respondResult(id, { outcome: { outcome: "selected", optionId } });
+        const optionId = option?.['optionId']
+        if (typeof optionId === 'string') {
+          respondResult(id, { outcome: { outcome: 'selected', optionId } })
         } else {
-          respondResult(id, { outcome: { outcome: "cancelled" } });
+          respondResult(id, { outcome: { outcome: 'cancelled' } })
         }
-      };
+      }
 
-      if (input.securityMode === "auto") {
-        selectOption(allowOption);
-        return;
+      if (input.securityMode === 'auto') {
+        selectOption(allowOption)
+        return
       }
 
       const readOnlyKind =
-        toolKind === "read" || toolKind === "search" || toolKind === "think";
-      if (input.securityMode === "read-only" && readOnlyKind && allowOption !== undefined) {
-        selectOption(allowOption);
-        return;
+        toolKind === 'read' || toolKind === 'search' || toolKind === 'think'
+      if (
+        input.securityMode === 'read-only' &&
+        readOnlyKind &&
+        allowOption !== undefined
+      ) {
+        selectOption(allowOption)
+        return
       }
 
-      if (input.securityMode === "read-only") {
+      if (input.securityMode === 'read-only') {
         // The subprocess is told "no" immediately; JobManager fails closed when
         // it receives the matching needs_approval event.
-        selectOption(rejectOption);
+        selectOption(rejectOption)
         emitOnce({
-          type: "needs_approval",
+          type: 'needs_approval',
           approvalId: String(id),
           summary: title,
-        });
-        return;
+        })
+        return
       }
 
       // confirm-write: the pre-flight PIN already authorized this turn, so the
@@ -577,122 +632,140 @@ export class AcpDriver implements AgentDriver {
           rpcId: id,
           ...(allowOption !== undefined ? { allowOption } : {}),
           ...(rejectOption !== undefined ? { rejectOption } : {}),
-        });
+        })
         emitOnce({
-          type: "needs_approval",
+          type: 'needs_approval',
           approvalId: String(id),
           summary: title,
-        });
-        return;
+        })
+        return
       }
-      selectOption(allowOption);
-    };
+      selectOption(allowOption)
+    }
 
     const handleSessionUpdate = (update: JsonRpcRecord): void => {
-      const updateType = update["sessionUpdate"];
-      if (updateType === "session_info_update") {
-        const meta = asRecord(update["_meta"]);
-        if (meta !== null && Object.hasOwn(meta, "opencode/retry")) {
-          const retry = meta["opencode/retry"];
+      const updateType = update['sessionUpdate']
+      if (updateType === 'session_info_update') {
+        const meta = asRecord(update['_meta'])
+        if (meta !== null && Object.hasOwn(meta, 'opencode/retry')) {
+          const retry = meta['opencode/retry']
           if (retry !== null && retry !== undefined) {
-            emitOnce({ type: "progress", summary: "OpenCode is retrying…" });
+            emitOnce({ type: 'progress', summary: 'OpenCode is retrying…' })
           }
         }
         // Unknown OpenCode metadata (compaction, child sessions, ...) is
         // intentionally ignored: it has no value for headless voice runs.
-        return;
+        return
       }
-      if (updateType === "agent_message_chunk" || updateType === "agent_message") {
+      if (
+        updateType === 'agent_message_chunk' ||
+        updateType === 'agent_message'
+      ) {
         // Agents may replay prior turns as ordinary updates while answering
         // `session/load`. Ignore everything before the new `session/prompt`.
         if (!promptStarted) {
-          return;
+          return
         }
-        const content = asRecord(update["content"]);
-        if (content?.["type"] === "text" && typeof content["text"] === "string") {
-          accumulatedText += content["text"];
-        } else if (typeof update["text"] === "string") {
-          accumulatedText += update["text"];
+        const content = asRecord(update['content'])
+        if (
+          content?.['type'] === 'text' &&
+          typeof content['text'] === 'string'
+        ) {
+          accumulatedText += content['text']
+        } else if (typeof update['text'] === 'string') {
+          accumulatedText += update['text']
         }
         if (isHermesNoProvider(accumulatedText) && !settled) {
           emitOnce({
-            type: "error",
-            code: "HERMES_NO_PROVIDER",
+            type: 'error',
+            code: 'HERMES_NO_PROVIDER',
             message: HERMES_NO_PROVIDER_MESSAGE,
             recoverable: true,
-          });
-          settled = true;
+          })
+          settled = true
         }
-        return;
+        return
       }
-      if (updateType === "tool_call" || updateType === "tool_call_update") {
+      if (updateType === 'tool_call' || updateType === 'tool_call_update') {
         // Replayed tool calls must not emit progress, touch tool state, or
         // trigger the read-only guard for the new turn.
         if (!promptStarted) {
-          return;
+          return
         }
-        const info = extractAcpToolCallInfo(update);
+        const info = extractAcpToolCallInfo(update)
         const previous =
-          info.toolCallId !== undefined ? toolCalls.get(info.toolCallId) : undefined;
-        const effectiveToolName = info.toolName ?? previous?.toolName;
-        const effectiveRawName = info.rawName ?? previous?.rawName;
-        const effectiveKind = info.kind ?? previous?.kind;
+          info.toolCallId !== undefined
+            ? toolCalls.get(info.toolCallId)
+            : undefined
+        const effectiveToolName = info.toolName ?? previous?.toolName
+        const effectiveRawName = info.rawName ?? previous?.rawName
+        const effectiveKind = info.kind ?? previous?.kind
         const effectiveSummary =
           (info.hasExplicitMetadata ? info.summary : undefined) ??
           previous?.summary ??
-          "Running tool";
+          'Running tool'
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
-            return;
+            return
           }
           toolCalls.set(info.toolCallId, {
-            ...(effectiveToolName !== undefined ? { toolName: effectiveToolName } : {}),
-            ...(effectiveRawName !== undefined ? { rawName: effectiveRawName } : {}),
+            ...(effectiveToolName !== undefined
+              ? { toolName: effectiveToolName }
+              : {}),
+            ...(effectiveRawName !== undefined
+              ? { rawName: effectiveRawName }
+              : {}),
             ...(effectiveKind !== undefined ? { kind: effectiveKind } : {}),
             summary: effectiveSummary,
             emittedCount,
-          });
-        };
+          })
+        }
 
         // Completion/failure is a status transition, not a new tool step.
         if (
-          updateType === "tool_call_update" &&
+          updateType === 'tool_call_update' &&
           previous !== undefined &&
-          (info.status === "completed" ||
-            info.status === "failed" ||
-            info.status === "cancelled")
+          (info.status === 'completed' ||
+            info.status === 'failed' ||
+            info.status === 'cancelled')
         ) {
-          saveState(previous.emittedCount);
-          return;
+          saveState(previous.emittedCount)
+          return
         }
 
         // Ask for approval (and fail closed) before any write/execute tool can
         // run in read-only mode. OpenCode 2.x does not emit
         // session/request_permission for these tools by default.
         if (
-          input.securityMode === "read-only" &&
-          isWriteOrExecuteAcpTool(effectiveKind, effectiveToolName, effectiveRawName)
+          input.securityMode === 'read-only' &&
+          isWriteOrExecuteAcpTool(
+            effectiveKind,
+            effectiveToolName,
+            effectiveRawName,
+          )
         ) {
-          saveState(previous?.emittedCount ?? 0);
+          saveState(previous?.emittedCount ?? 0)
           emitOnce({
-            type: "needs_approval",
-            approvalId: info.toolCallId ?? "acp-readonly-violation",
+            type: 'needs_approval',
+            approvalId: info.toolCallId ?? 'acp-readonly-violation',
             summary: effectiveSummary,
-          });
-          settled = true;
-          void terminateChild(child);
-          return;
+          })
+          settled = true
+          void terminateChild(child)
+          return
         }
 
         // A distinct toolCallId must increment tool_call_count at most once.
         // Subsequent updates for the same call only merge metadata (e.g. the
         // first in_progress update supplying a real title after a bare call).
-        if (updateType === "tool_call_update" && previous !== undefined) {
+        if (updateType === 'tool_call_update' && previous !== undefined) {
           const previousHasStableSummary =
-            previous.summary !== undefined && previous.summary !== "Running tool";
+            previous.summary !== undefined &&
+            previous.summary !== 'Running tool'
           const sameOrKnownTool =
-            effectiveToolName === previous.toolName || previous.toolName !== undefined;
+            effectiveToolName === previous.toolName ||
+            previous.toolName !== undefined
           if (
             previous.emittedCount > 0 &&
             (!info.hasExplicitMetadata ||
@@ -700,318 +773,343 @@ export class AcpDriver implements AgentDriver {
                 effectiveSummary === previous.summary) ||
               (previousHasStableSummary && sameOrKnownTool))
           ) {
-            saveState(previous.emittedCount);
-            return;
+            saveState(previous.emittedCount)
+            return
           }
         }
 
-        saveState((previous?.emittedCount ?? 0) + 1);
+        saveState((previous?.emittedCount ?? 0) + 1)
         emitOnce({
-          type: "progress",
-          ...(effectiveToolName !== undefined ? { toolName: effectiveToolName } : {}),
+          type: 'progress',
+          ...(effectiveToolName !== undefined
+            ? { toolName: effectiveToolName }
+            : {}),
           summary: effectiveSummary,
-        });
+        })
       }
-    };
+    }
 
     const handleMessage = (message: JsonRpcRecord): void => {
-      const method = message["method"];
-      if (typeof method === "string") {
-        const params = asRecord(message["params"]) ?? {};
-        const id = message["id"];
+      const method = message['method']
+      if (typeof method === 'string') {
+        const params = asRecord(message['params']) ?? {}
+        const id = message['id']
         if (id !== undefined && id !== null) {
-          if (method === "session/request_permission") {
-            handlePermissionRequest(id, params);
+          if (method === 'session/request_permission') {
+            handlePermissionRequest(id, params)
           } else {
-            respondError(id, -32601, `Method not found: ${method}`);
+            respondError(id, -32601, `Method not found: ${method}`)
           }
-        } else if (method === "session/update") {
-          const update = asRecord(params["update"]);
+        } else if (method === 'session/update') {
+          const update = asRecord(params['update'])
           if (update !== null) {
-            handleSessionUpdate(update);
+            handleSessionUpdate(update)
           }
         }
-        return;
+        return
       }
 
-      const id = message["id"];
-      if (typeof id === "number") {
-        const entry = pending.get(id);
+      const id = message['id']
+      if (typeof id === 'number') {
+        const entry = pending.get(id)
         if (entry !== undefined) {
-          pending.delete(id);
-          if (message["error"] !== undefined) {
-            const error = asRecord(message["error"]);
+          pending.delete(id)
+          if (message['error'] !== undefined) {
+            const error = asRecord(message['error'])
             const text =
-              typeof error?.["message"] === "string"
-                ? error["message"]
-                : "Unknown JSON-RPC error";
-            const rpcCode = typeof error?.["code"] === "number" ? error["code"] : -32603;
-            entry.reject(new AcpRequestError(rpcCode, text, error?.["data"]));
+              typeof error?.['message'] === 'string'
+                ? error['message']
+                : 'Unknown JSON-RPC error'
+            const rpcCode =
+              typeof error?.['code'] === 'number' ? error['code'] : -32603
+            entry.reject(new AcpRequestError(rpcCode, text, error?.['data']))
           } else {
-            entry.resolve(message["result"]);
+            entry.resolve(message['result'])
           }
         }
       }
-    };
+    }
 
     if (child.stdout !== null) {
-      const lines = createInterface({ input: child.stdout });
-      lines.on("line", (line) => {
-        const trimmed = line.trim();
-        if (trimmed === "") {
-          return;
+      const lines = createInterface({ input: child.stdout })
+      lines.on('line', (line) => {
+        const trimmed = line.trim()
+        if (trimmed === '') {
+          return
         }
-        let parsed: unknown;
+        let parsed: unknown
         try {
-          parsed = JSON.parse(trimmed);
+          parsed = JSON.parse(trimmed)
         } catch {
-          return;
+          return
         }
-        const message = asRecord(parsed);
+        const message = asRecord(parsed)
         if (message !== null) {
-          handleMessage(message);
+          handleMessage(message)
         }
-      });
+      })
     }
 
     if (child.stderr !== null) {
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr = tail(stderr + chunk.toString("utf8"), 500);
-      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr = tail(stderr + chunk.toString('utf8'), 500)
+      })
     }
 
-    child.stdin?.on("error", () => {
+    child.stdin?.on('error', () => {
       // The process may disappear mid-write; the close handler reports it.
-    });
+    })
 
-    child.on("error", (error) => {
-      fail("ACP_SPAWN_ERROR", `Failed to start "${config.command}": ${error.message}`);
-      rejectAllPending(error.message);
-    });
+    child.on('error', (error) => {
+      fail(
+        'ACP_SPAWN_ERROR',
+        `Failed to start "${config.command}": ${error.message}`,
+      )
+      rejectAllPending(error.message)
+    })
 
-    child.on("close", (code) => {
+    child.on('close', (code) => {
       if (!settled && !cancelled) {
         fail(
           `ACP_EXIT_${String(code)}`,
-          `ACP process exited with code ${String(code)}. ${stderr}`.trim()
-        );
+          `ACP process exited with code ${String(code)}. ${stderr}`.trim(),
+        )
       }
-      rejectAllHeldApprovals();
-      rejectAllPending(`ACP process exited with code ${String(code)}`);
-    });
+      rejectAllHeldApprovals()
+      rejectAllPending(`ACP process exited with code ${String(code)}`)
+    })
 
     const runProtocol = async (): Promise<void> => {
       try {
         const initResult = asRecord(
           await request(
-            "initialize",
+            'initialize',
             {
               protocolVersion: 1,
               clientCapabilities: {},
-              clientInfo: { name: "any-agent-to-alexa", version: "0.1.0" },
+              clientInfo: { name: 'any-agent-to-alexa', version: '0.1.0' },
             },
-            config.initTimeoutMs
-          )
-        );
-        const capabilities = asRecord(initResult?.["agentCapabilities"]);
-        const sessionCapabilities = asRecord(capabilities?.["sessionCapabilities"]);
+            config.initTimeoutMs,
+          ),
+        )
+        const capabilities = asRecord(initResult?.['agentCapabilities'])
+        const sessionCapabilities = asRecord(
+          capabilities?.['sessionCapabilities'],
+        )
 
         const createSession = async (): Promise<string> => {
           const created = asRecord(
-            await request("session/new", {
+            await request('session/new', {
               cwd: absoluteCwd,
               mcpServers: config.mcpServers,
-            })
-          );
-          const createdId = created?.["sessionId"] ?? created?.["session_id"];
-          if (typeof createdId !== "string" || createdId === "") {
+            }),
+          )
+          const createdId = created?.['sessionId'] ?? created?.['session_id']
+          if (typeof createdId !== 'string' || createdId === '') {
             throw new DriverError(
-              "ACP_SESSION_ID_MISSING",
-              "ACP session/new response did not include a sessionId"
-            );
+              'ACP_SESSION_ID_MISSING',
+              'ACP session/new response did not include a sessionId',
+            )
           }
-          emitOnce({ type: "session_bound", externalSessionId: createdId });
-          return createdId;
-        };
+          emitOnce({ type: 'session_bound', externalSessionId: createdId })
+          return createdId
+        }
 
-        if (input.externalSessionId !== undefined && sessionCapabilities?.["resume"] === true) {
-          await request("session/resume", {
+        if (
+          input.externalSessionId !== undefined &&
+          sessionCapabilities?.['resume'] === true
+        ) {
+          await request('session/resume', {
             sessionId: input.externalSessionId,
             cwd: absoluteCwd,
-          });
-          sessionId = input.externalSessionId;
+          })
+          sessionId = input.externalSessionId
         } else if (
           input.externalSessionId !== undefined &&
-          capabilities?.["loadSession"] === true
+          capabilities?.['loadSession'] === true
         ) {
           try {
-            await request("session/load", {
+            await request('session/load', {
               sessionId: input.externalSessionId,
               cwd: absoluteCwd,
               mcpServers: config.mcpServers,
-            });
-            sessionId = input.externalSessionId;
+            })
+            sessionId = input.externalSessionId
           } catch (error) {
             // OpenCode 2.x refuses to load a session from another folder with
             // -32602 + { sessionId, cwd }. That session is not resumable here;
             // continue with a fresh session instead of failing the turn.
-            if (!isSessionInOtherFolder(error, input.externalSessionId, absoluteCwd)) {
-              throw error;
+            if (
+              !isSessionInOtherFolder(
+                error,
+                input.externalSessionId,
+                absoluteCwd,
+              )
+            ) {
+              throw error
             }
           }
         }
 
         if (sessionId === undefined) {
-          sessionId = await createSession();
+          sessionId = await createSession()
         }
 
         if (settled || cancelled || sessionId === undefined) {
-          return;
+          return
         }
 
         // Open a clean turn right before the prompt: any history replayed by
         // `session/load` has already been ignored, and prompt notifications may
         // arrive before the `session/prompt` response.
-        accumulatedText = "";
-        promptStarted = true;
+        accumulatedText = ''
+        promptStarted = true
 
         const promptResult = asRecord(
-          await request("session/prompt", {
+          await request('session/prompt', {
             sessionId,
-            prompt: [{ type: "text", text: input.prompt }],
-          })
-        );
+            prompt: [{ type: 'text', text: input.prompt }],
+          }),
+        )
         const stopReason =
-          typeof promptResult?.["stopReason"] === "string"
-            ? promptResult["stopReason"]
-            : "end_turn";
+          typeof promptResult?.['stopReason'] === 'string'
+            ? promptResult['stopReason']
+            : 'end_turn'
 
         if (settled || cancelled) {
-          return;
+          return
         }
 
-        if (stopReason === "rate_limit") {
+        if (stopReason === 'rate_limit') {
           emitOnce({
-            type: "error",
-            code: "OPENCODE_PROVIDER_LIMIT",
+            type: 'error',
+            code: 'OPENCODE_PROVIDER_LIMIT',
             message:
-              "OpenCode reached a provider rate limit. Retry later and check your plan or provider credits.",
+              'OpenCode reached a provider rate limit. Retry later and check your plan or provider credits.',
             recoverable: true,
-          });
-          settled = true;
-          return;
+          })
+          settled = true
+          return
         }
-        if (stopReason === "error") {
+        if (stopReason === 'error') {
           const providerFailure = classifyOpenCodeProviderFailure(
-            new Error(JSON.stringify(promptResult ?? {}))
-          );
+            new Error(JSON.stringify(promptResult ?? {})),
+          )
           if (providerFailure !== null) {
             emitOnce({
-              type: "error",
+              type: 'error',
               code: providerFailure.code,
               message: providerFailure.message,
               recoverable: true,
-            });
-            settled = true;
-            return;
+            })
+            settled = true
+            return
           }
         }
 
-        if (stopReason === "cancelled") {
+        if (stopReason === 'cancelled') {
           emitOnce({
-            type: "error",
-            code: "ACP_CANCELLED",
-            message: "Turn cancelled",
+            type: 'error',
+            code: 'ACP_CANCELLED',
+            message: 'Turn cancelled',
             recoverable: true,
-          });
-          settled = true;
-        } else if (stopReason === "end_turn") {
+          })
+          settled = true
+        } else if (stopReason === 'end_turn') {
           if (isHermesNoProvider(accumulatedText)) {
             emitOnce({
-              type: "error",
-              code: "HERMES_NO_PROVIDER",
+              type: 'error',
+              code: 'HERMES_NO_PROVIDER',
               message: HERMES_NO_PROVIDER_MESSAGE,
               recoverable: true,
-            });
+            })
           } else {
-            emitOnce({ type: "completed", rawText: accumulatedText });
+            emitOnce({ type: 'completed', rawText: accumulatedText })
           }
-          settled = true;
+          settled = true
         } else {
           emitOnce({
-            type: "completed",
-            rawText: accumulatedText !== "" ? accumulatedText : `Stopped: ${stopReason}`,
-          });
-          settled = true;
+            type: 'completed',
+            rawText:
+              accumulatedText !== ''
+                ? accumulatedText
+                : `Stopped: ${stopReason}`,
+          })
+          settled = true
         }
       } catch (error) {
         if (!settled && !cancelled) {
-          const providerFailure = classifyOpenCodeProviderFailure(error);
+          const providerFailure = classifyOpenCodeProviderFailure(error)
           if (providerFailure !== null) {
             emitOnce({
-              type: "error",
+              type: 'error',
               code: providerFailure.code,
               message: providerFailure.message,
               recoverable: true,
-            });
-            settled = true;
+            })
+            settled = true
           } else if (
-            isHermesNoProvider(error instanceof Error ? error.message : String(error))
+            isHermesNoProvider(
+              error instanceof Error ? error.message : String(error),
+            )
           ) {
             emitOnce({
-              type: "error",
-              code: "HERMES_NO_PROVIDER",
+              type: 'error',
+              code: 'HERMES_NO_PROVIDER',
               message: HERMES_NO_PROVIDER_MESSAGE,
               recoverable: true,
-            });
-            settled = true;
+            })
+            settled = true
           } else {
             fail(
-              error instanceof DriverError ? error.code : "ACP_PROTOCOL_ERROR",
-              (error as Error).message
-            );
+              error instanceof DriverError ? error.code : 'ACP_PROTOCOL_ERROR',
+              (error as Error).message,
+            )
           }
         }
       } finally {
         // The turn is over: close the ACP subprocess instead of leaking it.
         if (child.exitCode === null && child.signalCode === null) {
-          void terminateChild(child).catch(() => undefined);
+          void terminateChild(child).catch(() => undefined)
         }
       }
-    };
+    }
 
-    void runProtocol();
+    void runProtocol()
 
     const handle: RunHandle = {
       cancel: async (): Promise<void> => {
         if (cancelPromise !== null) {
-          return cancelPromise;
+          return cancelPromise
         }
-        cancelled = true;
+        cancelled = true
         cancelPromise = (async () => {
-          rejectAllHeldApprovals();
+          rejectAllHeldApprovals()
           if (sessionId !== undefined) {
             write({
-              jsonrpc: "2.0",
-              method: "session/cancel",
+              jsonrpc: '2.0',
+              method: 'session/cancel',
               params: { sessionId },
-            });
+            })
           }
           if (child.exitCode === null && child.signalCode === null) {
-            await delay(1500);
+            await delay(1500)
           }
           if (child.exitCode === null && child.signalCode === null) {
-            await terminateChild(child);
+            await terminateChild(child)
           }
-          settled = true;
-        })();
-        return cancelPromise;
+          settled = true
+        })()
+        return cancelPromise
       },
-      respondApproval: async (approvalId: string, approved: boolean): Promise<void> => {
-        resolveHeldApproval(approvalId, approved);
+      respondApproval: async (
+        approvalId: string,
+        approved: boolean,
+      ): Promise<void> => {
+        resolveHeldApproval(approvalId, approved)
       },
-    };
+    }
 
-    return handle;
+    return handle
   }
 }

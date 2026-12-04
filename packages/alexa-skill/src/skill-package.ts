@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import {
   AlexaEndpointUrlSchema,
   InvocationNamesSchema,
@@ -7,486 +7,553 @@ import {
   normalizeInvocationName,
   SUPPORTED_LOCALES,
   type SupportedLocale,
-} from "@any-agent-alexa/core";
-import { getSkillPackageDir } from "./skill-package-path.js";
+} from '@any-agent-alexa/core'
+import { getSkillPackageDir } from './skill-package-path.js'
 
 export const SKILL_PACKAGE_ENDPOINT_PLACEHOLDER =
-  "https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa";
+  'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa'
 
 export interface SkillPackageSettings {
-  enabledLocales: SupportedLocale[];
-  defaultLocale: SupportedLocale;
-  invocationNames: Partial<Record<SupportedLocale, string>>;
-  endpointUrl?: string;
+  enabledLocales: SupportedLocale[]
+  defaultLocale: SupportedLocale
+  invocationNames: Partial<Record<SupportedLocale, string>>
+  endpointUrl?: string
 }
 
 export interface SkillPackageProjectionOptions {
-  settings: SkillPackageSettings;
-  outputDir: string;
-  /** Defaults to the immutable bundled `skill-package/` templates. */
-  templateDir?: string;
+  settings: SkillPackageSettings
+  outputDir: string
+  templateDir?: string
 }
 
 export interface SkillPackageProjection {
-  settings: SkillPackageSettings;
-  templateDir: string;
-  files: Map<string, string>;
+  settings: SkillPackageSettings
+  templateDir: string
+  files: Map<string, string>
 }
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = Record<string, unknown>
 
 const REQUIRED_INTENTS = [
-  "AskAgentIntent",
-  "SwitchContextIntent",
-  "NewConversationIntent",
-  "StatusIntent",
-  "ResultIntent",
-  "CancelIntent",
-  "ConfirmPinIntent",
-  "AMAZON.HelpIntent",
-  "AMAZON.StopIntent",
-  "AMAZON.CancelIntent",
-  "AMAZON.FallbackIntent",
-] as const;
+  'AskAgentIntent',
+  'SwitchContextIntent',
+  'NewConversationIntent',
+  'StatusIntent',
+  'ResultIntent',
+  'CancelIntent',
+  'ConfirmPinIntent',
+  'AMAZON.HelpIntent',
+  'AMAZON.StopIntent',
+  'AMAZON.CancelIntent',
+  'AMAZON.FallbackIntent',
+] as const
 
-const MODEL_REQUIRED_INTENTS = new Set<string>(REQUIRED_INTENTS);
+const MODEL_REQUIRED_INTENTS = new Set<string>(REQUIRED_INTENTS)
 
 function isRecord(value: unknown): value is JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function recordAt(root: unknown, path: string[]): JsonRecord | null {
-  let current: unknown = root;
+  let current: unknown = root
   for (const segment of path) {
     if (!isRecord(current)) {
-      return null;
+      return null
     }
-    current = current[segment];
+    current = current[segment]
   }
-  return isRecord(current) ? current : null;
+  return isRecord(current) ? current : null
 }
 
 function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
+  return JSON.parse(JSON.stringify(value)) as T
 }
 
 function readJsonFile(path: string): unknown {
-  let raw: string;
+  let raw: string
   try {
-    raw = readFileSync(path, "utf8");
+    raw = readFileSync(path, 'utf8')
   } catch (error) {
-    throw new Error(`Cannot read skill-package template ${path}: ${(error as Error).message}`);
+    throw new Error(
+      `Cannot read skill-package template ${path}: ${(error as Error).message}`,
+    )
   }
   try {
-    return JSON.parse(raw);
+    return JSON.parse(raw)
   } catch (error) {
-    throw new Error(`Invalid JSON in skill-package template ${path}: ${(error as Error).message}`);
+    throw new Error(
+      `Invalid JSON in skill-package template ${path}: ${(error as Error).message}`,
+    )
   }
 }
 
-function invocationFor(settings: SkillPackageSettings, locale: SupportedLocale): string {
-  const configured = settings.invocationNames[locale];
-  return normalizeInvocationName(configured ?? defaultInvocationName(locale));
+function invocationFor(
+  settings: SkillPackageSettings,
+  locale: SupportedLocale,
+): string {
+  const configured = settings.invocationNames[locale]
+  return normalizeInvocationName(configured ?? defaultInvocationName(locale))
 }
 
 function examplePhrase(locale: SupportedLocale, invocation: string): string {
-  return locale === "en-US"
+  return locale === 'en-US'
     ? `Alexa, open ${invocation}`
-    : `Alexa, abre ${invocation}`;
+    : `Alexa, abre ${invocation}`
 }
 
 function validateSettings(settings: SkillPackageSettings): void {
   if (settings.enabledLocales.length === 0) {
-    throw new Error("At least one enabled locale is required");
+    throw new Error('At least one enabled locale is required')
   }
-  if (new Set(settings.enabledLocales).size !== settings.enabledLocales.length) {
-    throw new Error("enabledLocales must not contain duplicates");
+  if (
+    new Set(settings.enabledLocales).size !== settings.enabledLocales.length
+  ) {
+    throw new Error('enabledLocales must not contain duplicates')
   }
   for (const locale of settings.enabledLocales) {
     if (!SUPPORTED_LOCALES.includes(locale)) {
-      throw new Error(`Unsupported locale: ${locale}`);
+      throw new Error(`Unsupported locale: ${locale}`)
     }
   }
   if (!settings.enabledLocales.includes(settings.defaultLocale)) {
-    throw new Error("defaultLocale must be included in enabledLocales");
+    throw new Error('defaultLocale must be included in enabledLocales')
   }
   for (const locale of Object.keys(settings.invocationNames)) {
     if (!settings.enabledLocales.includes(locale as SupportedLocale)) {
-      throw new Error(`Invocation override for disabled locale: ${locale}`);
+      throw new Error(`Invocation override for disabled locale: ${locale}`)
     }
   }
-  const namesResult = InvocationNamesSchema.safeParse(settings.invocationNames);
+  const namesResult = InvocationNamesSchema.safeParse(settings.invocationNames)
   if (!namesResult.success) {
     throw new Error(
-      `Invalid invocation name: ${namesResult.error.issues[0]?.message ?? "unknown error"}`
-    );
+      `Invalid invocation name: ${namesResult.error.issues[0]?.message ?? 'unknown error'}`,
+    )
   }
   if (settings.endpointUrl !== undefined) {
-    const endpointResult = AlexaEndpointUrlSchema.safeParse(settings.endpointUrl);
+    const endpointResult = AlexaEndpointUrlSchema.safeParse(
+      settings.endpointUrl,
+    )
     if (!endpointResult.success) {
       throw new Error(
-        `Invalid endpointUrl: ${endpointResult.error.issues[0]?.message ?? "unknown error"}`
-      );
+        `Invalid endpointUrl: ${endpointResult.error.issues[0]?.message ?? 'unknown error'}`,
+      )
     }
   }
   for (const locale of settings.enabledLocales) {
-    const invocation = invocationFor(settings, locale);
+    const invocation = invocationFor(settings, locale)
     if (invocation.length < 3 || invocation.length > 50) {
-      throw new Error(`Invocation name for ${locale} must be between 3 and 50 characters`);
+      throw new Error(
+        `Invocation name for ${locale} must be between 3 and 50 characters`,
+      )
     }
   }
 }
 
-function assertNoSlotSamples(locale: SupportedLocale, intent: JsonRecord): void {
-  if (intent["samples"] !== undefined && !Array.isArray(intent["samples"])) {
-    throw new Error(`interaction model ${locale}: intent samples must be an array`);
+function assertNoSlotSamples(
+  locale: SupportedLocale,
+  intent: JsonRecord,
+): void {
+  if (intent['samples'] !== undefined && !Array.isArray(intent['samples'])) {
+    throw new Error(
+      `interaction model ${locale}: intent samples must be an array`,
+    )
   }
-  const slots = intent["slots"];
+  const slots = intent['slots']
   if (slots === undefined) {
-    return;
+    return
   }
   if (!Array.isArray(slots)) {
-    throw new Error(`interaction model ${locale}: intent slots must be an array`);
+    throw new Error(
+      `interaction model ${locale}: intent slots must be an array`,
+    )
   }
   for (const slot of slots) {
-    if (!isRecord(slot) || typeof slot["name"] !== "string" || typeof slot["type"] !== "string") {
-      throw new Error(`interaction model ${locale}: malformed slot`);
+    if (
+      !isRecord(slot) ||
+      typeof slot['name'] !== 'string' ||
+      typeof slot['type'] !== 'string'
+    ) {
+      throw new Error(`interaction model ${locale}: malformed slot`)
     }
-    if (slot["samples"] !== undefined) {
+    if (slot['samples'] !== undefined) {
       throw new Error(
-        `interaction model ${locale}: ${String(intent["name"])}.${String(slot["name"])} must not declare samples`
-      );
+        `interaction model ${locale}: ${String(intent['name'])}.${String(slot['name'])} must not declare samples`,
+      )
     }
   }
 }
 
-function validateSearchQuerySamples(locale: SupportedLocale, intent: JsonRecord): void {
-  const slots = intent["slots"];
+function validateSearchQuerySamples(
+  locale: SupportedLocale,
+  intent: JsonRecord,
+): void {
+  const slots = intent['slots']
   if (!Array.isArray(slots)) {
-    return;
+    return
   }
   const phraseSlots = slots.filter(
-    (slot) => isRecord(slot) && slot["type"] === "AMAZON.SearchQuery"
-  );
+    (slot) => isRecord(slot) && slot['type'] === 'AMAZON.SearchQuery',
+  )
   if (phraseSlots.length === 0) {
-    return;
+    return
   }
   if (phraseSlots.length !== 1 || slots.length !== 1) {
     throw new Error(
-      `interaction model ${locale}: ${String(intent["name"])} must have exactly one AMAZON.SearchQuery slot and no other slots`
-    );
+      `interaction model ${locale}: ${String(intent['name'])} must have exactly one AMAZON.SearchQuery slot and no other slots`,
+    )
   }
-  const slotName = (phraseSlots[0] as JsonRecord)["name"];
-  if (typeof slotName !== "string") {
-    throw new Error(`interaction model ${locale}: SearchQuery slot is missing a name`);
+  const slotName = (phraseSlots[0] as JsonRecord)['name']
+  if (typeof slotName !== 'string') {
+    throw new Error(
+      `interaction model ${locale}: SearchQuery slot is missing a name`,
+    )
   }
-  const samples = intent["samples"];
+  const samples = intent['samples']
   if (!Array.isArray(samples) || samples.length === 0) {
-    throw new Error(`interaction model ${locale}: ${String(intent["name"])} has no samples`);
+    throw new Error(
+      `interaction model ${locale}: ${String(intent['name'])} has no samples`,
+    )
   }
   for (const sample of samples) {
-    if (typeof sample !== "string") {
-      throw new Error(`interaction model ${locale}: samples must be strings`);
+    if (typeof sample !== 'string') {
+      throw new Error(`interaction model ${locale}: samples must be strings`)
     }
-    const slotNames = [...sample.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]);
+    const slotNames = [...sample.matchAll(/\{([^}]+)\}/g)].map(
+      (match) => match[1],
+    )
     if (slotNames.length !== 1 || slotNames[0] !== slotName) {
       throw new Error(
-        `interaction model ${locale}: sample "${sample}" in ${String(intent["name"])} must contain only {${slotName}}`
-      );
+        `interaction model ${locale}: sample "${sample}" in ${String(intent['name'])} must contain only {${slotName}}`,
+      )
     }
-    const firstToken = sample.split(/\s+/)[0];
+    const firstToken = sample.split(/\s+/)[0]
     if (firstToken === `{${slotName}}`) {
       throw new Error(
-        `interaction model ${locale}: sample "${sample}" must wrap the slot in a carrier phrase`
-      );
+        `interaction model ${locale}: sample "${sample}" must wrap the slot in a carrier phrase`,
+      )
     }
     const carrier = sample
-      .replaceAll(`{${slotName}}`, " ")
-      .replace(/[^\p{L}\p{N}\s]/gu, " ")
-      .trim();
+      .replaceAll(`{${slotName}}`, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .trim()
     if (carrier.length === 0) {
       throw new Error(
-        `interaction model ${locale}: sample "${sample}" has no carrier phrase`
-      );
+        `interaction model ${locale}: sample "${sample}" has no carrier phrase`,
+      )
     }
   }
 }
 
-export function validateInteractionModel(locale: SupportedLocale, raw: unknown): void {
-  const languageModel = recordAt(raw, ["interactionModel", "languageModel"]);
+export function validateInteractionModel(
+  locale: SupportedLocale,
+  raw: unknown,
+): void {
+  const languageModel = recordAt(raw, ['interactionModel', 'languageModel'])
   if (languageModel === null) {
-    throw new Error(`interaction model ${locale}: missing interactionModel.languageModel`);
+    throw new Error(
+      `interaction model ${locale}: missing interactionModel.languageModel`,
+    )
   }
-  const invocationName = languageModel["invocationName"];
-  if (typeof invocationName !== "string" || invocationName.trim() === "") {
-    throw new Error(`interaction model ${locale}: missing invocationName`);
+  const invocationName = languageModel['invocationName']
+  if (typeof invocationName !== 'string' || invocationName.trim() === '') {
+    throw new Error(`interaction model ${locale}: missing invocationName`)
   }
-  const intents = languageModel["intents"];
+  const intents = languageModel['intents']
   if (!Array.isArray(intents) || intents.length === 0) {
-    throw new Error(`interaction model ${locale}: intents must be a non-empty array`);
+    throw new Error(
+      `interaction model ${locale}: intents must be a non-empty array`,
+    )
   }
-  const names = new Set<string>();
+  const names = new Set<string>()
   for (const intent of intents) {
-    if (!isRecord(intent) || typeof intent["name"] !== "string") {
-      throw new Error(`interaction model ${locale}: malformed intent`);
+    if (!isRecord(intent) || typeof intent['name'] !== 'string') {
+      throw new Error(`interaction model ${locale}: malformed intent`)
     }
-    names.add(intent["name"]);
-    assertNoSlotSamples(locale, intent);
-    validateSearchQuerySamples(locale, intent);
+    names.add(intent['name'])
+    assertNoSlotSamples(locale, intent)
+    validateSearchQuerySamples(locale, intent)
   }
   for (const required of MODEL_REQUIRED_INTENTS) {
     if (!names.has(required)) {
-      throw new Error(`interaction model ${locale}: missing intent ${required}`);
+      throw new Error(`interaction model ${locale}: missing intent ${required}`)
     }
   }
   const confirmPin = intents.find(
-    (intent) => isRecord(intent) && intent["name"] === "ConfirmPinIntent"
-  );
-  const pinSlots = isRecord(confirmPin) ? confirmPin["slots"] : undefined;
+    (intent) => isRecord(intent) && intent['name'] === 'ConfirmPinIntent',
+  )
+  const pinSlots = isRecord(confirmPin) ? confirmPin['slots'] : undefined
   if (
     !Array.isArray(pinSlots) ||
     pinSlots.length !== 1 ||
     !isRecord(pinSlots[0]) ||
-    pinSlots[0]["name"] !== "pin" ||
-    pinSlots[0]["type"] !== "AMAZON.FOUR_DIGIT_NUMBER"
+    pinSlots[0]['name'] !== 'pin' ||
+    pinSlots[0]['type'] !== 'AMAZON.FOUR_DIGIT_NUMBER'
   ) {
     throw new Error(
-      `interaction model ${locale}: ConfirmPinIntent must use the AMAZON.FOUR_DIGIT_NUMBER pin slot`
-    );
+      `interaction model ${locale}: ConfirmPinIntent must use the AMAZON.FOUR_DIGIT_NUMBER pin slot`,
+    )
   }
-  const types = languageModel["types"];
+  const types = languageModel['types']
   if (types !== undefined && !Array.isArray(types)) {
-    throw new Error(`interaction model ${locale}: types must be an array`);
+    throw new Error(`interaction model ${locale}: types must be an array`)
   }
 }
 
 export interface ValidatedSkillPackage {
-  manifest: JsonRecord;
-  models: Map<SupportedLocale, JsonRecord>;
+  manifest: JsonRecord
+  models: Map<SupportedLocale, JsonRecord>
 }
 
 export function validateSkillPackageFiles(
   files: ReadonlyMap<string, string>,
-  settings?: SkillPackageSettings
+  settings?: SkillPackageSettings,
 ): ValidatedSkillPackage {
   const modelLocales = [...files.keys()]
-    .filter((path) => path.startsWith("interactionModels/custom/") && path.endsWith(".json"))
-    .map((path) => path.slice("interactionModels/custom/".length, -".json".length))
+    .filter(
+      (path) =>
+        path.startsWith('interactionModels/custom/') && path.endsWith('.json'),
+    )
+    .map((path) =>
+      path.slice('interactionModels/custom/'.length, -'.json'.length),
+    )
     .filter((locale): locale is SupportedLocale =>
-      (SUPPORTED_LOCALES as readonly string[]).includes(locale)
-    );
-  const locales = settings?.enabledLocales ?? modelLocales;
-  const expected = new Set(["skill.json"]);
+      (SUPPORTED_LOCALES as readonly string[]).includes(locale),
+    )
+  const locales = settings?.enabledLocales ?? modelLocales
+  const expected = new Set(['skill.json'])
   for (const locale of locales) {
-    expected.add(`interactionModels/custom/${locale}.json`);
+    expected.add(`interactionModels/custom/${locale}.json`)
   }
   for (const path of files.keys()) {
     if (!expected.has(path)) {
-      throw new Error(`Unexpected generated skill-package file: ${path}`);
+      throw new Error(`Unexpected generated skill-package file: ${path}`)
     }
   }
   for (const path of expected) {
     if (!files.has(path)) {
-      throw new Error(`Missing generated skill-package file: ${path}`);
+      throw new Error(`Missing generated skill-package file: ${path}`)
     }
   }
 
-  const manifest = JSON.parse(files.get("skill.json") ?? "null") as unknown;
+  const manifest = JSON.parse(files.get('skill.json') ?? 'null') as unknown
   if (!isRecord(manifest)) {
-    throw new Error("Generated skill.json is not a JSON object");
+    throw new Error('Generated skill.json is not a JSON object')
   }
-  if (manifest["manifestVersion"] !== "1.0") {
-    throw new Error("Generated skill.json has an unsupported manifestVersion");
+  if (manifest['manifestVersion'] !== '1.0') {
+    throw new Error('Generated skill.json has an unsupported manifestVersion')
   }
-  const localesRecord = recordAt(manifest, ["publishingInformation", "locales"]);
+  const localesRecord = recordAt(manifest, ['publishingInformation', 'locales'])
   if (localesRecord === null) {
-    throw new Error("Generated skill.json is missing publishingInformation.locales");
-  }
-  const manifestLocales = Object.keys(localesRecord).sort();
-  const enabledLocales = [...locales].sort();
-  if (manifestLocales.join(",") !== enabledLocales.join(",")) {
     throw new Error(
-      `Generated skill.json locales must be exactly ${enabledLocales.join(", ")}; got ${manifestLocales.join(", ")}`
-    );
+      'Generated skill.json is missing publishingInformation.locales',
+    )
   }
-  const endpoint = recordAt(manifest, ["apis", "custom", "endpoint"]);
-  if (endpoint === null || typeof endpoint["uri"] !== "string") {
-    throw new Error("Generated skill.json is missing apis.custom.endpoint.uri");
+  const manifestLocales = Object.keys(localesRecord).sort()
+  const enabledLocales = [...locales].sort()
+  if (manifestLocales.join(',') !== enabledLocales.join(',')) {
+    throw new Error(
+      `Generated skill.json locales must be exactly ${enabledLocales.join(', ')}; got ${manifestLocales.join(', ')}`,
+    )
+  }
+  const endpoint = recordAt(manifest, ['apis', 'custom', 'endpoint'])
+  if (endpoint === null || typeof endpoint['uri'] !== 'string') {
+    throw new Error('Generated skill.json is missing apis.custom.endpoint.uri')
   }
   if (settings !== undefined) {
-    const expectedEndpoint = settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER;
-    if (endpoint["uri"] !== expectedEndpoint) {
-      throw new Error("Generated skill.json endpoint does not match the requested endpoint");
+    const expectedEndpoint =
+      settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
+    if (endpoint['uri'] !== expectedEndpoint) {
+      throw new Error(
+        'Generated skill.json endpoint does not match the requested endpoint',
+      )
     }
   }
 
-  const models = new Map<SupportedLocale, JsonRecord>();
+  const models = new Map<SupportedLocale, JsonRecord>()
   for (const locale of locales) {
-    const path = `interactionModels/custom/${locale}.json`;
-    const parsed = JSON.parse(files.get(path) ?? "null") as unknown;
-    validateInteractionModel(locale, parsed);
-    const languageModel = recordAt(parsed, ["interactionModel", "languageModel"]);
+    const path = `interactionModels/custom/${locale}.json`
+    const parsed = JSON.parse(files.get(path) ?? 'null') as unknown
+    validateInteractionModel(locale, parsed)
+    const languageModel = recordAt(parsed, [
+      'interactionModel',
+      'languageModel',
+    ])
     if (languageModel === null) {
-      throw new Error(`interaction model ${locale}: missing languageModel`);
+      throw new Error(`interaction model ${locale}: missing languageModel`)
     }
     if (settings !== undefined) {
-      const expectedInvocation = invocationFor(settings, locale);
-      if (languageModel["invocationName"] !== expectedInvocation) {
+      const expectedInvocation = invocationFor(settings, locale)
+      if (languageModel['invocationName'] !== expectedInvocation) {
         throw new Error(
-          `interaction model ${locale}: invocationName must be "${expectedInvocation}"`
-        );
+          `interaction model ${locale}: invocationName must be "${expectedInvocation}"`,
+        )
       }
-      const localeMeta = localesRecord[locale];
-      const phrases = isRecord(localeMeta) ? localeMeta["examplePhrases"] : undefined;
+      const localeMeta = localesRecord[locale]
+      const phrases = isRecord(localeMeta)
+        ? localeMeta['examplePhrases']
+        : undefined
       if (
         !Array.isArray(phrases) ||
         phrases.length === 0 ||
         phrases[0] !== examplePhrase(locale, expectedInvocation)
       ) {
         throw new Error(
-          `Generated skill.json example phrase for ${locale} must use the invocation name`
-        );
+          `Generated skill.json example phrase for ${locale} must use the invocation name`,
+        )
       }
     }
-    models.set(locale, parsed as JsonRecord);
+    models.set(locale, parsed as JsonRecord)
   }
-  return { manifest, models };
+  return { manifest, models }
 }
 
 export function buildSkillPackageFiles(
   settings: SkillPackageSettings,
-  templateDir: string = getSkillPackageDir()
+  templateDir: string = getSkillPackageDir(),
 ): Map<string, string> {
-  validateSettings(settings);
+  validateSettings(settings)
 
-  const manifest = readJsonFile(join(templateDir, "skill.json"));
+  const manifest = readJsonFile(join(templateDir, 'skill.json'))
   if (!isRecord(manifest)) {
-    throw new Error("skill.json template must be a JSON object");
+    throw new Error('skill.json template must be a JSON object')
   }
-  const manifestCopy = clone(manifest);
-  const publishing = recordAt(manifestCopy, ["publishingInformation"]);
+  const manifestCopy = clone(manifest)
+  const publishing = recordAt(manifestCopy, ['publishingInformation'])
   if (publishing === null) {
-    throw new Error("skill.json template is missing publishingInformation");
+    throw new Error('skill.json template is missing publishingInformation')
   }
-  const templateLocales = publishing["locales"];
+  const templateLocales = publishing['locales']
   if (!isRecord(templateLocales)) {
-    throw new Error("skill.json template is missing publishingInformation.locales");
+    throw new Error(
+      'skill.json template is missing publishingInformation.locales',
+    )
   }
 
-  const filteredLocales: JsonRecord = {};
+  const filteredLocales: JsonRecord = {}
   for (const locale of settings.enabledLocales) {
-    const localeMeta = templateLocales[locale];
+    const localeMeta = templateLocales[locale]
     if (!isRecord(localeMeta)) {
-      throw new Error(`skill.json template is missing locale metadata for ${locale}`);
+      throw new Error(
+        `skill.json template is missing locale metadata for ${locale}`,
+      )
     }
-    const localeCopy = clone(localeMeta);
-    const invocation = invocationFor(settings, locale);
-    const phrases = localeCopy["examplePhrases"];
-    localeCopy["examplePhrases"] = Array.isArray(phrases) && phrases.length > 0
-      ? [examplePhrase(locale, invocation), ...phrases.slice(1)]
-      : [examplePhrase(locale, invocation)];
-    filteredLocales[locale] = localeCopy;
+    const localeCopy = clone(localeMeta)
+    const invocation = invocationFor(settings, locale)
+    const phrases = localeCopy['examplePhrases']
+    localeCopy['examplePhrases'] =
+      Array.isArray(phrases) && phrases.length > 0
+        ? [examplePhrase(locale, invocation), ...phrases.slice(1)]
+        : [examplePhrase(locale, invocation)]
+    filteredLocales[locale] = localeCopy
   }
-  publishing["locales"] = filteredLocales;
+  publishing['locales'] = filteredLocales
 
-  const apis = recordAt(manifestCopy, ["apis"]);
+  const apis = recordAt(manifestCopy, ['apis'])
   if (apis === null) {
-    throw new Error("skill.json template is missing apis");
+    throw new Error('skill.json template is missing apis')
   }
-  const custom = recordAt(apis, ["custom"]);
+  const custom = recordAt(apis, ['custom'])
   if (custom === null) {
-    throw new Error("skill.json template is missing apis.custom");
+    throw new Error('skill.json template is missing apis.custom')
   }
-  const endpoint = recordAt(custom, ["endpoint"]);
+  const endpoint = recordAt(custom, ['endpoint'])
   if (endpoint === null) {
-    throw new Error("skill.json template is missing apis.custom.endpoint");
+    throw new Error('skill.json template is missing apis.custom.endpoint')
   }
-  endpoint["uri"] = settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER;
+  endpoint['uri'] = settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
 
-  const files = new Map<string, string>();
-  files.set("skill.json", `${JSON.stringify(manifestCopy, null, 2)}\n`);
+  const files = new Map<string, string>()
+  files.set('skill.json', `${JSON.stringify(manifestCopy, null, 2)}\n`)
 
   for (const locale of settings.enabledLocales) {
     const templatePath = join(
       templateDir,
-      "interactionModels",
-      "custom",
-      `${locale}.json`
-    );
-    const model = readJsonFile(templatePath);
+      'interactionModels',
+      'custom',
+      `${locale}.json`,
+    )
+    const model = readJsonFile(templatePath)
     if (!isRecord(model)) {
-      throw new Error(`Interaction model template for ${locale} must be a JSON object`);
+      throw new Error(
+        `Interaction model template for ${locale} must be a JSON object`,
+      )
     }
-    const modelCopy = clone(model);
-    const languageModel = recordAt(modelCopy, ["interactionModel", "languageModel"]);
+    const modelCopy = clone(model)
+    const languageModel = recordAt(modelCopy, [
+      'interactionModel',
+      'languageModel',
+    ])
     if (languageModel === null) {
-      throw new Error(`Interaction model template for ${locale} is missing languageModel`);
+      throw new Error(
+        `Interaction model template for ${locale} is missing languageModel`,
+      )
     }
-    languageModel["invocationName"] = invocationFor(settings, locale);
-    const relative = `interactionModels/custom/${locale}.json`;
-    files.set(relative, `${JSON.stringify(modelCopy, null, 2)}\n`);
+    languageModel['invocationName'] = invocationFor(settings, locale)
+    const relative = `interactionModels/custom/${locale}.json`
+    files.set(relative, `${JSON.stringify(modelCopy, null, 2)}\n`)
   }
 
-  validateSkillPackageFiles(files, settings);
-  return files;
+  validateSkillPackageFiles(files, settings)
+  return files
 }
 
 export function writeSkillPackageFiles(
   files: ReadonlyMap<string, string>,
   outputDir: string,
-  templateDir: string = getSkillPackageDir()
+  templateDir: string = getSkillPackageDir(),
 ): void {
-  const absoluteOutput = resolve(outputDir);
-  const absoluteTemplate = resolve(templateDir);
+  const absoluteOutput = resolve(outputDir)
+  const absoluteTemplate = resolve(templateDir)
   if (absoluteOutput === absoluteTemplate) {
-    throw new Error("Refusing to overwrite the bundled skill-package templates");
+    throw new Error('Refusing to overwrite the bundled skill-package templates')
   }
-  mkdirSync(absoluteOutput, { recursive: true });
+  mkdirSync(absoluteOutput, { recursive: true })
   for (const [relative, contents] of files) {
-    const target = join(absoluteOutput, ...relative.split("/"));
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, contents, { mode: 0o644 });
+    const target = join(absoluteOutput, ...relative.split('/'))
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, contents, { mode: 0o644 })
   }
-  validateSkillPackageFiles(files);
+  validateSkillPackageFiles(files)
 }
 
 /**
- * Projects the immutable ASK CLI v2 templates into an AATA-managed skill
- * package. `project()` is side-effect free; `write()` creates the output
- * directory and validates every generated JSON file.
+ * Projects the immutable ASK CLI v2 templates into an AATA-managed package.
+ * `project()` is side-effect free; `write()` creates the output directory and
+ * validates every generated JSON file.
  */
 export class SkillPackageProjector {
-  private readonly options: SkillPackageProjectionOptions;
+  private readonly options: SkillPackageProjectionOptions
 
   constructor(options: SkillPackageProjectionOptions) {
-    this.options = options;
+    this.options = options
   }
 
   project(): SkillPackageProjection {
-    const templateDir = this.options.templateDir ?? getSkillPackageDir();
+    const templateDir = this.options.templateDir ?? getSkillPackageDir()
     return {
       settings: this.options.settings,
       templateDir,
       files: buildSkillPackageFiles(this.options.settings, templateDir),
-    };
+    }
   }
 
   write(): SkillPackageProjection {
-    const projection = this.project();
+    const projection = this.project()
     if (resolve(this.options.outputDir) === resolve(projection.templateDir)) {
-      throw new Error("Refusing to overwrite the bundled skill-package templates");
+      throw new Error(
+        'Refusing to overwrite the bundled skill-package templates',
+      )
     }
-    rmSync(this.options.outputDir, { recursive: true, force: true });
+    rmSync(this.options.outputDir, { recursive: true, force: true })
     writeSkillPackageFiles(
       projection.files,
       this.options.outputDir,
-      projection.templateDir
-    );
-    return projection;
+      projection.templateDir,
+    )
+    return projection
   }
 
-  /** Removes a previously generated managed package (used by tests/rollback). */
   static remove(outputDir: string): void {
-    rmSync(outputDir, { recursive: true, force: true });
+    rmSync(outputDir, { recursive: true, force: true })
   }
 }

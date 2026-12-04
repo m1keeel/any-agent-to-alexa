@@ -11,7 +11,13 @@
           "dile a Claude que revise los tests",
           "cómo va la tarea"
         ],
-        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+        "keywords": [
+          "agentes",
+          "programación",
+          "productividad",
+          "claude",
+          "opencode"
+        ]
       },
       "es-MX": {
         "name": "Mi Agente",
@@ -22,7 +28,13 @@
           "dile a Claude que revise los tests",
           "cómo va la tarea"
         ],
-        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+        "keywords": [
+          "agentes",
+          "programación",
+          "productividad",
+          "claude",
+          "opencode"
+        ]
       },
       "es-US": {
         "name": "Mi Agente",
@@ -33,7 +45,13 @@
           "dile a Claude que revise los tests",
           "cómo va la tarea"
         ],
-        "keywords": ["agentes", "programación", "productividad", "claude", "opencode"]
+        "keywords": [
+          "agentes",
+          "programación",
+          "productividad",
+          "claude",
+          "opencode"
+        ]
       },
       "en-US": {
         "name": "My Agent",

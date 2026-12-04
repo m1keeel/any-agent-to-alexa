@@ -1,4 +1,4 @@
-import type { SupportedLocale } from "../contracts/index.js";
+import type { SupportedLocale } from '../contracts/index.js'
 import {
   normalizeLocaleTag,
   primaryLanguageSubtag,
@@ -6,9 +6,9 @@ import {
   type FormatterKey,
   type MessageKey,
   type VoiceDialogCatalog,
-} from "./catalog.js";
+} from './catalog.js'
 
-export type { MessageKey } from "./catalog.js";
+export type { MessageKey } from './catalog.js'
 
 /**
  * Returns the spoken message for `key`, replacing `{placeholder}` tokens with
@@ -19,27 +19,20 @@ export type { MessageKey } from "./catalog.js";
 export function message(
   locale: string,
   key: MessageKey,
-  values: Record<string, string> = {}
+  values: Record<string, string> = {},
 ): string {
-  const template = resolveVoiceCatalog(locale).messages[key];
+  const template = resolveVoiceCatalog(locale).messages[key]
   return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
-    Object.hasOwn(values, name) ? (values[name] ?? match) : match
-  );
+    Object.hasOwn(values, name) ? (values[name] ?? match) : match,
+  )
 }
 
-/**
- * Returns a `VoiceFormatter` instruction or replacement token from the
- * resolved voice locale catalog.
- */
 export function formatterText(locale: string, key: FormatterKey): string {
-  return resolveVoiceCatalog(locale).formatter[key];
+  return resolveVoiceCatalog(locale).formatter[key]
 }
 
-/**
- * Returns the complete Alexa dialog catalog for the requested locale.
- */
 export function dialogStrings(locale: string): VoiceDialogCatalog {
-  return resolveVoiceCatalog(locale).dialog;
+  return resolveVoiceCatalog(locale).dialog
 }
 
 /**
@@ -48,18 +41,18 @@ export function dialogStrings(locale: string): VoiceDialogCatalog {
  * separately through the catalog.
  */
 export function speechLanguage(locale: string): SupportedLocale {
-  const normalized = normalizeLocaleTag(locale);
-  if (normalized === "es-mx") {
-    return "es-MX";
+  const normalized = normalizeLocaleTag(locale)
+  if (normalized === 'es-mx') {
+    return 'es-MX'
   }
-  if (normalized === "es-us") {
-    return "es-US";
+  if (normalized === 'es-us') {
+    return 'es-US'
   }
-  if (normalized === "es-es") {
-    return "es-ES";
+  if (normalized === 'es-es') {
+    return 'es-ES'
   }
-  if (normalized === "en-us") {
-    return "en-US";
+  if (normalized === 'en-us') {
+    return 'en-US'
   }
-  return primaryLanguageSubtag(normalized) === "es" ? "es-ES" : "en-US";
+  return primaryLanguageSubtag(normalized) === 'es' ? 'es-ES' : 'en-US'
 }

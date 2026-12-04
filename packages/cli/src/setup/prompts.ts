@@ -1,5 +1,5 @@
-import { existsSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, statSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
 import {
   AlexaEndpointUrlSchema,
   InvocationNamesSchema,
@@ -11,8 +11,8 @@ import {
   normalizeInvocationName,
   type SecurityMode,
   type SupportedLocale,
-} from "@any-agent-alexa/core";
-import { LOCALE_CATALOG, localeLabel } from "../catalog/locales.js";
+} from '@any-agent-alexa/core'
+import { LOCALE_CATALOG, localeLabel } from '../catalog/locales.js'
 import {
   AGENT_TEMPLATES,
   agentTemplateFor,
@@ -23,531 +23,561 @@ import {
   slugifyId,
   type AgentInteractiveField,
   type AgentTemplate,
-} from "../catalog/agents.js";
-import type { PromptAdapter } from "../ui/clack.js";
-import {
-  cloneRecord,
-  ensureDraftShape,
-  type JsonRecord,
-} from "./planner.js";
+} from '../catalog/agents.js'
+import type { PromptAdapter } from '../ui/clack.js'
+import { cloneRecord, ensureDraftShape, type JsonRecord } from './planner.js'
 
 export type SetupSection =
-  | "Locales"
-  | "Agents"
-  | "Workspaces"
-  | "Security"
-  | "Invocation"
-  | "Endpoint"
-  | "Alexa identity";
+  | 'Locales'
+  | 'Agents'
+  | 'Workspaces'
+  | 'Security'
+  | 'Invocation'
+  | 'Endpoint'
+  | 'Alexa identity'
 
 export const SETUP_SECTIONS: readonly SetupSection[] = [
-  "Locales",
-  "Agents",
-  "Workspaces",
-  "Security",
-  "Invocation",
-  "Endpoint",
-  "Alexa identity",
-];
+  'Locales',
+  'Agents',
+  'Workspaces',
+  'Security',
+  'Invocation',
+  'Endpoint',
+  'Alexa identity',
+]
 
 export interface SetupPromptOptions {
-  prompt: PromptAdapter;
-  draft: JsonRecord;
-  configPath: string;
-  existingConfig: boolean;
-  detectedAgents: ReadonlySet<string>;
-  applicationId?: string;
-  allowedUserIds: readonly string[];
-  /** When true, allow an empty directory to be created for a workspace. */
-  allowCreateDirectory?: boolean;
+  prompt: PromptAdapter
+  draft: JsonRecord
+  configPath: string
+  existingConfig: boolean
+  detectedAgents: ReadonlySet<string>
+  applicationId?: string
+  allowedUserIds: readonly string[]
+  allowCreateDirectory?: boolean
 }
 
 export interface SetupPromptResult {
-  draft: JsonRecord;
-  applicationId?: string;
-  allowedUserIds: string[];
-  directoriesToCreate: string[];
-  cancelled: boolean;
+  draft: JsonRecord
+  applicationId?: string
+  allowedUserIds: string[]
+  directoriesToCreate: string[]
+  cancelled: boolean
 }
 
 function record(value: unknown): JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
-    : {};
+    : {}
 }
 
 function arrayOfStrings(value: unknown): string[] {
   return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
+    ? value.filter((item): item is string => typeof item === 'string')
+    : []
 }
 
-function tryText(prompt: PromptAdapter, options: Parameters<PromptAdapter["text"]>[0]): Promise<string | null> {
-  return prompt.text(options);
+function tryText(
+  prompt: PromptAdapter,
+  options: Parameters<PromptAdapter['text']>[0],
+): Promise<string | null> {
+  return prompt.text(options)
 }
 
 function validateLocaleInvocation(
   value: string,
-  locale: SupportedLocale
+  locale: SupportedLocale,
 ): string | undefined {
-  if (value.trim() === "") {
-    return "Enter an invocation name.";
+  if (value.trim() === '') {
+    return 'Enter an invocation name.'
   }
-  const result = InvocationNamesSchema.safeParse({ [locale]: value });
+  const result = InvocationNamesSchema.safeParse({ [locale]: value })
   if (result.success) {
-    return undefined;
+    return undefined
   }
-  return result.error.issues[0]?.message ?? "Invalid invocation name.";
+  return result.error.issues[0]?.message ?? 'Invalid invocation name.'
 }
 
 function validateEndpoint(value: string): string | undefined {
-  if (value.trim() === "") {
-    return undefined;
+  if (value.trim() === '') {
+    return undefined
   }
-  const result = AlexaEndpointUrlSchema.safeParse(value.trim());
+  const result = AlexaEndpointUrlSchema.safeParse(value.trim())
   if (result.success) {
-    return undefined;
+    return undefined
   }
-  return result.error.issues[0]?.message ?? "Invalid endpoint URL.";
+  return result.error.issues[0]?.message ?? 'Invalid endpoint URL.'
 }
 
 function parseJsonField(
   value: string,
-  required: boolean
+  required: boolean,
 ): { ok: true; value: unknown } | { ok: false; message: string } {
-  if (value.trim() === "") {
+  if (value.trim() === '') {
     return required
-      ? { ok: false, message: "This value is required." }
-      : { ok: true, value: undefined };
+      ? { ok: false, message: 'This value is required.' }
+      : { ok: true, value: undefined }
   }
   try {
-    return { ok: true, value: JSON.parse(value) as unknown };
+    return { ok: true, value: JSON.parse(value) as unknown }
   } catch (error) {
-    return { ok: false, message: `Invalid JSON: ${(error as Error).message}` };
+    return { ok: false, message: `Invalid JSON: ${(error as Error).message}` }
   }
 }
 
 function fieldInitialValue(
   field: AgentInteractiveField,
-  config: JsonRecord
+  config: JsonRecord,
 ): string {
-  const current = getNestedValue(config, field.key);
-  if (typeof current === "string") {
-    return current;
+  const current = getNestedValue(config, field.key)
+  if (typeof current === 'string') {
+    return current
   }
-  if (typeof current === "number" || typeof current === "boolean") {
-    return String(current);
+  if (typeof current === 'number' || typeof current === 'boolean') {
+    return String(current)
   }
-  return field.defaultValue ?? "";
+  return field.defaultValue ?? ''
 }
 
 async function promptAgentField(
   prompt: PromptAdapter,
   template: AgentTemplate,
   field: AgentInteractiveField,
-  config: JsonRecord
+  config: JsonRecord,
 ): Promise<boolean> {
-  if (field.kind === "secret") {
-    const current = getNestedValue(config, field.key);
+  if (field.kind === 'secret') {
+    const current = getNestedValue(config, field.key)
     const answer = await prompt.password({
-      message: `${field.label}${current !== undefined ? " (leave blank to keep current value)" : ""}`,
-    });
+      message: `${field.label}${current !== undefined ? ' (leave blank to keep current value)' : ''}`,
+    })
     if (answer === null) {
-      return false;
+      return false
     }
-    if (answer.trim() === "") {
-      return true;
+    if (answer.trim() === '') {
+      return true
     }
-    setNestedValue(config, field.key, answer);
-    return true;
+    setNestedValue(config, field.key, answer)
+    return true
   }
 
-  if (field.kind === "enum") {
-    const options = field.options ?? [];
-    const current = fieldInitialValue(field, config);
+  if (field.kind === 'enum') {
+    const options = field.options ?? []
+    const current = fieldInitialValue(field, config)
     const selected = await prompt.select({
       message: field.label,
       options: options.map((option) => ({ value: option, label: option })),
       ...(options.includes(current) ? { initialValue: current } : {}),
-    });
+    })
     if (selected === null) {
-      return false;
+      return false
     }
-    setNestedValue(config, field.key, selected);
-    return true;
+    setNestedValue(config, field.key, selected)
+    return true
   }
 
-  if (field.kind === "boolean") {
-    const current = getNestedValue(config, field.key);
+  if (field.kind === 'boolean') {
+    const current = getNestedValue(config, field.key)
     const selected = await prompt.confirm({
       message: field.label,
-      initialValue: typeof current === "boolean" ? current : false,
-    });
+      initialValue: typeof current === 'boolean' ? current : false,
+    })
     if (selected === null) {
-      return false;
+      return false
     }
-    setNestedValue(config, field.key, selected);
-    return true;
+    setNestedValue(config, field.key, selected)
+    return true
   }
 
-  const current = fieldInitialValue(field, config);
-  if (field.kind === "json") {
-    let value = current;
+  const current = fieldInitialValue(field, config)
+  if (field.kind === 'json') {
+    let value = current
     for (;;) {
       const answer = await tryText(prompt, {
         message: field.label,
-        ...(value !== "" ? { defaultValue: value } : {}),
-        ...(field.required === true ? { validate: (input: string) => {
-          const parsed = parseJsonField(input, true);
-          return parsed.ok ? undefined : parsed.message;
-        } } : {}),
-      });
+        ...(value !== '' ? { defaultValue: value } : {}),
+        ...(field.required === true
+          ? {
+              validate: (input: string) => {
+                const parsed = parseJsonField(input, true)
+                return parsed.ok ? undefined : parsed.message
+              },
+            }
+          : {}),
+      })
       if (answer === null) {
-        return false;
+        return false
       }
-      const parsed = parseJsonField(answer.trim() === "" ? current : answer, field.required === true);
+      const parsed = parseJsonField(
+        answer.trim() === '' ? current : answer,
+        field.required === true,
+      )
       if (!parsed.ok) {
-        prompt.log.error(parsed.message);
-        value = answer;
-        continue;
+        prompt.log.error(parsed.message)
+        value = answer
+        continue
       }
       if (parsed.value === undefined) {
-        deleteKey(config, field.key);
+        deleteKey(config, field.key)
       } else {
-        setNestedValue(config, field.key, parsed.value);
+        setNestedValue(config, field.key, parsed.value)
       }
-      return true;
+      return true
     }
   }
 
   for (;;) {
     const answer = await tryText(prompt, {
       message: field.label,
-      ...(current !== "" ? { defaultValue: current } : {}),
+      ...(current !== '' ? { defaultValue: current } : {}),
       ...(field.hint !== undefined ? { placeholder: field.hint } : {}),
       ...(field.required === true
         ? {
             validate: (input: string) =>
-              input.trim() === "" ? "This value is required." : undefined,
+              input.trim() === '' ? 'This value is required.' : undefined,
           }
         : {}),
-    });
+    })
     if (answer === null) {
-      return false;
+      return false
     }
-    if (answer.trim() === "") {
+    if (answer.trim() === '') {
       if (field.required === true) {
-        continue;
+        continue
       }
-      deleteKey(config, field.key);
-      return true;
+      deleteKey(config, field.key)
+      return true
     }
-    setNestedValue(config, field.key, answer.trim());
-    return true;
+    setNestedValue(config, field.key, answer.trim())
+    return true
   }
 }
 
 function deleteKey(target: JsonRecord, key: string): void {
-  const segments = key.split(".");
-  let current = target;
+  const segments = key.split('.')
+  let current = target
   for (const segment of segments.slice(0, -1)) {
-    const next = current[segment];
-    if (next === null || typeof next !== "object" || Array.isArray(next)) {
-      return;
+    const next = current[segment]
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) {
+      return
     }
-    current = next as JsonRecord;
+    current = next as JsonRecord
   }
-  const last = segments.at(-1);
+  const last = segments.at(-1)
   if (last !== undefined) {
-    delete current[last];
+    delete current[last]
   }
 }
 
 async function promptAgentConfig(
   prompt: PromptAdapter,
   template: AgentTemplate,
-  config: JsonRecord
+  config: JsonRecord,
 ): Promise<boolean> {
   for (const field of template.fields) {
-    const keepGoing = await promptAgentField(prompt, template, field, config);
+    const keepGoing = await promptAgentField(prompt, template, field, config)
     if (!keepGoing) {
-      return false;
+      return false
     }
   }
-  return true;
+  return true
 }
 
 export async function promptAgentConfiguration(
   prompt: PromptAdapter,
   template: AgentTemplate,
-  config: JsonRecord
+  config: JsonRecord,
 ): Promise<boolean> {
-  return await promptAgentConfig(prompt, template, config);
+  return await promptAgentConfig(prompt, template, config)
 }
 
 function findAgentByKind(
   agents: JsonRecord,
-  kind: string
+  kind: string,
 ): { id: string; config: JsonRecord } | undefined {
   for (const [id, value] of Object.entries(agents)) {
-    const config = record(value);
-    if (config["driver"] === kind) {
-      return { id, config };
+    const config = record(value)
+    if (config['driver'] === kind) {
+      return { id, config }
     }
   }
-  return undefined;
+  return undefined
 }
 
 function uniqueAgentId(agents: JsonRecord, template: AgentTemplate): string {
-  let id = template.defaultId;
-  let index = 2;
+  let id = template.defaultId
+  let index = 2
   while (id in agents) {
-    id = `${template.defaultId}-${String(index)}`;
-    index += 1;
+    id = `${template.defaultId}-${String(index)}`
+    index += 1
   }
-  return id;
+  return id
 }
 
 function defaultAgentId(draft: JsonRecord): string | undefined {
-  const defaults = record(draft["defaults"]);
-  return typeof defaults["agentId"] === "string" ? defaults["agentId"] : undefined;
+  const defaults = record(draft['defaults'])
+  return typeof defaults['agentId'] === 'string'
+    ? defaults['agentId']
+    : undefined
 }
 
 function defaultWorkspaceId(draft: JsonRecord): string | undefined {
-  const defaults = record(draft["defaults"]);
-  return typeof defaults["workspaceId"] === "string" ? defaults["workspaceId"] : undefined;
+  const defaults = record(draft['defaults'])
+  return typeof defaults['workspaceId'] === 'string'
+    ? defaults['workspaceId']
+    : undefined
 }
 
-function enabledAgents(draft: JsonRecord): Array<{ id: string; config: JsonRecord }> {
-  return Object.entries(record(draft["agents"]))
+function enabledAgents(
+  draft: JsonRecord,
+): Array<{ id: string; config: JsonRecord }> {
+  return Object.entries(record(draft['agents']))
     .map(([id, value]) => ({ id, config: record(value) }))
-    .filter(({ config }) => config["enabled"] !== false);
+    .filter(({ config }) => config['enabled'] !== false)
 }
 
-async function selectSections(prompt: PromptAdapter): Promise<SetupSection[] | null> {
+async function selectSections(
+  prompt: PromptAdapter,
+): Promise<SetupSection[] | null> {
   return await prompt.multiselect<SetupSection>({
-    message: "Which sections do you want to review?",
-    options: SETUP_SECTIONS.map((section) => ({ value: section, label: section })),
+    message: 'Which sections do you want to review?',
+    options: SETUP_SECTIONS.map((section) => ({
+      value: section,
+      label: section,
+    })),
     initialValues: SETUP_SECTIONS,
     required: false,
-  });
+  })
 }
 
 async function promptLocales(
   prompt: PromptAdapter,
-  draft: JsonRecord
+  draft: JsonRecord,
 ): Promise<boolean> {
-  const alexa = record(draft["alexa"]);
+  const alexa = record(draft['alexa'])
   const currentDefault =
-    typeof alexa["defaultLocale"] === "string" ? alexa["defaultLocale"] : "es-ES";
-  const current = Array.isArray(alexa["enabledLocales"])
-    ? arrayOfStrings(alexa["enabledLocales"])
-    : [currentDefault];
+    typeof alexa['defaultLocale'] === 'string'
+      ? alexa['defaultLocale']
+      : 'es-ES'
+  const current = Array.isArray(alexa['enabledLocales'])
+    ? arrayOfStrings(alexa['enabledLocales'])
+    : [currentDefault]
   const selected = await prompt.multiselect({
-    message: "Alexa locales to enable",
+    message: 'Alexa locales to enable',
     options: LOCALE_CATALOG.map((entry) => ({
       value: entry.locale,
       label: entry.label,
     })),
     initialValues: current.filter((locale): locale is SupportedLocale =>
-      (SUPPORTED_LOCALES as readonly string[]).includes(locale)
+      (SUPPORTED_LOCALES as readonly string[]).includes(locale),
     ),
     required: true,
-  });
+  })
   if (selected === null || selected.length === 0) {
-    return false;
+    return false
   }
   const defaultLocale = await prompt.select<SupportedLocale>({
-    message: "Default Alexa locale",
-    options: selected.map((locale) => ({ value: locale, label: localeLabel(locale) })),
+    message: 'Default Alexa locale',
+    options: selected.map((locale) => ({
+      value: locale,
+      label: localeLabel(locale),
+    })),
     initialValue: selected.includes(currentDefault as SupportedLocale)
       ? (currentDefault as SupportedLocale)
       : selected[0]!,
-  });
+  })
   if (defaultLocale === null) {
-    return false;
+    return false
   }
-  alexa["enabledLocales"] = selected;
-  alexa["defaultLocale"] = defaultLocale;
+  alexa['enabledLocales'] = selected
+  alexa['defaultLocale'] = defaultLocale
 
-  const names = record(alexa["invocationNames"]);
+  const names = record(alexa['invocationNames'])
   for (const key of Object.keys(names)) {
     if (!selected.includes(key as SupportedLocale)) {
-      delete names[key];
+      delete names[key]
     }
   }
-  alexa["invocationNames"] = names;
-  draft["alexa"] = alexa;
-  return true;
+  alexa['invocationNames'] = names
+  draft['alexa'] = alexa
+  return true
 }
 
 async function promptAgents(
   prompt: PromptAdapter,
   draft: JsonRecord,
-  detectedAgents: ReadonlySet<string>
+  detectedAgents: ReadonlySet<string>,
 ): Promise<boolean> {
-  const agents = record(draft["agents"]);
+  const agents = record(draft['agents'])
   const currentEnabled = Object.entries(agents)
     .map(([id, value]) => ({ id, config: record(value) }))
-    .filter(({ config }) => config["enabled"] !== false);
-  const currentKinds = new Set(currentEnabled.map(({ config }) => String(config["driver"])));
+    .filter(({ config }) => config['enabled'] !== false)
+  const currentKinds = new Set(
+    currentEnabled.map(({ config }) => String(config['driver'])),
+  )
   const options = AGENT_TEMPLATES.map((template) => ({
     value: template.kind,
     label: template.displayName,
     ...(currentKinds.has(template.kind)
-      ? { hint: "configured" }
+      ? { hint: 'configured' }
       : detectedAgents.has(template.kind)
-        ? { hint: "detected" }
+        ? { hint: 'detected' }
         : template.note !== undefined
           ? { hint: template.note }
           : {}),
-  }));
+  }))
   const selected = await prompt.multiselect({
-    message: "Agent drivers to enable",
+    message: 'Agent drivers to enable',
     options,
     initialValues: [...currentKinds].filter(isAgentKind),
     required: true,
-  });
+  })
   if (selected === null || selected.length === 0) {
-    return false;
+    return false
   }
 
-  const selectedSet = new Set<string>(selected);
-  const selectedAgentIds: string[] = [];
+  const selectedSet = new Set<string>(selected)
+  const selectedAgentIds: string[] = []
 
   for (const kind of selected) {
-    const template = agentTemplateFor(kind);
-    const existing = findAgentByKind(agents, kind);
-    let id: string;
-    let config: JsonRecord;
+    const template = agentTemplateFor(kind)
+    const existing = findAgentByKind(agents, kind)
+    let id: string
+    let config: JsonRecord
     if (existing !== undefined) {
-      id = existing.id;
-      config = cloneRecord(existing.config);
+      id = existing.id
+      config = cloneRecord(existing.config)
     } else {
-      id = uniqueAgentId(agents, template);
+      id = uniqueAgentId(agents, template)
       config = {
         driver: kind,
         displayName: template.displayName,
         aliases: template.defaultAliases,
         enabled: true,
         driverConfig: cloneRecord(template.defaultConfig),
-      };
+      }
     }
-    config["driver"] = kind;
-    config["displayName"] =
-      typeof config["displayName"] === "string" && config["displayName"] !== ""
-        ? config["displayName"]
-        : template.displayName;
-    config["aliases"] = normalizeAliases(
-      arrayOfStrings(config["aliases"]).length > 0
-        ? arrayOfStrings(config["aliases"])
-        : template.defaultAliases
-    );
-    config["enabled"] = true;
-    config["driverConfig"] = record(config["driverConfig"]);
+    config['driver'] = kind
+    config['displayName'] =
+      typeof config['displayName'] === 'string' && config['displayName'] !== ''
+        ? config['displayName']
+        : template.displayName
+    config['aliases'] = normalizeAliases(
+      arrayOfStrings(config['aliases']).length > 0
+        ? arrayOfStrings(config['aliases'])
+        : template.defaultAliases,
+    )
+    config['enabled'] = true
+    config['driverConfig'] = record(config['driverConfig'])
 
-    const configured = await promptAgentConfig(prompt, template, config["driverConfig"] as JsonRecord);
+    const configured = await promptAgentConfig(
+      prompt,
+      template,
+      config['driverConfig'] as JsonRecord,
+    )
     if (!configured) {
-      return false;
+      return false
     }
-    agents[id] = config;
-    selectedAgentIds.push(id);
+    agents[id] = config
+    selectedAgentIds.push(id)
   }
 
   for (const [id, value] of Object.entries(agents)) {
-    const config = record(value);
-    if (!selectedSet.has(String(config["driver"]))) {
-      config["enabled"] = false;
-      agents[id] = config;
+    const config = record(value)
+    if (!selectedSet.has(String(config['driver']))) {
+      config['enabled'] = false
+      agents[id] = config
     }
   }
-  draft["agents"] = agents;
+  draft['agents'] = agents
 
-  const currentDefault = defaultAgentId(draft);
+  const currentDefault = defaultAgentId(draft)
   const defaultId = await prompt.select({
-    message: "Default agent",
+    message: 'Default agent',
     options: selectedAgentIds.map((id) => ({
       value: id,
-      label: `${String(record(agents[id])["displayName"] ?? id)} (${id})`,
+      label: `${String(record(agents[id])['displayName'] ?? id)} (${id})`,
     })),
-    initialValue: currentDefault !== undefined && selectedAgentIds.includes(currentDefault)
-      ? currentDefault
-      : selectedAgentIds[0]!,
-  });
+    initialValue:
+      currentDefault !== undefined && selectedAgentIds.includes(currentDefault)
+        ? currentDefault
+        : selectedAgentIds[0]!,
+  })
   if (defaultId === null) {
-    return false;
+    return false
   }
-  const defaults = record(draft["defaults"]);
-  defaults["agentId"] = defaultId;
-  draft["defaults"] = defaults;
-  return true;
+  const defaults = record(draft['defaults'])
+  defaults['agentId'] = defaultId
+  draft['defaults'] = defaults
+  return true
 }
 
 function promptPath(
   prompt: PromptAdapter,
   message: string,
-  initial: string
+  initial: string,
 ): Promise<string | null> {
   return prompt.text({
     message,
-    ...(initial !== "" ? { defaultValue: initial } : {}),
+    ...(initial !== '' ? { defaultValue: initial } : {}),
     validate: (value: string) => {
-      if (value.trim() === "") {
-        return "Enter a directory path.";
+      if (value.trim() === '') {
+        return 'Enter a directory path.'
       }
-      return undefined;
+      return undefined
     },
-  });
+  })
 }
 
 async function resolveWorkspacePath(
   prompt: PromptAdapter,
   initial: string,
   directoriesToCreate: string[],
-  allowCreateDirectory: boolean
+  allowCreateDirectory: boolean,
 ): Promise<string | null> {
-  let current = initial;
+  let current = initial
   for (;;) {
-    const answer = await promptPath(prompt, "Workspace directory", current);
+    const answer = await promptPath(prompt, 'Workspace directory', current)
     if (answer === null) {
-      return null;
+      return null
     }
-    const absolute = resolve(expandHome(answer.trim()));
-    current = absolute;
+    const absolute = resolve(expandHome(answer.trim()))
+    current = absolute
     if (existsSync(absolute)) {
       if (statSync(absolute).isDirectory()) {
-        return absolute;
+        return absolute
       }
-      prompt.log.error(`Path is not a directory: ${absolute}`);
-      continue;
+      prompt.log.error(`Path is not a directory: ${absolute}`)
+      continue
     }
     const create = allowCreateDirectory
       ? true
       : await prompt.confirm({
           message: `Directory does not exist. Create an empty directory at ${absolute}?`,
           initialValue: false,
-        });
+        })
     if (create === null) {
-      return null;
+      return null
     }
     if (!create) {
-      prompt.log.warn("Choose an existing directory or allow AATA to create an empty one.");
-      continue;
+      prompt.log.warn(
+        'Choose an existing directory or allow AATA to create an empty one.',
+      )
+      continue
     }
-    directoriesToCreate.push(absolute);
-    return absolute;
+    directoriesToCreate.push(absolute)
+    return absolute
   }
 }
 
 function uniqueWorkspaceId(workspaces: JsonRecord, base: string): string {
-  const normalized = slugifyId(base);
-  let id = normalized;
-  let index = 2;
+  const normalized = slugifyId(base)
+  let id = normalized
+  let index = 2
   while (id in workspaces) {
-    id = `${normalized}-${String(index)}`;
-    index += 1;
+    id = `${normalized}-${String(index)}`
+    index += 1
   }
-  return id;
+  return id
 }
 
 async function promptWorkspaceFields(
@@ -555,160 +585,170 @@ async function promptWorkspaceFields(
   draft: JsonRecord,
   existingId: string | undefined,
   directoriesToCreate: string[],
-  allowCreateDirectory: boolean
+  allowCreateDirectory: boolean,
 ): Promise<{ id: string; workspace: JsonRecord } | null> {
-  const workspaces = record(draft["workspaces"]);
-  const existing = existingId !== undefined ? record(workspaces[existingId]) : {};
+  const workspaces = record(draft['workspaces'])
+  const existing =
+    existingId !== undefined ? record(workspaces[existingId]) : {}
   const pathAnswer = await resolveWorkspacePath(
     prompt,
-    typeof existing["path"] === "string" ? existing["path"] : "",
+    typeof existing['path'] === 'string' ? existing['path'] : '',
     directoriesToCreate,
-    allowCreateDirectory
-  );
+    allowCreateDirectory,
+  )
   if (pathAnswer === null) {
-    return null;
+    return null
   }
 
-  let id = existingId;
+  let id = existingId
   if (id === undefined) {
-    const suggested = uniqueWorkspaceId(workspaces, basename(pathAnswer));
+    const suggested = uniqueWorkspaceId(workspaces, basename(pathAnswer))
     const answer = await prompt.text({
-      message: "Workspace id",
+      message: 'Workspace id',
       defaultValue: suggested,
       validate: (value: string) => {
         if (!/^[a-z0-9][a-z0-9._-]*$/.test(value.trim())) {
-          return "Use lowercase letters, digits, dots, underscores or hyphens.";
+          return 'Use lowercase letters, digits, dots, underscores or hyphens.'
         }
-        return value.trim() in workspaces ? "That workspace id already exists." : undefined;
+        return value.trim() in workspaces
+          ? 'That workspace id already exists.'
+          : undefined
       },
-    });
+    })
     if (answer === null) {
-      return null;
+      return null
     }
-    id = slugifyId(answer);
+    id = slugifyId(answer)
   }
 
   const displayName = await prompt.text({
-    message: "Workspace display name",
+    message: 'Workspace display name',
     defaultValue:
-      typeof existing["displayName"] === "string" && existing["displayName"] !== ""
-        ? existing["displayName"]
-        : basename(pathAnswer) || "Workspace",
-  });
+      typeof existing['displayName'] === 'string' &&
+      existing['displayName'] !== ''
+        ? existing['displayName']
+        : basename(pathAnswer) || 'Workspace',
+  })
   if (displayName === null) {
-    return null;
+    return null
   }
 
   const aliases = await prompt.text({
-    message: "Workspace aliases (comma-separated)",
-    defaultValue: arrayOfStrings(existing["aliases"]).join(", "),
-  });
+    message: 'Workspace aliases (comma-separated)',
+    defaultValue: arrayOfStrings(existing['aliases']).join(', '),
+  })
   if (aliases === null) {
-    return null;
+    return null
   }
 
-  const agents = enabledAgents(draft);
+  const agents = enabledAgents(draft)
   const currentDefaultAgent =
-    typeof existing["defaultAgentId"] === "string" ? existing["defaultAgentId"] : undefined;
-  let defaultAgentId = currentDefaultAgent;
+    typeof existing['defaultAgentId'] === 'string'
+      ? existing['defaultAgentId']
+      : undefined
+  let defaultAgentId = currentDefaultAgent
   if (agents.length > 0) {
     const selected = await prompt.select({
-      message: "Default agent for this workspace",
+      message: 'Default agent for this workspace',
       options: [
         ...agents.map(({ id: agentId, config }) => ({
           value: agentId,
-          label: `${String(config["displayName"] ?? agentId)} (${agentId})`,
+          label: `${String(config['displayName'] ?? agentId)} (${agentId})`,
         })),
-        { value: "__none__", label: "No workspace-specific default" },
+        { value: '__none__', label: 'No workspace-specific default' },
       ],
       initialValue:
-        currentDefaultAgent !== undefined && agents.some(({ id: agentId }) => agentId === currentDefaultAgent)
+        currentDefaultAgent !== undefined &&
+        agents.some(({ id: agentId }) => agentId === currentDefaultAgent)
           ? currentDefaultAgent
-          : "__none__",
-    });
+          : '__none__',
+    })
     if (selected === null) {
-      return null;
+      return null
     }
-    defaultAgentId = selected === "__none__" ? undefined : selected;
+    defaultAgentId = selected === '__none__' ? undefined : selected
   }
 
   const workspace: JsonRecord = {
     path: pathAnswer,
-    displayName: displayName.trim() || basename(pathAnswer) || "Workspace",
-    aliases: normalizeAliases(aliases.split(",")),
-    securityModeOverrides: record(existing["securityModeOverrides"]),
-  };
-  if (defaultAgentId !== undefined) {
-    workspace["defaultAgentId"] = defaultAgentId;
+    displayName: displayName.trim() || basename(pathAnswer) || 'Workspace',
+    aliases: normalizeAliases(aliases.split(',')),
+    securityModeOverrides: record(existing['securityModeOverrides']),
   }
-  return { id: id ?? uniqueWorkspaceId(workspaces, basename(pathAnswer)), workspace };
+  if (defaultAgentId !== undefined) {
+    workspace['defaultAgentId'] = defaultAgentId
+  }
+  return {
+    id: id ?? uniqueWorkspaceId(workspaces, basename(pathAnswer)),
+    workspace,
+  }
 }
 
 async function promptWorkspaces(
   prompt: PromptAdapter,
   draft: JsonRecord,
   directoriesToCreate: string[],
-  allowCreateDirectory: boolean
+  allowCreateDirectory: boolean,
 ): Promise<boolean> {
-  const workspaces = record(draft["workspaces"]);
-  const ids = Object.keys(workspaces);
+  const workspaces = record(draft['workspaces'])
+  const ids = Object.keys(workspaces)
   if (ids.length > 0) {
     const keep = await prompt.multiselect({
-      message: "Workspaces to keep",
+      message: 'Workspaces to keep',
       options: ids.map((id) => ({
         value: id,
-        label: `${String(record(workspaces[id])["displayName"] ?? id)} (${id})`,
+        label: `${String(record(workspaces[id])['displayName'] ?? id)} (${id})`,
       })),
       initialValues: ids,
       required: false,
-    });
+    })
     if (keep === null) {
-      return false;
+      return false
     }
     for (const id of ids) {
       if (!keep.includes(id)) {
-        delete workspaces[id];
+        delete workspaces[id]
       }
     }
   }
 
-  const currentIds = Object.keys(workspaces);
+  const currentIds = Object.keys(workspaces)
   for (const id of currentIds) {
     const updated = await promptWorkspaceFields(
       prompt,
       draft,
       id,
       directoriesToCreate,
-      allowCreateDirectory
-    );
+      allowCreateDirectory,
+    )
     if (updated === null) {
-      return false;
+      return false
     }
-    workspaces[updated.id] = updated.workspace;
+    workspaces[updated.id] = updated.workspace
     if (updated.id !== id) {
-      delete workspaces[id];
+      delete workspaces[id]
     }
   }
 
-  let addMore = false;
+  let addMore = false
   if (currentIds.length === 0) {
     const addFirst = await prompt.confirm({
-      message: "Add a workspace?",
+      message: 'Add a workspace?',
       initialValue: false,
-    });
+    })
     if (addFirst === null) {
-      return false;
+      return false
     }
-    addMore = addFirst;
+    addMore = addFirst
   } else {
     const addAnother = await prompt.confirm({
-      message: "Add another workspace?",
+      message: 'Add another workspace?',
       initialValue: false,
-    });
+    })
     if (addAnother === null) {
-      return false;
+      return false
     }
-    addMore = addAnother;
+    addMore = addAnother
   }
   while (addMore) {
     const updated = await promptWorkspaceFields(
@@ -716,347 +756,405 @@ async function promptWorkspaces(
       draft,
       undefined,
       directoriesToCreate,
-      allowCreateDirectory
-    );
+      allowCreateDirectory,
+    )
     if (updated === null) {
-      return false;
+      return false
     }
-    workspaces[updated.id] = updated.workspace;
+    workspaces[updated.id] = updated.workspace
     const again = await prompt.confirm({
-      message: "Add another workspace?",
+      message: 'Add another workspace?',
       initialValue: false,
-    });
+    })
     if (again === null) {
-      return false;
+      return false
     }
-    addMore = again;
+    addMore = again
   }
-  draft["workspaces"] = workspaces;
+  draft['workspaces'] = workspaces
 
-  const defaults = record(draft["defaults"]);
-  const currentDefault = defaultWorkspaceId(draft);
-  const available = Object.keys(workspaces);
+  const defaults = record(draft['defaults'])
+  const currentDefault = defaultWorkspaceId(draft)
+  const available = Object.keys(workspaces)
   if (available.length > 0) {
     const chosen = await prompt.select({
-      message: "Default workspace",
+      message: 'Default workspace',
       options: [
         ...available.map((id) => ({
           value: id,
-          label: `${String(record(workspaces[id])["displayName"] ?? id)} (${id})`,
+          label: `${String(record(workspaces[id])['displayName'] ?? id)} (${id})`,
         })),
-        { value: "__none__", label: "No default workspace" },
+        { value: '__none__', label: 'No default workspace' },
       ],
       initialValue:
         currentDefault !== undefined && available.includes(currentDefault)
           ? currentDefault
-          : "__none__",
-    });
+          : '__none__',
+    })
     if (chosen === null) {
-      return false;
+      return false
     }
-    if (chosen === "__none__") {
-      delete defaults["workspaceId"];
+    if (chosen === '__none__') {
+      delete defaults['workspaceId']
     } else {
-      defaults["workspaceId"] = chosen;
+      defaults['workspaceId'] = chosen
     }
   } else {
-    delete defaults["workspaceId"];
+    delete defaults['workspaceId']
   }
-  draft["defaults"] = defaults;
-  return true;
+  draft['defaults'] = defaults
+  return true
 }
 
-export const SECURITY_MODE_DESCRIPTIONS: Readonly<Record<SecurityMode, string>> = {
-  "read-only": "Reads, search and analysis work; writes and terminal execution are blocked.",
-  "confirm-write": "Write jobs require a verbal PIN before they run.",
-  auto: "Writes are allowed without a PIN; this is the least restrictive mode.",
-};
+export const SECURITY_MODE_DESCRIPTIONS: Readonly<
+  Record<SecurityMode, string>
+> = {
+  'read-only':
+    'Reads, search and analysis work; writes and terminal execution are blocked.',
+  'confirm-write': 'Write jobs require a verbal PIN before they run.',
+  auto: 'Writes are allowed without a PIN; this is the least restrictive mode.',
+}
 
 export async function promptSecurityMode(
   prompt: PromptAdapter,
-  initial: SecurityMode
+  initial: SecurityMode,
 ): Promise<SecurityMode | null> {
   return await prompt.select<SecurityMode>({
-    message: "Default security mode",
-    options: (["read-only", "confirm-write", "auto"] as const).map((mode) => ({
+    message: 'Default security mode',
+    options: (['read-only', 'confirm-write', 'auto'] as const).map((mode) => ({
       value: mode,
       label: `${mode} — ${SECURITY_MODE_DESCRIPTIONS[mode]}`,
     })),
     initialValue: initial,
-  });
+  })
 }
 
 export async function promptPinTwice(
   prompt: PromptAdapter,
-  message = "Enter a 4-digit verbal PIN"
+  message = 'Enter a 4-digit verbal PIN',
 ): Promise<string | null> {
   const validate = (value: string): string | undefined =>
-    PIN_FORMAT_REGEX.test(value) ? undefined : "Enter exactly 4 ASCII digits.";
-  const first = await prompt.password({ message, validate });
+    PIN_FORMAT_REGEX.test(value) ? undefined : 'Enter exactly 4 ASCII digits.'
+  const first = await prompt.password({ message, validate })
   if (first === null) {
-    return null;
+    return null
   }
   const second = await prompt.password({
-    message: "Confirm the 4-digit verbal PIN",
+    message: 'Confirm the 4-digit verbal PIN',
     validate,
-  });
+  })
   if (second === null) {
-    return null;
+    return null
   }
   if (first !== second) {
-    prompt.log.error("The PIN entries did not match. Try again.");
-    return await promptPinTwice(prompt, message);
+    prompt.log.error('The PIN entries did not match. Try again.')
+    return await promptPinTwice(prompt, message)
   }
-  return first;
+  return first
 }
 
 async function promptSecurity(
   prompt: PromptAdapter,
-  draft: JsonRecord
+  draft: JsonRecord,
 ): Promise<{ ok: boolean }> {
-  const defaults = record(draft["defaults"]);
+  const defaults = record(draft['defaults'])
   const current =
-    defaults["securityMode"] === "confirm-write" || defaults["securityMode"] === "auto"
-      ? defaults["securityMode"]
-      : "read-only";
-  const mode = await promptSecurityMode(prompt, current);
+    defaults['securityMode'] === 'confirm-write' ||
+    defaults['securityMode'] === 'auto'
+      ? defaults['securityMode']
+      : 'read-only'
+  const mode = await promptSecurityMode(prompt, current)
   if (mode === null) {
-    return { ok: false };
+    return { ok: false }
   }
-  if (mode === "confirm-write") {
-    const security = record(draft["security"]);
-    const hasPin = typeof security["pinHash"] === "string" && typeof security["pinSalt"] === "string";
+  if (mode === 'confirm-write') {
+    const security = record(draft['security'])
+    const hasPin =
+      typeof security['pinHash'] === 'string' &&
+      typeof security['pinSalt'] === 'string'
     if (!hasPin) {
-      const entered = await promptPinTwice(prompt);
+      const entered = await promptPinTwice(prompt)
       if (entered === null) {
-        return { ok: false };
+        return { ok: false }
       }
-      draft["security"] = { ...security, ...hashPin(entered) };
+      draft['security'] = { ...security, ...hashPin(entered) }
     }
   }
-  if (mode === "auto") {
+  if (mode === 'auto') {
     const confirmed = await prompt.confirm({
       message:
-        "Auto mode allows writes without a PIN. Continue with auto mode?",
+        'Auto mode allows writes without a PIN. Continue with auto mode?',
       initialValue: false,
-    });
+    })
     if (confirmed !== true) {
-      return { ok: false };
+      return { ok: false }
     }
   }
-  defaults["securityMode"] = mode;
-  draft["defaults"] = defaults;
-  const agents = record(draft["agents"]);
+  defaults['securityMode'] = mode
+  draft['defaults'] = defaults
+  const agents = record(draft['agents'])
   for (const { id, config } of enabledAgents(draft)) {
-    config["securityMode"] = mode;
-    agents[id] = config;
+    config['securityMode'] = mode
+    agents[id] = config
   }
-  draft["agents"] = agents;
-  return { ok: true };
+  draft['agents'] = agents
+  return { ok: true }
 }
 
 async function promptInvocations(
   prompt: PromptAdapter,
-  draft: JsonRecord
+  draft: JsonRecord,
 ): Promise<boolean> {
-  const alexa = record(draft["alexa"]);
-  const locales = arrayOfStrings(alexa["enabledLocales"]) as SupportedLocale[];
-  const names = record(alexa["invocationNames"]);
+  const alexa = record(draft['alexa'])
+  const locales = arrayOfStrings(alexa['enabledLocales']) as SupportedLocale[]
+  const names = record(alexa['invocationNames'])
   for (const locale of locales) {
     const current =
-      typeof names[locale] === "string"
+      typeof names[locale] === 'string'
         ? (names[locale] as string)
-        : defaultInvocationName(locale);
+        : defaultInvocationName(locale)
     const answer = await prompt.text({
       message: `Invocation name for ${locale}`,
       defaultValue: current,
       validate: (value: string) => validateLocaleInvocation(value, locale),
-    });
+    })
     if (answer === null) {
-      return false;
+      return false
     }
-    const normalized = normalizeInvocationName(answer);
+    const normalized = normalizeInvocationName(answer)
     if (normalized === defaultInvocationName(locale)) {
-      delete names[locale];
+      delete names[locale]
     } else {
-      names[locale] = normalized;
+      names[locale] = normalized
     }
   }
-  alexa["invocationNames"] = names;
-  draft["alexa"] = alexa;
-  return true;
+  alexa['invocationNames'] = names
+  draft['alexa'] = alexa
+  return true
 }
 
 async function promptEndpoint(
   prompt: PromptAdapter,
-  draft: JsonRecord
+  draft: JsonRecord,
 ): Promise<boolean> {
-  const alexa = record(draft["alexa"]);
-  const current = typeof alexa["endpointUrl"] === "string" ? alexa["endpointUrl"] : "";
+  const alexa = record(draft['alexa'])
+  const current =
+    typeof alexa['endpointUrl'] === 'string' ? alexa['endpointUrl'] : ''
   const answer = await prompt.text({
-    message: "Public HTTPS endpoint ending in /alexa (leave blank if not known yet)",
-    ...(current !== "" ? { defaultValue: current } : {}),
+    message:
+      'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
+    ...(current !== '' ? { defaultValue: current } : {}),
     validate: (value: string) => validateEndpoint(value),
-  });
+  })
   if (answer === null) {
-    return false;
+    return false
   }
-  if (answer.trim() === "") {
-    delete alexa["endpointUrl"];
+  if (answer.trim() === '') {
+    delete alexa['endpointUrl']
   } else {
-    alexa["endpointUrl"] = answer.trim();
+    alexa['endpointUrl'] = answer.trim()
   }
-  draft["alexa"] = alexa;
-  return true;
+  draft['alexa'] = alexa
+  return true
 }
 
 async function promptAlexaIdentity(
   prompt: PromptAdapter,
   initialApplicationId: string | undefined,
-  initialUserIds: readonly string[]
+  initialUserIds: readonly string[],
 ): Promise<{ applicationId?: string; allowedUserIds: string[] } | null> {
   const applicationId = await prompt.text({
-    message: "Alexa Skill ID (applicationId)",
-    ...(initialApplicationId !== undefined && initialApplicationId !== ""
+    message: 'Alexa Skill ID (applicationId)',
+    ...(initialApplicationId !== undefined && initialApplicationId !== ''
       ? { defaultValue: initialApplicationId }
       : {}),
     validate: (value: string) =>
-      value.trim() === "" ? "The Alexa Skill ID is required." : undefined,
-  });
+      value.trim() === '' ? 'The Alexa Skill ID is required.' : undefined,
+  })
   if (applicationId === null) {
-    return null;
+    return null
   }
   const userIds = await prompt.text({
-    message: "Allowed Alexa user IDs (comma-separated)",
-    ...(initialUserIds.length > 0 ? { defaultValue: initialUserIds.join(", ") } : {}),
+    message: 'Allowed Alexa user IDs (comma-separated)',
+    ...(initialUserIds.length > 0
+      ? { defaultValue: initialUserIds.join(', ') }
+      : {}),
     validate: (value: string) =>
-      value.split(",").map((item) => item.trim()).filter(Boolean).length === 0
-        ? "At least one Alexa user ID is required."
+      value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean).length === 0
+        ? 'At least one Alexa user ID is required.'
         : undefined,
-  });
+  })
   if (userIds === null) {
-    return null;
+    return null
   }
   return {
     applicationId: applicationId.trim(),
     allowedUserIds: [
-      ...new Set(userIds.split(",").map((item) => item.trim()).filter(Boolean)),
+      ...new Set(
+        userIds
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
     ],
-  };
+  }
 }
 
 export async function runSetupPromptJourney(
-  options: SetupPromptOptions
+  options: SetupPromptOptions,
 ): Promise<SetupPromptResult> {
-  const draft = ensureDraftShape(cloneRecord(options.draft), options.configPath);
-  const directoriesToCreate: string[] = [];
-  const prompt = options.prompt;
+  const draft = ensureDraftShape(cloneRecord(options.draft), options.configPath)
+  const directoriesToCreate: string[] = []
+  const prompt = options.prompt
 
-  prompt.intro("AATA setup");
+  prompt.intro('AATA setup')
   prompt.log.info(
-    "AATA reviews local changes before applying them. Amazon account changes remain manual."
-  );
+    'AATA reviews local changes before applying them. Amazon account changes remain manual.',
+  )
 
-  let sections: SetupSection[] = [...SETUP_SECTIONS];
+  let sections: SetupSection[] = [...SETUP_SECTIONS]
   if (options.existingConfig) {
-    const existing = record(draft["alexa"]);
+    const existing = record(draft['alexa'])
     prompt.note(
       [
         `Config: ${options.configPath}`,
-        `Locales: ${arrayOfStrings(existing["enabledLocales"]).join(", ") || String(existing["defaultLocale"] ?? "es-ES")}`,
-        `Agents: ${Object.keys(record(draft["agents"])).join(", ") || "(none)"}`,
-        `Workspaces: ${Object.keys(record(draft["workspaces"])).join(", ") || "(none)"}`,
-      ].join("\n"),
-      "Current configuration"
-    );
-    const selected = await selectSections(prompt);
+        `Locales: ${arrayOfStrings(existing['enabledLocales']).join(', ') || String(existing['defaultLocale'] ?? 'es-ES')}`,
+        `Agents: ${Object.keys(record(draft['agents'])).join(', ') || '(none)'}`,
+        `Workspaces: ${Object.keys(record(draft['workspaces'])).join(', ') || '(none)'}`,
+      ].join('\n'),
+      'Current configuration',
+    )
+    const selected = await selectSections(prompt)
     if (selected === null) {
       return {
         draft,
         allowedUserIds: [...options.allowedUserIds],
         directoriesToCreate,
         cancelled: true,
-      };
+      }
     }
-    sections = selected;
+    sections = selected
   }
 
-  if (sections.includes("Locales") && !(await promptLocales(prompt, draft))) {
-    return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
+  if (sections.includes('Locales') && !(await promptLocales(prompt, draft))) {
+    return {
+      draft,
+      allowedUserIds: [...options.allowedUserIds],
+      directoriesToCreate,
+      cancelled: true,
+    }
   }
   if (
-    sections.includes("Agents") &&
+    sections.includes('Agents') &&
     !(await promptAgents(prompt, draft, options.detectedAgents))
   ) {
-    return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
+    return {
+      draft,
+      allowedUserIds: [...options.allowedUserIds],
+      directoriesToCreate,
+      cancelled: true,
+    }
   }
   if (
-    sections.includes("Workspaces") &&
+    sections.includes('Workspaces') &&
     !(await promptWorkspaces(
       prompt,
       draft,
       directoriesToCreate,
-      options.allowCreateDirectory === true
+      options.allowCreateDirectory === true,
     ))
   ) {
-    return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
-  }
-  if (sections.includes("Security")) {
-    const security = await promptSecurity(prompt, draft);
-    if (!security.ok) {
-      return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
+    return {
+      draft,
+      allowedUserIds: [...options.allowedUserIds],
+      directoriesToCreate,
+      cancelled: true,
     }
   }
-  if (sections.includes("Invocation") && !(await promptInvocations(prompt, draft))) {
-    return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
+  if (sections.includes('Security')) {
+    const security = await promptSecurity(prompt, draft)
+    if (!security.ok) {
+      return {
+        draft,
+        allowedUserIds: [...options.allowedUserIds],
+        directoriesToCreate,
+        cancelled: true,
+      }
+    }
   }
-  if (sections.includes("Endpoint") && !(await promptEndpoint(prompt, draft))) {
-    return { draft, allowedUserIds: [...options.allowedUserIds], directoriesToCreate, cancelled: true };
+  if (
+    sections.includes('Invocation') &&
+    !(await promptInvocations(prompt, draft))
+  ) {
+    return {
+      draft,
+      allowedUserIds: [...options.allowedUserIds],
+      directoriesToCreate,
+      cancelled: true,
+    }
+  }
+  if (sections.includes('Endpoint') && !(await promptEndpoint(prompt, draft))) {
+    return {
+      draft,
+      allowedUserIds: [...options.allowedUserIds],
+      directoriesToCreate,
+      cancelled: true,
+    }
   }
 
-  let applicationId = options.applicationId;
-  let allowedUserIds = [...options.allowedUserIds];
-  if (sections.includes("Alexa identity")) {
-    if (options.existingConfig || applicationId !== undefined || allowedUserIds.length > 0) {
+  let applicationId = options.applicationId
+  let allowedUserIds = [...options.allowedUserIds]
+  if (sections.includes('Alexa identity')) {
+    if (
+      options.existingConfig ||
+      applicationId !== undefined ||
+      allowedUserIds.length > 0
+    ) {
       const identity = await promptAlexaIdentity(
         prompt,
         applicationId,
-        allowedUserIds
-      );
+        allowedUserIds,
+      )
       if (identity === null) {
-        return { draft, allowedUserIds, directoriesToCreate, cancelled: true };
+        return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
       }
-      applicationId = identity.applicationId;
-      allowedUserIds = identity.allowedUserIds;
+      applicationId = identity.applicationId
+      allowedUserIds = identity.allowedUserIds
     } else {
       const knowsIds = await prompt.confirm({
-        message: "Do you already know your Alexa Skill ID and user ID?",
+        message: 'Do you already know your Alexa Skill ID and user ID?',
         initialValue: false,
-      });
+      })
       if (knowsIds === null) {
-        return { draft, allowedUserIds, directoriesToCreate, cancelled: true };
+        return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
       }
       if (knowsIds) {
-        const identity = await promptAlexaIdentity(prompt, undefined, []);
+        const identity = await promptAlexaIdentity(prompt, undefined, [])
         if (identity === null) {
-          return { draft, allowedUserIds, directoriesToCreate, cancelled: true };
+          return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
         }
-        applicationId = identity.applicationId;
-        allowedUserIds = identity.allowedUserIds;
+        applicationId = identity.applicationId
+        allowedUserIds = identity.allowedUserIds
       }
     }
   }
 
-  const security = record(draft["security"]);
+  const security = record(draft['security'])
   if (
-    record(draft["defaults"])["securityMode"] === "confirm-write" &&
-    !(typeof security["pinHash"] === "string" && typeof security["pinSalt"] === "string")
+    record(draft['defaults'])['securityMode'] === 'confirm-write' &&
+    !(
+      typeof security['pinHash'] === 'string' &&
+      typeof security['pinSalt'] === 'string'
+    )
   ) {
-    const pin = await promptPinTwice(prompt);
+    const pin = await promptPinTwice(prompt)
     if (pin === null) {
-      return { draft, allowedUserIds, directoriesToCreate, cancelled: true };
+      return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
     }
-    draft["security"] = { ...security, ...hashPin(pin) };
+    draft['security'] = { ...security, ...hashPin(pin) }
   }
 
   return {
@@ -1065,5 +1163,5 @@ export async function runSetupPromptJourney(
     allowedUserIds,
     directoriesToCreate,
     cancelled: false,
-  };
+  }
 }

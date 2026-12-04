@@ -1,15 +1,15 @@
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { z } from "zod";
-import type { SupportedLocale } from "../contracts/index.js";
-import { ConfigError } from "../errors.js";
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { SupportedLocale } from '../contracts/index.js'
+import { ConfigError } from '../errors.js'
 import {
   AlexaEndpointUrlSchema,
   InvocationNamesSchema,
   SupportedLocaleListSchema,
   SupportedLocaleSchema,
-} from "./alexa.js";
+} from './alexa.js'
 
 export {
   AlexaEndpointUrlSchema,
@@ -25,21 +25,21 @@ export {
   normalizeInvocationName,
   validateInvocationName,
   validateInvocationNameForLocale,
-} from "./alexa.js";
+} from './alexa.js'
 
-export const SecurityModeSchema = z.enum(["read-only", "confirm-write", "auto"]);
+export const SecurityModeSchema = z.enum(['read-only', 'confirm-write', 'auto'])
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
 
 export const DriverKindSchema = z.enum([
-  "acp",
-  "claude-code",
-  "opencode",
-  "generic-cli",
-  "codex",
-  "hermes",
-  "http-agent",
-]);
+  'acp',
+  'claude-code',
+  'opencode',
+  'generic-cli',
+  'codex',
+  'hermes',
+  'http-agent',
+])
 
 export const AgentConfigSchema = z.object({
   driver: DriverKindSchema,
@@ -48,7 +48,7 @@ export const AgentConfigSchema = z.object({
   securityMode: SecurityModeSchema.optional(),
   enabled: z.boolean().default(true),
   driverConfig: z.record(z.unknown()).default({}),
-});
+})
 
 export const WorkspaceConfigSchema = z.object({
   path: z.string().min(1),
@@ -56,32 +56,31 @@ export const WorkspaceConfigSchema = z.object({
   aliases: z.array(z.string()).default([]),
   defaultAgentId: z.string().optional(),
   securityModeOverrides: z.record(SecurityModeSchema).default({}),
-});
+})
 
 const ServerConfigSchema = z.object({
-  host: z.string().min(1).default("127.0.0.1"),
+  host: z.string().min(1).default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(3456),
-});
+})
 
 const LocalApiConfigSchema = z.object({
   enabled: z.boolean().default(true),
   host: z
     .string()
-    .default("127.0.0.1")
+    .default('127.0.0.1')
     .refine((host) => LOOPBACK_HOSTS.has(host), {
-      message: "localApi.host must be a loopback address (127.0.0.1, ::1 or localhost)",
+      message:
+        'localApi.host must be a loopback address (127.0.0.1, ::1 or localhost)',
     }),
   port: z.number().int().min(1).max(65535).default(3457),
   token: z.string().min(16).optional(),
-});
+})
 
 export const ProgressiveResponseConfigSchema = z.object({
   enabled: z.boolean().default(true),
-  /** Delay (ms) before sending VoicePlayer.Speak if the run is still in flight. */
   delayMs: z.number().int().min(300).max(4000).default(1200),
-  /** Timeout (ms) for the outbound HTTPS call to Alexa /v1/directives. */
   timeoutMs: z.number().int().min(300).max(3000).default(1500),
-});
+})
 
 export const SecurityConfigSchema = z
   .object({
@@ -95,53 +94,48 @@ export const SecurityConfigSchema = z
       .string()
       .regex(/^[0-9a-f]{32,64}$/i)
       .optional(),
-    /** Time window (ms) before a pending approval expires. Default 180000 (3 min). */
     approvalTtlMs: z.number().int().min(30000).max(900000).default(180000),
-    /** Maximum consecutive wrong PIN attempts before lockout. Default 3. */
     maxPinAttempts: z.number().int().min(1).max(10).default(3),
-    /** Lockout duration (ms) after reaching maxPinAttempts. Default 300000 (5 min). */
     lockoutDurationMs: z.number().int().min(30000).max(3600000).default(300000),
   })
   .superRefine((security, ctx) => {
     if ((security.pinHash === undefined) !== (security.pinSalt === undefined)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["pinHash"],
-        message: "security.pinHash and security.pinSalt must either both be set or both be omitted",
-      });
+        path: ['pinHash'],
+        message:
+          'security.pinHash and security.pinSalt must either both be set or both be omitted',
+      })
     }
-  });
+  })
 
 export const LlmSummarizerConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  /** OpenAI-compatible base URL (e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1). */
-  baseUrl: z.string().url().default("https://api.openai.com/v1"),
-  /** Direct API key (optional if apiKeyEnv is used or local Ollama requires none). */
+  baseUrl: z.string().url().default('https://api.openai.com/v1'),
+  /** Direct key; falls back to `apiKeyEnv` when omitted. */
   apiKey: z.string().min(1).optional(),
-  /** Environment variable holding the API key. Default "OPENAI_API_KEY". */
-  apiKeyEnv: z.string().min(1).default("OPENAI_API_KEY"),
-  /** Model ID for fast voice summarization. */
-  model: z.string().min(1).default("gpt-4o-mini"),
-  /** Strict timeout (ms) before falling back to Level-0 formatter. */
+  apiKeyEnv: z.string().min(1).default('OPENAI_API_KEY'),
+  model: z.string().min(1).default('gpt-4o-mini'),
   timeoutMs: z.number().int().min(300).max(4000).default(1500),
-  /** Minimum character length before invoking the LLM summarizer. Default 240. */
   minCharsForLlm: z.number().int().min(50).max(2000).default(240),
-});
+})
 
 export const AlexaConfigSchema = z
   .object({
     applicationId: z
       .string()
       .trim()
-      .min(1, "alexa.applicationId must not be empty (fail-closed)"),
+      .min(1, 'alexa.applicationId must not be empty (fail-closed)'),
     allowedUserIds: z
-      .array(z.string().trim().min(1, "allowedUserIds entries must not be empty"))
-      .min(1, "alexa.allowedUserIds must contain at least one user id (fail-closed)"),
-    defaultLocale: SupportedLocaleSchema.default("es-ES"),
-    /**
-     * Optional for backward compatibility. When omitted, the default locale is
-     * the only enabled locale.
-     */
+      .array(
+        z.string().trim().min(1, 'allowedUserIds entries must not be empty'),
+      )
+      .min(
+        1,
+        'alexa.allowedUserIds must contain at least one user id (fail-closed)',
+      ),
+    defaultLocale: SupportedLocaleSchema.default('es-ES'),
+    /** When omitted, `defaultLocale` is the only enabled locale. */
     enabledLocales: SupportedLocaleListSchema.optional(),
     invocationNames: InvocationNamesSchema,
     endpointUrl: AlexaEndpointUrlSchema.optional(),
@@ -150,54 +144,53 @@ export const AlexaConfigSchema = z
     progressiveResponse: ProgressiveResponseConfigSchema.default({}),
   })
   .superRefine((alexa, ctx) => {
-    if (alexa.applicationId.trim() === "") {
+    if (alexa.applicationId.trim() === '') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["applicationId"],
-        message: "alexa.applicationId must not be empty (fail-closed)",
-      });
+        path: ['applicationId'],
+        message: 'alexa.applicationId must not be empty (fail-closed)',
+      })
     }
 
-    const enabled = alexa.enabledLocales ?? [alexa.defaultLocale];
+    const enabled = alexa.enabledLocales ?? [alexa.defaultLocale]
     if (!enabled.includes(alexa.defaultLocale)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["enabledLocales"],
-        message: "alexa.enabledLocales must contain alexa.defaultLocale",
-      });
+        path: ['enabledLocales'],
+        message: 'alexa.enabledLocales must contain alexa.defaultLocale',
+      })
     }
 
     for (const locale of Object.keys(alexa.invocationNames)) {
       if (!enabled.includes(locale as SupportedLocale)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["invocationNames", locale],
+          path: ['invocationNames', locale],
           message: `alexa.invocationNames.${locale} is not enabled in alexa.enabledLocales`,
-        });
+        })
       }
     }
-  });
+  })
 
 const StorageConfigSchema = z.object({
-  dbPath: z.string().min(1).default("~/.any-agent-alexa/bridge.db"),
-});
+  dbPath: z.string().min(1).default('~/.any-agent-alexa/bridge.db'),
+})
 
 const DefaultsConfigSchema = z.object({
   agentId: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),
-  securityMode: SecurityModeSchema.default("read-only"),
+  securityMode: SecurityModeSchema.default('read-only'),
   jobTimeoutMs: z.number().int().min(5000).max(1800000).default(300000),
-});
+})
 
 const VoiceConfigSchema = z.object({
   maxSpokenChars: z.number().int().min(100).max(2000).default(600),
   maxSentences: z.number().int().min(1).max(10).default(3),
   includePromptHint: z.boolean().default(true),
   llmSummarizer: LlmSummarizerConfigSchema.default({}),
-});
+})
 
-/** 30 days, in milliseconds. Long-lived agent sessions may be resumed until then. */
-export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000
 
 export const SessionsConfigSchema = z.object({
   /**
@@ -211,7 +204,7 @@ export const SessionsConfigSchema = z.object({
    * `0` disables expiry. Checked lazily when a job resolves its session.
    */
   ttlMs: z.number().int().min(0).max(SESSIONS_TTL_MAX_MS).default(0),
-});
+})
 
 export const BridgeConfigSchema = z
   .object({
@@ -231,17 +224,21 @@ export const BridgeConfigSchema = z
     if (config.localApi.port === config.server.port) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["localApi", "port"],
-        message: "localApi.port must differ from server.port (listener isolation)",
-      });
+        path: ['localApi', 'port'],
+        message:
+          'localApi.port must differ from server.port (listener isolation)',
+      })
     }
 
-    if (config.defaults.agentId !== undefined && !(config.defaults.agentId in config.agents)) {
+    if (
+      config.defaults.agentId !== undefined &&
+      !(config.defaults.agentId in config.agents)
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["defaults", "agentId"],
+        path: ['defaults', 'agentId'],
         message: `defaults.agentId "${config.defaults.agentId}" is not defined in agents`,
-      });
+      })
     }
 
     if (
@@ -250,9 +247,9 @@ export const BridgeConfigSchema = z
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["defaults", "workspaceId"],
+        path: ['defaults', 'workspaceId'],
         message: `defaults.workspaceId "${config.defaults.workspaceId}" is not defined in workspaces`,
-      });
+      })
     }
 
     for (const [workspaceId, workspace] of Object.entries(config.workspaces)) {
@@ -262,42 +259,44 @@ export const BridgeConfigSchema = z
       ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["workspaces", workspaceId, "defaultAgentId"],
+          path: ['workspaces', workspaceId, 'defaultAgentId'],
           message: `workspace "${workspaceId}" references unknown agent "${workspace.defaultAgentId}"`,
-        });
+        })
       }
       for (const agentId of Object.keys(workspace.securityModeOverrides)) {
         if (!(agentId in config.agents)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            path: ["workspaces", workspaceId, "securityModeOverrides", agentId],
+            path: ['workspaces', workspaceId, 'securityModeOverrides', agentId],
             message: `workspace "${workspaceId}" securityModeOverrides references unknown agent "${agentId}"`,
-          });
+          })
         }
       }
     }
-  });
+  })
 
-export type BridgeConfig = z.infer<typeof BridgeConfigSchema>;
-export type AgentConfig = z.infer<typeof AgentConfigSchema>;
-export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
-export type AlexaConfig = z.infer<typeof AlexaConfigSchema>;
-export type SessionsConfig = z.infer<typeof SessionsConfigSchema>;
-export type SecurityConfig = z.infer<typeof SecurityConfigSchema>;
-export type ProgressiveResponseConfig = z.infer<typeof ProgressiveResponseConfigSchema>;
-export type LlmSummarizerConfig = z.infer<typeof LlmSummarizerConfigSchema>;
-export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
+export type BridgeConfig = z.infer<typeof BridgeConfigSchema>
+export type AgentConfig = z.infer<typeof AgentConfigSchema>
+export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>
+export type AlexaConfig = z.infer<typeof AlexaConfigSchema>
+export type SessionsConfig = z.infer<typeof SessionsConfigSchema>
+export type SecurityConfig = z.infer<typeof SecurityConfigSchema>
+export type ProgressiveResponseConfig = z.infer<
+  typeof ProgressiveResponseConfigSchema
+>
+export type LlmSummarizerConfig = z.infer<typeof LlmSummarizerConfigSchema>
+export type VoiceConfig = z.infer<typeof VoiceConfigSchema>
 
-export const DEFAULT_CONFIG_PATH = "~/.any-agent-alexa/config.json";
+export const DEFAULT_CONFIG_PATH = '~/.any-agent-alexa/config.json'
 
 export function expandHome(input: string): string {
-  if (input === "~") {
-    return homedir();
+  if (input === '~') {
+    return homedir()
   }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return join(homedir(), input.slice(2));
+  if (input.startsWith('~/') || input.startsWith('~\\')) {
+    return join(homedir(), input.slice(2))
   }
-  return input;
+  return input
 }
 
 /**
@@ -306,22 +305,21 @@ export function expandHome(input: string): string {
  */
 export function resolveConfigPath(
   explicitPath?: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
-  if (explicitPath !== undefined && explicitPath.trim() !== "") {
-    return expandHome(explicitPath);
+  if (explicitPath !== undefined && explicitPath.trim() !== '') {
+    return expandHome(explicitPath)
   }
-  const fromEnv = env["ANY_AGENT_ALEXA_CONFIG"];
-  if (fromEnv !== undefined && fromEnv.trim() !== "") {
-    return expandHome(fromEnv);
+  const fromEnv = env['ANY_AGENT_ALEXA_CONFIG']
+  if (fromEnv !== undefined && fromEnv.trim() !== '') {
+    return expandHome(fromEnv)
   }
-  return expandHome(DEFAULT_CONFIG_PATH);
+  return expandHome(DEFAULT_CONFIG_PATH)
 }
 
 export interface LoadConfigOptions {
-  /** Explicit config file path (CLI `--config`). */
-  path?: string;
-  env?: NodeJS.ProcessEnv;
+  path?: string
+  env?: NodeJS.ProcessEnv
 }
 
 /**
@@ -330,76 +328,79 @@ export interface LoadConfigOptions {
  * defaults that would allow unlisted Alexa users.
  */
 export function loadConfig(options: LoadConfigOptions = {}): BridgeConfig {
-  const env = options.env ?? process.env;
-  const configPath = resolveConfigPath(options.path, env);
+  const env = options.env ?? process.env
+  const configPath = resolveConfigPath(options.path, env)
 
-  let raw: string;
+  let raw: string
   try {
-    raw = readFileSync(configPath, "utf8");
+    raw = readFileSync(configPath, 'utf8')
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
       throw new ConfigError(
-        "CONFIG_NOT_FOUND",
-        `Configuration file not found at ${configPath}. Run "aata setup" first.`
-      );
+        'CONFIG_NOT_FOUND',
+        `Configuration file not found at ${configPath}. Run "aata setup" first.`,
+      )
     }
     throw new ConfigError(
-      "CONFIG_READ_FAILED",
-      `Unable to read configuration file at ${configPath}: ${(error as Error).message}`
-    );
+      'CONFIG_READ_FAILED',
+      `Unable to read configuration file at ${configPath}: ${(error as Error).message}`,
+    )
   }
 
-  let parsedJson: unknown;
+  let parsedJson: unknown
   try {
-    parsedJson = JSON.parse(raw);
+    parsedJson = JSON.parse(raw)
   } catch (error) {
     throw new ConfigError(
-      "CONFIG_INVALID_JSON",
-      `Configuration file at ${configPath} is not valid JSON: ${(error as Error).message}`
-    );
+      'CONFIG_INVALID_JSON',
+      `Configuration file at ${configPath} is not valid JSON: ${(error as Error).message}`,
+    )
   }
 
-  const result = BridgeConfigSchema.safeParse(parsedJson);
+  const result = BridgeConfigSchema.safeParse(parsedJson)
   if (!result.success) {
     throw new ConfigError(
-      "CONFIG_VALIDATION_FAILED",
+      'CONFIG_VALIDATION_FAILED',
       `Configuration at ${configPath} is invalid: ${result.error.issues
-        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-        .join("; ")}`
-    );
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; ')}`,
+    )
   }
 
-  const config = result.data;
+  const config = result.data
 
-  if (env["NODE_ENV"] === "production" && config.alexa.devBypassSignature) {
+  if (env['NODE_ENV'] === 'production' && config.alexa.devBypassSignature) {
     throw new ConfigError(
-      "CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD",
-      "alexa.devBypassSignature must be false when NODE_ENV=production (fail-closed)."
-    );
+      'CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD',
+      'alexa.devBypassSignature must be false when NODE_ENV=production (fail-closed).',
+    )
   }
 
-  config.storage.dbPath = expandHome(config.storage.dbPath);
-  return config;
+  config.storage.dbPath = expandHome(config.storage.dbPath)
+  return config
 }
 
-export function parseConfig(input: unknown, env: NodeJS.ProcessEnv = process.env): BridgeConfig {
-  const result = BridgeConfigSchema.safeParse(input);
+export function parseConfig(
+  input: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): BridgeConfig {
+  const result = BridgeConfigSchema.safeParse(input)
   if (!result.success) {
     throw new ConfigError(
-      "CONFIG_VALIDATION_FAILED",
+      'CONFIG_VALIDATION_FAILED',
       result.error.issues
-        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-        .join("; ")
-    );
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; '),
+    )
   }
-  const config = result.data;
-  if (env["NODE_ENV"] === "production" && config.alexa.devBypassSignature) {
+  const config = result.data
+  if (env['NODE_ENV'] === 'production' && config.alexa.devBypassSignature) {
     throw new ConfigError(
-      "CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD",
-      "alexa.devBypassSignature must be false when NODE_ENV=production (fail-closed)."
-    );
+      'CONFIG_DEV_BYPASS_FORBIDDEN_IN_PROD',
+      'alexa.devBypassSignature must be false when NODE_ENV=production (fail-closed).',
+    )
   }
-  config.storage.dbPath = expandHome(config.storage.dbPath);
-  return config;
+  config.storage.dbPath = expandHome(config.storage.dbPath)
+  return config
 }
