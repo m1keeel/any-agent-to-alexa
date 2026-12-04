@@ -3,9 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  AlexaEndpointUrlSchema,
   BridgeConfigSchema,
   ConfigError,
+  InvocationNameSchema,
+  InvocationNamesSchema,
   expandHome,
+  enabledLocalesOf,
+  invocationNameOf,
   loadConfig,
   parseConfig,
   resolveConfigPath,
@@ -212,6 +217,101 @@ describe("BridgeConfigSchema", () => {
     const input = baseConfigInput();
     (input["alexa"] as Record<string, unknown>)["syncBudgetMs"] = 8000;
     expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
+  });
+
+  it("keeps version-1 configs without new Alexa fields valid", () => {
+    const config = parseConfig(baseConfigInput(), {});
+    expect(config.alexa.enabledLocales).toBeUndefined();
+    expect(config.alexa.invocationNames).toEqual({});
+    expect(enabledLocalesOf(config)).toEqual(["es-ES"]);
+    expect(invocationNameOf(config, "es-ES")).toBe("mi agente");
+    expect(invocationNameOf(config, "en-US")).toBe("my agent");
+  });
+
+  it("resolves enabled locales and invocation overrides", () => {
+    const input = baseConfigInput();
+    const alexa = input["alexa"] as Record<string, unknown>;
+    alexa["defaultLocale"] = "en-US";
+    alexa["enabledLocales"] = ["en-US", "es-ES"];
+    alexa["invocationNames"] = { "en-US": "my coding agent" };
+    const config = parseConfig(input, {});
+    expect(enabledLocalesOf(config)).toEqual(["en-US", "es-ES"]);
+    expect(invocationNameOf(config, "en-US")).toBe("my coding agent");
+    expect(invocationNameOf(config, "es-ES")).toBe("mi agente");
+  });
+
+  it("rejects duplicate enabled locales and a default outside the list", () => {
+    const duplicate = baseConfigInput();
+    (duplicate["alexa"] as Record<string, unknown>)["enabledLocales"] = [
+      "en-US",
+      "en-US",
+    ];
+    expect(BridgeConfigSchema.safeParse(duplicate).success).toBe(false);
+
+    const outside = baseConfigInput();
+    (outside["alexa"] as Record<string, unknown>)["enabledLocales"] = ["en-US"];
+    expect(BridgeConfigSchema.safeParse(outside).success).toBe(false);
+  });
+
+  it("rejects invocation overrides for disabled locales", () => {
+    const input = baseConfigInput();
+    const alexa = input["alexa"] as Record<string, unknown>;
+    alexa["enabledLocales"] = ["es-ES"];
+    alexa["invocationNames"] = { "en-US": "my agent" };
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false);
+
+    const legacy = baseConfigInput();
+    (legacy["alexa"] as Record<string, unknown>)["invocationNames"] = {
+      "en-US": "my agent",
+    };
+    expect(BridgeConfigSchema.safeParse(legacy).success).toBe(false);
+  });
+
+  it("accepts valid invocation names and rejects unsafe ones", () => {
+    for (const value of ["mi agente", "my agent", "mi equipo de código", "my dog's agent"]) {
+      const result = InvocationNameSchema.safeParse(value);
+      expect(result.success, value).toBe(true);
+    }
+    for (const value of [
+      "agente",
+      "alexa assistant",
+      "my echo",
+      "my agent 2",
+      "my/agent",
+      "my agent!",
+      "de agente",
+      "my 'agent",
+    ]) {
+      expect(
+        InvocationNameSchema.safeParse(value).success,
+        `${value} should be rejected`
+      ).toBe(false);
+    }
+    expect(
+      InvocationNamesSchema.safeParse({ "es-ES": "mi dog's agente" }).success
+    ).toBe(false);
+    expect(
+      InvocationNamesSchema.safeParse({ "en-US": "my dog's agent" }).success
+    ).toBe(true);
+    expect(InvocationNameSchema.parse("  MI   Agente  ")).toBe("mi agente");
+  });
+
+  it("accepts only HTTPS /alexa endpoint URLs", () => {
+    expect(AlexaEndpointUrlSchema.safeParse("https://example.test/alexa").success).toBe(
+      true
+    );
+    expect(AlexaEndpointUrlSchema.safeParse("https://example.test/alexa/").success).toBe(
+      true
+    );
+    for (const value of [
+      "http://example.test/alexa",
+      "https://user:pass@example.test/alexa",
+      "https://example.test/alexa?x=1",
+      "https://example.test/alexa#fragment",
+      "https://example.test/other",
+    ]) {
+      expect(AlexaEndpointUrlSchema.safeParse(value).success, value).toBe(false);
+    }
   });
 });
 

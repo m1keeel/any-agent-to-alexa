@@ -1,8 +1,9 @@
-# Dependencies & Build
+# Build
 node_modules/
 dist/
 build/
 .turbo/
+artifacts/
 
 # Environment & Secrets
 .env

@@ -2,10 +2,32 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { SupportedLocale } from "../contracts/index.js";
 import { ConfigError } from "../errors.js";
+import {
+  AlexaEndpointUrlSchema,
+  InvocationNamesSchema,
+  SupportedLocaleListSchema,
+  SupportedLocaleSchema,
+} from "./alexa.js";
+
+export {
+  AlexaEndpointUrlSchema,
+  DEFAULT_INVOCATION_NAMES,
+  InvocationNameSchema,
+  InvocationNamesSchema,
+  SUPPORTED_LOCALES,
+  SupportedLocaleListSchema,
+  SupportedLocaleSchema,
+  defaultInvocationName,
+  enabledLocalesOf,
+  invocationNameOf,
+  normalizeInvocationName,
+  validateInvocationName,
+  validateInvocationNameForLocale,
+} from "./alexa.js";
 
 export const SecurityModeSchema = z.enum(["read-only", "confirm-write", "auto"]);
-export const SupportedLocaleSchema = z.enum(["es-ES", "es-MX", "es-US", "en-US"]);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -106,7 +128,7 @@ export const LlmSummarizerConfigSchema = z.object({
   minCharsForLlm: z.number().int().min(50).max(2000).default(240),
 });
 
-const AlexaConfigSchema = z
+export const AlexaConfigSchema = z
   .object({
     applicationId: z
       .string()
@@ -116,6 +138,13 @@ const AlexaConfigSchema = z
       .array(z.string().trim().min(1, "allowedUserIds entries must not be empty"))
       .min(1, "alexa.allowedUserIds must contain at least one user id (fail-closed)"),
     defaultLocale: SupportedLocaleSchema.default("es-ES"),
+    /**
+     * Optional for backward compatibility. When omitted, the default locale is
+     * the only enabled locale.
+     */
+    enabledLocales: SupportedLocaleListSchema.optional(),
+    invocationNames: InvocationNamesSchema,
+    endpointUrl: AlexaEndpointUrlSchema.optional(),
     syncBudgetMs: z.number().int().min(1000).max(6500).default(5000),
     devBypassSignature: z.boolean().default(false),
     progressiveResponse: ProgressiveResponseConfigSchema.default({}),
@@ -127,6 +156,25 @@ const AlexaConfigSchema = z
         path: ["applicationId"],
         message: "alexa.applicationId must not be empty (fail-closed)",
       });
+    }
+
+    const enabled = alexa.enabledLocales ?? [alexa.defaultLocale];
+    if (!enabled.includes(alexa.defaultLocale)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["enabledLocales"],
+        message: "alexa.enabledLocales must contain alexa.defaultLocale",
+      });
+    }
+
+    for (const locale of Object.keys(alexa.invocationNames)) {
+      if (!enabled.includes(locale as SupportedLocale)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["invocationNames", locale],
+          message: `alexa.invocationNames.${locale} is not enabled in alexa.enabledLocales`,
+        });
+      }
     }
   });
 
@@ -293,7 +341,7 @@ export function loadConfig(options: LoadConfigOptions = {}): BridgeConfig {
     if (code === "ENOENT") {
       throw new ConfigError(
         "CONFIG_NOT_FOUND",
-        `Configuration file not found at ${configPath}. Run "any-agent-alexa init" first.`
+        `Configuration file not found at ${configPath}. Run "aata setup" first.`
       );
     }
     throw new ConfigError(

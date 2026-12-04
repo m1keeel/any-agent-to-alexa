@@ -147,7 +147,7 @@ function checkSecurity(config: BridgeConfig): DoctorCheck[] {
       checks.push({
         name: "security:confirm-write",
         status: "fail",
-        detail: `confirm-write is used by ${usage}, but no verbal PIN is configured. Run 'any-agent-alexa set-pin'.`,
+        detail: `confirm-write is used by ${usage}, but no verbal PIN is configured. Run 'aata security pin'.`,
       });
     }
   } else {
@@ -298,7 +298,7 @@ export async function diagnose(options: DoctorOptions = {}): Promise<DoctorRepor
     checks.push({
       name: "config",
       status: "fail",
-      detail: `Config file not found at ${configPath}. Run "any-agent-alexa init" first.`,
+      detail: `Config file not found at ${configPath}. Run "aata setup" first.`,
     });
   } else {
     try {

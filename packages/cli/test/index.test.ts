@@ -1,92 +1,76 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildProgram, main } from "../src/index.js";
+import { tempDir, writeCliConfig } from "./helpers.js";
 
-const dirs: string[] = [];
-
-function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "aaa-cli-index-"));
-  dirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function writeConfig(dir: string): string {
-  const path = join(dir, "config.json");
-  writeFileSync(
-    path,
-    JSON.stringify({
-      version: 1,
-      server: { host: "127.0.0.1", port: 3456 },
-      localApi: { enabled: true, host: "127.0.0.1", port: 3457 },
-      alexa: {
-        applicationId: "amzn1.ask.skill.test",
-        allowedUserIds: ["amzn1.ask.account.test"],
-        defaultLocale: "en-US",
-      },
-      storage: { dbPath: join(dir, "bridge.db") },
-      defaults: { agentId: "claude", securityMode: "read-only" },
-      agents: {
-        claude: {
-          driver: "generic-cli",
-          displayName: "Claude",
-          aliases: [],
-          enabled: true,
-          driverConfig: { command: process.execPath, argsTemplate: ["{{prompt}}"] },
-        },
-      },
-      workspaces: {},
-    })
-  );
-  return path;
-}
-
-describe("CLI program", () => {
-  it("exposes init, start and doctor commands with their flags", () => {
+describe("AATA CLI program", () => {
+  it("exposes the new command tree and no legacy commands", () => {
     const program = buildProgram();
+    expect(program.name()).toBe("aata");
     expect(program.commands.map((command) => command.name())).toEqual([
-      "init",
+      "setup",
       "start",
       "doctor",
-      "set-pin",
+      "agents",
+      "workspaces",
+      "locales",
+      "security",
+      "invocation",
+      "config",
     ]);
+    expect(program.commands.some((command) => command.name() === "init")).toBe(false);
+    expect(program.commands.some((command) => command.name() === "set-pin")).toBe(false);
+    expect(program.options.map((option) => option.long)).toEqual(
+      expect.arrayContaining(["--config", "--dry-run", "--json", "--yes", "--accessible"])
+    );
 
-    const init = program.commands.find((command) => command.name() === "init");
-    expect(init?.options.map((option) => option.long)).toEqual(
+    const agents = program.commands.find((command) => command.name() === "agents");
+    expect(agents?.commands.map((command) => command.name())).toEqual([
+      "list",
+      "add",
+      "configure",
+      "remove",
+      "default",
+    ]);
+    const setup = program.commands.find((command) => command.name() === "setup");
+    expect(setup?.options.map((option) => option.long)).toEqual(
       expect.arrayContaining([
-        "--config",
-        "--non-interactive",
+        "--resume",
+        "--application-id",
+        "--user-id",
         "--agent",
         "--locale",
-        "--app-id",
-        "--user-id",
+        "--default-locale",
+        "--default-agent",
         "--workspace",
-        "--force",
+        "--mode",
         "--pin",
+        "--endpoint-url",
+        "--invocation",
       ])
     );
+  });
 
-    const start = program.commands.find((command) => command.name() === "start");
-    expect(start?.options.map((option) => option.long)).toEqual(
-      expect.arrayContaining(["--config", "--port", "--local-port"])
-    );
-
-    const doctor = program.commands.find((command) => command.name() === "doctor");
-    expect(doctor?.options.map((option) => option.long)).toEqual(
-      expect.arrayContaining(["--config", "--json"])
-    );
+  it("publishes aata and aata-agents bins only", () => {
+    const packageJson = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8")
+    ) as {
+      name: string;
+      bin: Record<string, string>;
+      publishConfig?: { access?: string };
+    };
+    expect(packageJson.name).toBe("aata-agents");
+    expect(packageJson.bin).toEqual({
+      aata: "./dist/index.js",
+      "aata-agents": "./dist/index.js",
+    });
+    expect(packageJson.publishConfig?.access).toBe("public");
   });
 
   it("dispatches doctor through main and reports the exit code", async () => {
     const dir = tempDir();
-    const configPath = writeConfig(dir);
+    const configPath = writeCliConfig(dir);
     const logs: string[] = [];
     const logSpy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
       logs.push(String(line));
@@ -96,14 +80,13 @@ describe("CLI program", () => {
     try {
       const code = await main([
         "node",
-        "any-agent-alexa",
+        "aata",
         "doctor",
         "--config",
         configPath,
         "--json",
       ]);
       expect(code).toBe(0);
-      expect(process.exitCode).toBe(0);
       const report = JSON.parse(logs.join("\n")) as { ok: boolean };
       expect(report.ok).toBe(true);
     } finally {
@@ -119,7 +102,7 @@ describe("CLI program", () => {
     try {
       const code = await main([
         "node",
-        "any-agent-alexa",
+        "aata",
         "doctor",
         "--config",
         join(dir, "missing.json"),

@@ -16,6 +16,9 @@
     "dist",
     "skill-package"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@any-agent-alexa/core": "workspace:*",
     "ask-sdk-core": "^2.14.0",

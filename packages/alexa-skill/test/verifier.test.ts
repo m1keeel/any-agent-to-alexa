@@ -112,7 +112,7 @@ describe("AskSdkAlexaVerifier", () => {
     expect(result).toMatchObject({ ok: false, statusCode: 403 });
   });
 
-  it("rejects an unlisted userId with 403", async () => {
+  it("rejects an unlisted userId with 403 and returns the known user id", async () => {
     const envelope = fixture();
     (envelope["context"] as { System: { user: { userId: string } } }).System.user.userId =
       "amzn1.ask.account.intruder";
@@ -121,7 +121,12 @@ describe("AskSdkAlexaVerifier", () => {
       headers: headers(),
       envelope,
     });
-    expect(result).toMatchObject({ ok: false, statusCode: 403 });
+    expect(result).toMatchObject({
+      ok: false,
+      statusCode: 403,
+      userId: "amzn1.ask.account.intruder",
+      applicationId: APP_ID,
+    });
   });
 
   it("accepts a fully verified request and passes the raw body to crypto verifiers", async () => {

@@ -2,9 +2,9 @@
 
 Open-source, self-hosted **voice-to-agent bridge** that connects AI coding & assistant agents — **Claude Code**, **Codex**, **OpenCode**, **Hermes**, **OpenClaw**, and any **ACP / CLI / HTTP** agent — to **Amazon Alexa / Echo** devices.
 
-> **Status:** **Phase 1 (MVP), Phase 2, and the post-Phase-2 gaps are implemented and verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response.
+> **Status:** **Phase 1 (MVP), Phase 2, and the post-Phase-2 gaps are implemented and verified end-to-end with a real Alexa skill** (Echo device or developer-console simulator): Alexa → Fastify webhook → signature/`applicationId`/`userId` verification → router → job manager → SQLite → agent driver → `VoiceFormatter` → spoken response. The **AATA CLI refactor** is implemented and covered by the offline suite; the manual first-run Echo checklist in [docs/SPEC-aata-cli.md](./docs/SPEC-aata-cli.md) remains the final acceptance step.
 >
-> Phase 2 adds the `codex`, `hermes`, and `http-agent` drivers, the dual verbal PIN gate for `confirm-write`, live tool-progress narration with Alexa Progressive Responses, an optional Level-1 LLM `VoiceFormatter`, and first-class `es-US` support. The six real-device gaps from issues #10–#15 are implemented in PR #16: `es-US`, `SwitchContextIntent` with a single `AMAZON.SearchQuery` target, OpenCode 2.4.x ACP progress extraction, contextual `LaunchRequest`, the fail-closed `read-only` ACP guard, and strict 4-digit PINs. The #17/#18 fixes — workspace-aware `read-only` guidance and ACP `session/load` replay isolation — are implemented in PR #19.
+> The public CLI is now **`aata-agents`** with the **`aata`** executable. `aata setup` is an English-only, reviewed, re-runnable wizard that writes local config plus an AATA-managed ASK CLI v2 `skill-package/`, prints the manual Alexa Developer Console steps, and resumes with `aata setup --resume` for fail-closed Alexa user pairing. AATA never creates, updates, builds, certifies or publishes a skill in your Amazon account.
 
 ---
 
@@ -18,7 +18,7 @@ Talk to your local or remote AI agents naturally through any Echo device:
 
 ### Core Capabilities
 
-**Implemented (Phase 1 + Phase 2 + gaps)**
+**Implemented (Phase 1 + Phase 2 + gaps + AATA CLI)**
 
 - **No AWS Lambda required:** the Bridge Daemon itself serves the Alexa Skill HTTPS endpoint, with cryptographic signature/timestamp verification, `applicationId` validation, and a strict `userId` allowlist.
 - **Wait-with-Budget execution:** fast answers are spoken in the same Alexa turn; longer jobs continue in the background and can be retrieved with `StatusIntent` / `ResultIntent`.
@@ -30,13 +30,13 @@ Talk to your local or remote AI agents naturally through any Echo device:
 - **Live narration:** localized tool-progress narration in `StatusIntent` / `ResultIntent` and best-effort Alexa Progressive Responses while a job is running.
 - **Voice-first output:** deterministic Level-0 `VoiceFormatter` strips markdown, code, URLs, and long paths; an optional Level-1 LLM summarizer has a strict timeout and falls back deterministically to Level 0.
 - **Locales:** `es-ES`, `es-MX`, `es-US`, and `en-US`, including `speechLanguage`, voice catalogs, interaction models, and Alexa fixtures.
-- **CLI:** `init`, `start`, `doctor`, and `set-pin`, plus a dual-listener Fastify server (public Alexa webhook + loopback admin API).
+- **CLI:** `aata setup` / `aata setup --resume`, `aata start`, `aata doctor`, plus typed `agents`, `workspaces`, `locales`, `security`, `invocation`, and `config` commands. The daemon and tunnels remain manual; configuration changes print the restart reminder.
 
 **Planned for later phases**
 
 - Outbound notifications (Telegram / ntfy) and reverse `Agent → Alexa` via `alexa-mcp`.
 - Optional Relay + OAuth 2.0 universal Alexa Skill.
-- Docker packaging and the `pair` workflow.
+- Docker packaging.
 
 ### Voice Phrases and Session Behavior
 
@@ -125,12 +125,13 @@ any-agent-to-alexa/
 │   ├── drivers/              # acp, claude-code, opencode, codex, hermes, http-agent, generic-cli
 │   ├── alexa-skill/          # verifier, ASK handlers, progressive responses, i18n, skill-package/
 │   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
-│   └── cli/                  # any-agent-alexa init / start / doctor / set-pin
+│   └── cli/                  # aata setup/start/doctor + typed config commands
 ├── docs/
 │   ├── SPEC-phase1.md        # Phase 1 specification (historical)
 │   ├── SPEC-phase2.md        # Phase 2 specification (historical)
 │   ├── SPEC-phase2-gaps.md   # real-device gaps (#10–#15)
 │   ├── SPEC-issues-17-18.md  # ACP replay isolation + read-only workspace UX
+│   ├── SPEC-aata-cli.md      # AATA CLI, setup, safe config and skill projection
 │   └── reviews/              # architecture/code review reports
 ├── tests/fixtures/alexa/     # real Alexa RequestEnvelope fixtures
 ├── AGENTS.md                 # architecture rules and locked decisions
@@ -182,20 +183,36 @@ The full suite is offline: no Echo device, live agent calls, or paid APIs are re
 
 ### Create a config
 
+The recommended path is the reviewed, English-only guided setup:
+
 ```bash
-node packages/cli/dist/index.js init \
-  --non-interactive \
+npx aata-agents setup
+```
+
+AATA writes local configuration and generates an AATA-managed `skill-package/`, then prints the exact manual Alexa Developer Console steps. It does **not** change your Amazon account.
+
+After completing the console steps and exposing the webhook, finish pairing:
+
+```bash
+npx aata-agents setup --resume
+```
+
+For automation, you can supply known Alexa IDs and an explicit scope:
+
+```bash
+npx aata-agents setup \
   --config ~/.any-agent-alexa/config.json \
-  --app-id amzn1.ask.skill.XXXXXXXX \
-  --user-id amzn1.ask.account.XXXXXXXX \
   --agent generic-cli \
-  --locale en-US
+  --locale en-US \
+  --application-id amzn1.ask.skill.XXXXXXXX \
+  --user-id amzn1.ask.account.XXXXXXXX \
+  --yes --json
 ```
 
 Then run the diagnostics:
 
 ```bash
-node packages/cli/dist/index.js doctor --config ~/.any-agent-alexa/config.json
+npx aata-agents doctor --config ~/.any-agent-alexa/config.json
 ```
 
 `doctor` checks Node/`node:sqlite`, config validity, signature bypass, allowlist, loopback admin API, `confirm-write` usage, SQLite writability, and driver healthchecks.
@@ -203,7 +220,7 @@ node packages/cli/dist/index.js doctor --config ~/.any-agent-alexa/config.json
 ### Start the bridge
 
 ```bash
-node packages/cli/dist/index.js start --config ~/.any-agent-alexa/config.json
+npx aata-agents start --config ~/.any-agent-alexa/config.json
 ```
 
 The bridge opens two listeners:
@@ -229,13 +246,13 @@ Keep `/api/*` private; it can read prompts/results and cancel jobs.
 
 ### Configure the Alexa skill
 
-1. Create a **Custom** skill in the Alexa Developer Console with **English (US)** (or `es-ES` / `es-MX` / `es-US`).
-2. Choose **Provision your own** hosting.
-3. Paste the interaction model for your locale (`packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`) and build it. The models are directly buildable: no slot-level `samples`, `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot, and `SwitchContextIntent` uses a free-form `target` SearchQuery so custom agent/workspace aliases work without editing closed slot types. The agent is parsed from the start of the transcript or the `target` phrase.
-4. Set **Endpoint → HTTPS** to `https://<your-tailnet-host>/alexa` and choose a trusted-CA certificate.
+1. Run `aata setup` first; it prints the exact console URL and per-locale paths.
+2. Create a **Custom** skill in the Alexa Developer Console with **Provision your own** hosting.
+3. For each enabled locale, open **CUSTOM → Interaction Model → JSON Editor** and paste the generated model from `~/.any-agent-alexa/skill-package/interactionModels/custom/<locale>.json`, then **Save Model** and **Build Model**. The models are directly buildable: no slot-level `samples`, `AskAgentIntent` uses a single `AMAZON.SearchQuery` slot, and `SwitchContextIntent` uses a free-form `target` SearchQuery so custom agent/workspace aliases work without editing closed slot types.
+4. Set **Endpoint → HTTPS** to the endpoint printed by setup (an HTTPS URL ending in `/alexa`) and choose a certificate option matching your trusted/wildcard tunnel certificate.
 5. Enable **Development** testing for your account.
-6. Invoke the skill: *“Alexa, open my agent.”*
-7. The first request will return `403` until your real `userId` is in `allowedUserIds`. Capture it from the request/logs, add it to the config, and restart the bridge. This is intentional fail-closed behavior.
+6. Run `aata setup --resume` and make a request from the simulator or an Echo; AATA shows the verified `userId` and asks for local confirmation before adding it to `allowedUserIds`.
+7. Start `aata start` and expose only port `3456` (not the admin API on `3457`).
 8. Test:
    - *“dile a Claude que revise los tests”* / *“ask Claude to check the tests”* (agent parsed from the query)
    - *“pregunta qué hora es”* / *“check the time”* (agent from active/default context)
@@ -350,9 +367,23 @@ pnpm test:watch      # watch mode
 - `drivers`: mock Claude NDJSON, ACP JSON-RPC over stdio (including `session/load` fallback, retry metadata, OpenCode 2.4.x tool-progress deduplication, the fail-closed `read-only` guard, unknown notifications and provider quota/free-model errors), `codex` JSONL, `hermes` version/env/ACP, `http-agent` webhook/runs/OpenAI-compatible modes, OpenCode 1.x SSE test server + 2.x fake ACP process + version/transport matrix, generic-cli shell-injection checks.
 - `alexa-skill`: verifier (401/403, `Signature-256`), every request/intent fixture (Launch, 11 intents, SessionEnded) in ES-MX/ES-ES/ES-US/EN-US, agent-parsing handler behavior, Progressive Response timer/directive behavior, ConfirmPinIntent, skill-package structural checks (no slot samples, SearchQuery alone, NewConversationIntent, es-US).
 - `bridge-server`: Fastify `inject()` tests for `/healthz`, `/alexa`, `/api/*`, `/api/approvals`, bearer auth, listener lifecycle.
-- `cli`: `init` permissions/config, `doctor` read-only/OpenCode/Hermes/PIN checks, `set-pin`, `start` wiring, `main`/commander parsing.
+- `cli`: AATA command tree/bins, guided setup and resume, typed agent/workspace/locale/security/invocation/config commands, redaction, plans/backups/conflicts, setup-state persistence, and English next steps.
 
 Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typecheck` does **not** typecheck the test files; Vitest transpiles them without typechecking.
+
+### Publishing
+
+The public CLI package is `aata-agents`; internal `@any-agent-alexa/*` runtime packages are published publicly in dependency order with pnpm. Before release:
+
+```bash
+pnpm clean
+pnpm build
+pnpm typecheck
+pnpm test
+pnpm --recursive pack --pack-destination ./artifacts/packs
+```
+
+Inspect the tarballs for `workspace:*`, both `aata` bins, and the bundled `alexa-skill/skill-package` templates. Publishing is always an explicit maintainer action.
 
 ---
 
@@ -364,7 +395,9 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - **#10–#15 — implemented in PR #16.** First-class `es-US`, single `target` slot for `SwitchContextIntent`, OpenCode 2.4.x ACP progress extraction, contextual launch/session UX, the fail-closed `read-only` ACP guard with `doctor` warning, and strict 4-digit PINs across core, CLI and Alexa models.
 - **#17–#18 — implemented in PR #19.** ACP `session/load` replay is ignored before the new prompt, and `READ_ONLY_WRITE_DENIED` speech names the workspace and suggests an existing writable alternative without leaking paths.
 - Phase 3/4 intentionally do **not** implement outbound notifications, `alexa-mcp`, Relay/OAuth, Docker, or `pair` yet.
-- `skill.json` still contains the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder; `init` copies it but does not replace the endpoint.
+- `skill.json` keeps the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder only until setup receives an endpoint; the generated package is updated when `--endpoint-url` or the setup Endpoint section supplies one.
+- Configuration commands do not hot-reload a running daemon: restart `aata start` after changes.
+- Pairing requires the manual Alexa Developer Console steps; AATA never automates Amazon changes.
 - CI exists (`.github/workflows/ci.yml`); ESLint/Prettier are not configured yet.
 - `docs/SPEC-*.md` and `docs/reviews/**` are tracked; other local docs remain ignored by `.gitignore`.
 
@@ -379,7 +412,7 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - Router with aliases and active context.
 - `acp`, `claude-code`, `opencode` (1.x HTTP / 2.x ACP auto-detected), `generic-cli` drivers.
 - Deterministic `VoiceFormatter`.
-- `skill-package/` templates, `init`, `start`, `doctor`.
+- `skill-package/` templates, guided `aata setup` / `--resume`, `start`, `doctor`.
 
 ### Phase 2 — Full Multi-Agent & Verbal Security ✅ (implemented)
 - Native `codex` (`codex exec --json`) and `hermes` / `http-agent` drivers.
@@ -395,6 +428,12 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - Contextual `LaunchRequest`, `sessions.resetOnLaunch = false`, and one-shot status/result utterances.
 - Fail-closed `read-only` ACP guard and `doctor` warning for `requireMidRunPin` on OpenCode 2.x ACP.
 - Strict 4-digit PIN across core, CLI and Alexa interaction models.
+
+### AATA CLI Refactor ✅ (implemented)
+- Public `aata-agents` package with `aata` and `aata-agents` executables.
+- English-only guided setup, re-runnable reconciliation, resumable console/pairing flow.
+- Typed config management with plans, backups, SHA-256 conflict detection, redaction, and safe skill-package projection.
+- Fail-closed pairing-only listener and manual Alexa next steps.
 
 ### Phase 3 — Outbound Notifications & Bidirectional Mode
 - Telegram / ntfy notifications for background completions and approval requests.
@@ -412,6 +451,7 @@ Caveat: `packages/*/tsconfig.json` only includes `src/**/*.ts`, so `pnpm typeche
 - [docs/SPEC-phase2.md](./docs/SPEC-phase2.md) — Phase 2 specification (historical baseline).
 - [docs/SPEC-phase2-gaps.md](./docs/SPEC-phase2-gaps.md) — real-device gap specification (#10–#15).
 - [docs/SPEC-issues-17-18.md](./docs/SPEC-issues-17-18.md) — ACP replay isolation and read-only workspace UX (#17/#18).
+- [docs/SPEC-aata-cli.md](./docs/SPEC-aata-cli.md) — AATA CLI, guided setup, safe config management, and skill-package projection.
 - [docs/reviews/](./docs/reviews/) — code review reports (historical records).
 - [alexa-agentes-guia.md](./alexa-agentes-guia.md) — initial research notes and Alexa limits.
 - [`stablyai/orca`](https://github.com/stablyai/orca) — multi-agent orchestration and ACP/OpenCode reference.
