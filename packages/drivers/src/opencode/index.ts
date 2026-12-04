@@ -24,7 +24,7 @@ import {
 
 export const OpenCodeConfigSchema = rejectLegacyPauseOnWriteKey(
   z.object({
-    baseUrl: z.string().url().default('http://127.0.0.1:4096'),
+    baseUrl: z.url().default('http://127.0.0.1:4096'),
     directory: z.string().min(1).optional(),
     auth: z
       .object({
@@ -44,7 +44,7 @@ export const OpenCodeConfigSchema = rejectLegacyPauseOnWriteKey(
     opencodeBinary: z.string().min(1).default('opencode'),
     version: OpenCodeVersionPreferenceSchema.default('auto'),
     transport: OpenCodeTransportPreferenceSchema.default('auto'),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     acpInitTimeoutMs: z.number().int().positive().default(10000),
     /**
      * In OpenCode 1.x HTTP this holds `permission.updated` events for a second

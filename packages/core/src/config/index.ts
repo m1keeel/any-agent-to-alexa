@@ -47,7 +47,7 @@ export const AgentConfigSchema = z.object({
   aliases: z.array(z.string()).default([]),
   securityMode: SecurityModeSchema.optional(),
   enabled: z.boolean().default(true),
-  driverConfig: z.record(z.unknown()).default({}),
+  driverConfig: z.record(z.string(), z.unknown()).default({}),
 })
 
 export const WorkspaceConfigSchema = z.object({
@@ -55,7 +55,7 @@ export const WorkspaceConfigSchema = z.object({
   displayName: z.string().min(1),
   aliases: z.array(z.string()).default([]),
   defaultAgentId: z.string().optional(),
-  securityModeOverrides: z.record(SecurityModeSchema).default({}),
+  securityModeOverrides: z.record(z.string(), SecurityModeSchema).default({}),
 })
 
 const ServerConfigSchema = z.object({
@@ -101,7 +101,7 @@ export const SecurityConfigSchema = z
   .superRefine((security, ctx) => {
     if ((security.pinHash === undefined) !== (security.pinSalt === undefined)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['pinHash'],
         message:
           'security.pinHash and security.pinSalt must either both be set or both be omitted',
@@ -111,7 +111,7 @@ export const SecurityConfigSchema = z
 
 export const LlmSummarizerConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  baseUrl: z.string().url().default('https://api.openai.com/v1'),
+  baseUrl: z.url().default('https://api.openai.com/v1'),
   /** Direct key; falls back to `apiKeyEnv` when omitted. */
   apiKey: z.string().min(1).optional(),
   apiKeyEnv: z.string().min(1).default('OPENAI_API_KEY'),
@@ -141,12 +141,12 @@ export const AlexaConfigSchema = z
     endpointUrl: AlexaEndpointUrlSchema.optional(),
     syncBudgetMs: z.number().int().min(1000).max(6500).default(5000),
     devBypassSignature: z.boolean().default(false),
-    progressiveResponse: ProgressiveResponseConfigSchema.default({}),
+    progressiveResponse: ProgressiveResponseConfigSchema.prefault({}),
   })
   .superRefine((alexa, ctx) => {
     if (alexa.applicationId.trim() === '') {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['applicationId'],
         message: 'alexa.applicationId must not be empty (fail-closed)',
       })
@@ -155,7 +155,7 @@ export const AlexaConfigSchema = z
     const enabled = alexa.enabledLocales ?? [alexa.defaultLocale]
     if (!enabled.includes(alexa.defaultLocale)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['enabledLocales'],
         message: 'alexa.enabledLocales must contain alexa.defaultLocale',
       })
@@ -164,7 +164,7 @@ export const AlexaConfigSchema = z
     for (const locale of Object.keys(alexa.invocationNames)) {
       if (!enabled.includes(locale as SupportedLocale)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['invocationNames', locale],
           message: `alexa.invocationNames.${locale} is not enabled in alexa.enabledLocales`,
         })
@@ -187,7 +187,7 @@ const VoiceConfigSchema = z.object({
   maxSpokenChars: z.number().int().min(100).max(2000).default(600),
   maxSentences: z.number().int().min(1).max(10).default(3),
   includePromptHint: z.boolean().default(true),
-  llmSummarizer: LlmSummarizerConfigSchema.default({}),
+  llmSummarizer: LlmSummarizerConfigSchema.prefault({}),
 })
 
 export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000
@@ -209,21 +209,21 @@ export const SessionsConfigSchema = z.object({
 export const BridgeConfigSchema = z
   .object({
     version: z.literal(1),
-    server: ServerConfigSchema.default({}),
-    localApi: LocalApiConfigSchema.default({}),
+    server: ServerConfigSchema.prefault({}),
+    localApi: LocalApiConfigSchema.prefault({}),
     alexa: AlexaConfigSchema,
-    storage: StorageConfigSchema.default({}),
-    defaults: DefaultsConfigSchema.default({}),
-    voice: VoiceConfigSchema.default({}),
-    sessions: SessionsConfigSchema.default({}),
-    security: SecurityConfigSchema.default({}),
-    agents: z.record(AgentConfigSchema),
-    workspaces: z.record(WorkspaceConfigSchema).default({}),
+    storage: StorageConfigSchema.prefault({}),
+    defaults: DefaultsConfigSchema.prefault({}),
+    voice: VoiceConfigSchema.prefault({}),
+    sessions: SessionsConfigSchema.prefault({}),
+    security: SecurityConfigSchema.prefault({}),
+    agents: z.record(z.string(), AgentConfigSchema),
+    workspaces: z.record(z.string(), WorkspaceConfigSchema).default({}),
   })
   .superRefine((config, ctx) => {
     if (config.localApi.port === config.server.port) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['localApi', 'port'],
         message:
           'localApi.port must differ from server.port (listener isolation)',
@@ -235,7 +235,7 @@ export const BridgeConfigSchema = z
       !(config.defaults.agentId in config.agents)
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['defaults', 'agentId'],
         message: `defaults.agentId "${config.defaults.agentId}" is not defined in agents`,
       })
@@ -246,7 +246,7 @@ export const BridgeConfigSchema = z
       !(config.defaults.workspaceId in config.workspaces)
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['defaults', 'workspaceId'],
         message: `defaults.workspaceId "${config.defaults.workspaceId}" is not defined in workspaces`,
       })
@@ -258,7 +258,7 @@ export const BridgeConfigSchema = z
         !(workspace.defaultAgentId in config.agents)
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['workspaces', workspaceId, 'defaultAgentId'],
           message: `workspace "${workspaceId}" references unknown agent "${workspace.defaultAgentId}"`,
         })
@@ -266,7 +266,7 @@ export const BridgeConfigSchema = z
       for (const agentId of Object.keys(workspace.securityModeOverrides)) {
         if (!(agentId in config.agents)) {
           ctx.addIssue({
-            code: z.ZodIssueCode.custom,
+            code: 'custom',
             path: ['workspaces', workspaceId, 'securityModeOverrides', agentId],
             message: `workspace "${workspaceId}" securityModeOverrides references unknown agent "${agentId}"`,
           })

@@ -23,10 +23,10 @@ export const HermesConfigSchema = z.object({
   hermesBinary: z.string().min(1).default('hermes'),
   transport: z.enum(['acp', 'http']).default('acp'),
   profile: z.string().min(1).optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
   acpInitTimeoutMs: z.number().int().positive().default(15000),
   requireMidRunPin: z.boolean().default(false),
-  http: z.record(z.unknown()).optional(),
+  http: z.record(z.string(), z.unknown()).optional(),
 })
 
 export type HermesConfig = z.infer<typeof HermesConfigSchema>

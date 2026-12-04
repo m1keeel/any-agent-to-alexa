@@ -38,7 +38,7 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
   z.object({
     command: z.string().min(1),
     args: z.array(z.string()).default([]),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     mcpServers: z.array(AcpMcpServerSchema).default([]),
     initTimeoutMs: z.number().int().positive().default(10000),
     healthcheckArgs: z.array(z.string()).optional(),

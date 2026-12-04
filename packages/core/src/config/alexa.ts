@@ -88,7 +88,7 @@ export function validateInvocationName(
   const normalized = normalizeInvocationName(input)
   if (normalized.length < 3 || normalized.length > 50) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path,
       message: 'Invocation names must be between 3 and 50 characters.',
     })
@@ -98,7 +98,7 @@ export function validateInvocationName(
   const words = normalized.split(' ')
   if (words.length < 2 || words.length > 6) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path,
       message:
         'Invocation names must contain 2 to 6 words using lowercase letters and spaces; "my coding agent" is a valid example.',
@@ -109,7 +109,7 @@ export function validateInvocationName(
   for (const word of words) {
     if (word === '' || !WORD_PATTERN.test(word)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path,
         message:
           'Invocation names may only use lowercase letters and single spaces (apostrophes are only allowed in en-US possessives); "my coding agent" is a valid example.',
@@ -118,7 +118,7 @@ export function validateInvocationName(
     }
     if (RESERVED_WORDS.has(baseWord(word))) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path,
         message:
           'Invocation names must not contain reserved wake words such as "alexa", "amazon", "echo", "skill" or "app".',
@@ -133,7 +133,7 @@ export function validateInvocationName(
     )
     if (banned !== undefined) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path,
         message:
           'Two-word invocation names must not use an article or preposition ("the", "a", "de", "para", etc.).',
@@ -156,7 +156,7 @@ export function validateInvocationNameForLocale(
     }
     if (locale !== 'en-US') {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path,
         message:
           'Apostrophes are only allowed in English possessive words for en-US.',
@@ -165,7 +165,7 @@ export function validateInvocationNameForLocale(
     }
     if (!POSSESSIVE_PATTERN.test(word)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path,
         message:
           'English invocation names may only use an apostrophe in a possessive such as "dog\'s".',
@@ -202,7 +202,7 @@ export const InvocationNamesSchema = z
     'es-US': InvocationNameSchema.optional(),
     'en-US': InvocationNameSchema.optional(),
   })
-  .default({})
+  .prefault({})
   .superRefine((names, ctx) => {
     for (const [locale, value] of Object.entries(names)) {
       if (value === undefined) {
@@ -214,35 +214,32 @@ export const InvocationNamesSchema = z
     }
   })
 
-export const AlexaEndpointUrlSchema = z
-  .string()
-  .url()
-  .superRefine((value, ctx) => {
-    let url: URL
-    try {
-      url = new URL(value)
-    } catch {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'endpointUrl must be a valid HTTPS URL ending in /alexa',
-      })
-      return
-    }
-    if (
-      url.protocol !== 'https:' ||
-      url.username !== '' ||
-      url.password !== '' ||
-      url.search !== '' ||
-      url.hash !== '' ||
-      url.pathname.replace(/\/$/, '') !== '/alexa'
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          'endpointUrl must be an HTTPS URL ending in /alexa, without credentials, query, or fragment',
-      })
-    }
-  })
+export const AlexaEndpointUrlSchema = z.url().superRefine((value, ctx) => {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'endpointUrl must be a valid HTTPS URL ending in /alexa',
+    })
+    return
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.pathname.replace(/\/$/, '') !== '/alexa'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message:
+        'endpointUrl must be an HTTPS URL ending in /alexa, without credentials, query, or fragment',
+    })
+  }
+})
 
 export function defaultInvocationName(locale: SupportedLocale): string {
   return DEFAULT_INVOCATION_NAMES[locale]

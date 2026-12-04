@@ -10,7 +10,7 @@ import {
 import { getJsonPath } from '../shared/index.js'
 
 export const HttpAgentConfigSchema = z.object({
-  baseUrl: z.string().url(),
+  baseUrl: z.url(),
   /**
    * Protocol mode:
    * - "webhook": POST requestPath -> immediate JSON response
@@ -23,7 +23,7 @@ export const HttpAgentConfigSchema = z.object({
   healthPath: z.string().min(1).default('/health'),
   bearerToken: z.string().min(1).optional(),
   bearerTokenEnv: z.string().min(1).optional(),
-  headers: z.record(z.string()).default({}),
+  headers: z.record(z.string(), z.string()).default({}),
   model: z.string().min(1).optional(),
   pollIntervalMs: z.number().int().min(50).max(10000).default(750),
   requestTimeoutMs: z.number().int().min(500).max(600000).default(120000),

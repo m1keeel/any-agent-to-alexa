@@ -54,34 +54,32 @@ function partialShape<K extends string>(keys: readonly K[]): PartialShape<K> {
   ) as PartialShape<K>
 }
 
-const PartialMessagesCatalogSchema = z
-  .object(partialShape(MESSAGE_KEYS))
-  .strict() as unknown as z.ZodType<Partial<VoiceMessagesCatalog>>
-const PartialFormatterCatalogSchema = z
-  .object(partialShape(FORMATTER_KEYS))
-  .strict() as unknown as z.ZodType<Partial<VoiceFormatterCatalog>>
-const PartialDialogCatalogSchema = z
-  .object(partialShape(DIALOG_KEYS))
-  .strict() as unknown as z.ZodType<Partial<VoiceDialogCatalog>>
+const PartialMessagesCatalogSchema = z.strictObject(
+  partialShape(MESSAGE_KEYS),
+) as unknown as z.ZodType<Partial<VoiceMessagesCatalog>>
+const PartialFormatterCatalogSchema = z.strictObject(
+  partialShape(FORMATTER_KEYS),
+) as unknown as z.ZodType<Partial<VoiceFormatterCatalog>>
+const PartialDialogCatalogSchema = z.strictObject(
+  partialShape(DIALOG_KEYS),
+) as unknown as z.ZodType<Partial<VoiceDialogCatalog>>
 
 /**
  * Validates that a catalog contains every key of the reference catalog
  * (completeness), no unknown keys (typo protection) and no empty strings
  * (untranslated placeholders).
  */
-export const VoiceLocaleCatalogSchema = z
-  .object({
-    messages: z
-      .object(completeShape(MESSAGE_KEYS))
-      .strict() as unknown as z.ZodType<VoiceMessagesCatalog>,
-    formatter: z
-      .object(completeShape(FORMATTER_KEYS))
-      .strict() as unknown as z.ZodType<VoiceFormatterCatalog>,
-    dialog: z
-      .object(completeShape(DIALOG_KEYS))
-      .strict() as unknown as z.ZodType<VoiceDialogCatalog>,
-  })
-  .strict() as unknown as z.ZodType<VoiceLocaleCatalog>
+export const VoiceLocaleCatalogSchema = z.strictObject({
+  messages: z.strictObject(
+    completeShape(MESSAGE_KEYS),
+  ) as unknown as z.ZodType<VoiceMessagesCatalog>,
+  formatter: z.strictObject(
+    completeShape(FORMATTER_KEYS),
+  ) as unknown as z.ZodType<VoiceFormatterCatalog>,
+  dialog: z.strictObject(
+    completeShape(DIALOG_KEYS),
+  ) as unknown as z.ZodType<VoiceDialogCatalog>,
+}) as unknown as z.ZodType<VoiceLocaleCatalog>
 
 /**
  * Validated English reference catalog. It is the merge base while `en` itself
@@ -90,13 +88,11 @@ export const VoiceLocaleCatalogSchema = z
 const REFERENCE_CATALOG: VoiceLocaleCatalog =
   VoiceLocaleCatalogSchema.parse(enJson)
 
-const PartialVoiceLocaleCatalogSchema = z
-  .object({
-    messages: PartialMessagesCatalogSchema.optional(),
-    formatter: PartialFormatterCatalogSchema.optional(),
-    dialog: PartialDialogCatalogSchema.optional(),
-  })
-  .strict() as unknown as z.ZodType<PartialVoiceLocaleCatalog>
+const PartialVoiceLocaleCatalogSchema = z.strictObject({
+  messages: PartialMessagesCatalogSchema.optional(),
+  formatter: PartialFormatterCatalogSchema.optional(),
+  dialog: PartialDialogCatalogSchema.optional(),
+}) as unknown as z.ZodType<PartialVoiceLocaleCatalog>
 
 const catalogMap = new Map<string, VoiceLocaleCatalog>()
 
