@@ -21,3 +21,15 @@ export {
 export { createSkillErrorHandler, createSkillHandlers, type SkillHandlerOptions, type SkillProgressConfig } from "./handlers/index.js";
 export { stringsForLocale, type SpeechStrings } from "./i18n.js";
 export { getSkillPackageDir } from "./skill-package-path.js";
+export {
+  SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+  SkillPackageProjector,
+  buildSkillPackageFiles,
+  validateInteractionModel,
+  validateSkillPackageFiles,
+  writeSkillPackageFiles,
+  type SkillPackageProjection,
+  type SkillPackageProjectionOptions,
+  type SkillPackageSettings,
+  type ValidatedSkillPackage,
+} from "./skill-package.js";

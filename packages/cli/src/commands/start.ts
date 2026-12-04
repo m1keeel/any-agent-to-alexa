@@ -46,7 +46,7 @@ function applyOverrides(config: BridgeConfig, options: StartOptions): BridgeConf
 }
 
 /**
- * `any-agent-alexa start`: loads the validated config, performs crash recovery,
+ * `aata start`: loads the validated config, performs crash recovery,
  * validates drivers, and serves the public + loopback listeners until SIGINT
  * or SIGTERM.
  */

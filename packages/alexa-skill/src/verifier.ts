@@ -138,6 +138,8 @@ export class AskSdkAlexaVerifier implements AlexaRequestVerifier {
         ok: false,
         statusCode: 403,
         reason: "userId is not allowed",
+        ...(typeof userId === "string" && userId !== "" ? { userId } : {}),
+        applicationId: this.options.applicationId,
       };
     }
 
