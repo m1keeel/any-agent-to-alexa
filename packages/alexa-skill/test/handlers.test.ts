@@ -250,6 +250,29 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       ).not.toContain('Claude')
     })
 
+    it('forwards the requesting Echo device id', async () => {
+      const spies = createGateway(locale)
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      await skill.invoke(fixtures['askAgent']!)
+      expect(spies.ask).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceId: 'amzn1.ask.device.test' }),
+      )
+    })
+
+    it('omits deviceId when Alexa does not send one', async () => {
+      const spies = createGateway(locale)
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      const envelope = structuredClone(fixtures['askAgent']!)
+      const context = envelope['context'] as {
+        System: { device?: unknown }
+      }
+      delete context.System.device
+      await skill.invoke(envelope)
+      expect(spies.ask.mock.calls[0]?.[0] as AskBridgeInput).not.toHaveProperty(
+        'deviceId',
+      )
+    })
+
     it('keeps the active context when the transcript has no agent name', async () => {
       const spies = createGateway(locale)
       const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })

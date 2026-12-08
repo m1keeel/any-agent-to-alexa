@@ -1,8 +1,16 @@
-import type { BridgeConfig } from '@any-agent-alexa/core'
+import type {
+  AlexaOutboundProvider,
+  BridgeConfig,
+  NotificationChannel,
+} from '@any-agent-alexa/core'
 import {
   AgentWorkspaceResolver,
+  AlexacliOutboundProvider,
+  EchoNotificationChannel,
   JobManager,
+  NotificationDispatcher,
   SqliteStore,
+  WebhookNotificationChannel,
 } from '@any-agent-alexa/core'
 import {
   createDefaultRegistry,
@@ -22,6 +30,8 @@ export interface BridgeRuntime {
   jobManager: JobManager
   skill: AlexaSkill
   verifier: AskSdkAlexaVerifier
+  outboundAlexa: AlexaOutboundProvider | null
+  notificationDispatcher: NotificationDispatcher | null
 }
 
 export interface CreateBridgeRuntimeOptions {
@@ -52,7 +62,56 @@ export function createBridgeRuntime(
 
   const store = options.store ?? new SqliteStore(config.storage.dbPath)
   const resolver = new AgentWorkspaceResolver(config, store)
-  const jobManager = new JobManager({ config, store, resolver, registry })
+  const outboundAlexa = config.outbound.alexa.enabled
+    ? new AlexacliOutboundProvider({
+        binary: config.outbound.alexa.binary,
+        timeoutMs: config.outbound.alexa.timeoutMs,
+      })
+    : null
+
+  const channels: NotificationChannel[] = []
+  if (config.notifications.enabled) {
+    for (const channel of config.notifications.channels) {
+      if (!channel.enabled) {
+        continue
+      }
+      if (channel.type === 'webhook') {
+        channels.push(
+          new WebhookNotificationChannel({
+            config: channel,
+            events: channel.events ?? config.notifications.events,
+          }),
+        )
+      } else if (outboundAlexa !== null) {
+        channels.push(
+          new EchoNotificationChannel({
+            provider: outboundAlexa,
+            outbound: config.outbound.alexa,
+            notifications: config.notifications,
+            channel,
+          }),
+        )
+      }
+    }
+  }
+  const notificationDispatcher =
+    config.notifications.enabled && channels.length > 0
+      ? new NotificationDispatcher({
+          notifications: config.notifications,
+          channels,
+          store,
+        })
+      : null
+
+  const jobManager = new JobManager({
+    config,
+    store,
+    resolver,
+    registry,
+    ...(notificationDispatcher !== null
+      ? { notifications: notificationDispatcher }
+      : {}),
+  })
   const skill =
     options.skill ??
     createBridgeSkill(jobManager, {
@@ -67,5 +126,15 @@ export function createBridgeRuntime(
       devBypassSignature: config.alexa.devBypassSignature,
     })
 
-  return { config, store, registry, resolver, jobManager, skill, verifier }
+  return {
+    config,
+    store,
+    registry,
+    resolver,
+    jobManager,
+    skill,
+    verifier,
+    outboundAlexa,
+    notificationDispatcher,
+  }
 }

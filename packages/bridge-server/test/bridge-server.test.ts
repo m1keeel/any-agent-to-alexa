@@ -35,7 +35,13 @@ interface Harness {
 
 const harnesses: Harness[] = []
 
-function makeConfig(options: { token?: string } = {}): BridgeConfig {
+function makeConfig(
+  options: {
+    token?: string
+    outboundAlexa?: boolean
+    notifications?: boolean
+  } = {},
+): BridgeConfig {
   return parseConfig(
     {
       version: 1,
@@ -58,6 +64,12 @@ function makeConfig(options: { token?: string } = {}): BridgeConfig {
         securityMode: 'read-only',
         jobTimeoutMs: 15000,
       },
+      ...(options.outboundAlexa === true
+        ? { outbound: { alexa: { enabled: true, mode: 'announce' } } }
+        : {}),
+      ...(options.notifications === true
+        ? { notifications: { enabled: true } }
+        : {}),
       agents: {
         claude: {
           driver: 'generic-cli',
@@ -104,7 +116,13 @@ function makeDriver(behavior: { mode: 'complete' | 'hang' }): AgentDriver {
   }
 }
 
-function makeHarness(options: { token?: string } = {}): Harness {
+function makeHarness(
+  options: {
+    token?: string
+    outboundAlexa?: boolean
+    notifications?: boolean
+  } = {},
+): Harness {
   const config = makeConfig(options)
   const store = new SqliteStore(':memory:')
   const behaviorState: { mode: 'complete' | 'hang' } = { mode: 'complete' }
@@ -356,6 +374,55 @@ describe('local admin listener', () => {
     expect(badLimit.statusCode).toBe(400)
   })
 
+  it('reports outbound feature flags without secrets', async () => {
+    const disabled = makeHarness()
+    const disabledHealth = await disabled.servers.localApp.inject({
+      method: 'GET',
+      url: '/api/health',
+    })
+    expect(disabledHealth.statusCode).toBe(200)
+    expect(disabledHealth.json()).toMatchObject({
+      ok: true,
+      outboundAlexaEnabled: false,
+      notificationsEnabled: false,
+    })
+    expect(JSON.stringify(disabledHealth.json())).not.toContain('token')
+    expect(JSON.stringify(disabledHealth.json())).not.toContain('secret')
+
+    const enabled = makeHarness({ outboundAlexa: true, notifications: true })
+    const enabledStatus = await enabled.servers.localApp.inject({
+      method: 'GET',
+      url: '/api/status',
+    })
+    expect(enabledStatus.json()).toMatchObject({
+      outboundAlexaEnabled: true,
+      notificationsEnabled: true,
+    })
+  })
+
+  it('returns the last observed ASK device on the loopback API', async () => {
+    const harness = makeHarness()
+    const empty = await harness.servers.localApp.inject({
+      method: 'GET',
+      url: '/api/devices/last',
+    })
+    expect(empty.statusCode).toBe(200)
+    expect(empty.json()).toEqual({ found: false })
+
+    harness.store.upsertUserContext('amzn1.ask.account.test', {
+      lastDeviceId: 'amzn1.ask.device.office',
+    })
+    const found = await harness.servers.localApp.inject({
+      method: 'GET',
+      url: '/api/devices/last',
+    })
+    expect(found.json()).toMatchObject({
+      found: true,
+      deviceId: 'amzn1.ask.device.office',
+      userId: 'amzn1.ask.account.test',
+    })
+  })
+
   it('cancels active jobs and returns 404 for unknown ids', async () => {
     const harness = makeHarness()
     harness.behavior.mode = 'hang'
@@ -420,6 +487,12 @@ describe('local admin listener', () => {
       headers: { authorization: 'Bearer 0123456789abcdef' },
     })
     expect(ok.statusCode).toBe(200)
+
+    const deviceMissing = await harness.servers.localApp.inject({
+      method: 'GET',
+      url: '/api/devices/last',
+    })
+    expect(deviceMissing.statusCode).toBe(401)
   })
 
   it('starts and closes both listeners on ephemeral ports', async () => {

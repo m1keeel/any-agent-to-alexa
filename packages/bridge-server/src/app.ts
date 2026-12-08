@@ -200,6 +200,13 @@ export function createBridgeServers(
     })
   }
 
+  localApp.get('/api/health', async () => ({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    outboundAlexaEnabled: config.outbound.alexa.enabled,
+    notificationsEnabled: config.notifications.enabled,
+  }))
+
   localApp.get('/api/status', async () => ({
     ok: true,
     uptimeSec: Math.round(process.uptime()),
@@ -207,7 +214,21 @@ export function createBridgeServers(
     agents: agentSummaries(config),
     workspaces: workspaceSummaries(config),
     activeJobsCount: jobManager.countActiveJobs(),
+    outboundAlexaEnabled: config.outbound.alexa.enabled,
+    notificationsEnabled: config.notifications.enabled,
   }))
+
+  localApp.get('/api/devices/last', async () => {
+    const observed = store.getLastObservedDevice()
+    return observed === null
+      ? { found: false }
+      : {
+          found: true,
+          deviceId: observed.deviceId,
+          userId: observed.userId,
+          updatedAt: observed.updatedAt,
+        }
+  })
 
   localApp.get<{ Querystring: { limit?: string; status?: string } }>(
     '/api/jobs',

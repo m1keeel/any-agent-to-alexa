@@ -13,6 +13,7 @@ export interface PairingCandidate {
   userId: string
   applicationId: string
   requestId?: string
+  deviceId?: string
 }
 
 export interface CreatePairingServerOptions {
@@ -33,6 +34,25 @@ export interface PairingServer {
 }
 
 const VERSION = '0.1.0'
+
+function extractDeviceId(body: Record<string, unknown>): string | undefined {
+  const context = body['context']
+  if (context === null || typeof context !== 'object') {
+    return undefined
+  }
+  const system = (context as Record<string, unknown>)['System']
+  if (system === null || typeof system !== 'object') {
+    return undefined
+  }
+  const device = (system as Record<string, unknown>)['device']
+  if (device === null || typeof device !== 'object') {
+    return undefined
+  }
+  const deviceId = (device as Record<string, unknown>)['deviceId']
+  return typeof deviceId === 'string' && deviceId.trim() !== ''
+    ? deviceId.trim()
+    : undefined
+}
 
 /**
  * Pairing-only public listener. It exposes exactly `GET /healthz` and
@@ -113,10 +133,12 @@ export function createPairingServer(
         typeof verification.applicationId === 'string' &&
         verification.applicationId === options.applicationId
       ) {
+        const deviceId = extractDeviceId(request.body)
         const candidate: PairingCandidate = {
           userId: verification.userId,
           applicationId: verification.applicationId,
           ...(typeof request.id === 'string' ? { requestId: request.id } : {}),
+          ...(deviceId !== undefined ? { deviceId } : {}),
         }
         try {
           await options.onCandidate(candidate)
