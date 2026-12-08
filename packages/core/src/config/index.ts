@@ -82,6 +82,163 @@ export const ProgressiveResponseConfigSchema = z.object({
   timeoutMs: z.number().int().min(300).max(3000).default(1500),
 })
 
+/** 24-hour `HH:MM`, e.g. `23:00`. */
+export const HH_MM_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+
+function isValidIanaTimezone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: timezone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const QuietHoursConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    start: z
+      .string()
+      .regex(HH_MM_PATTERN, 'quietHours.start must use HH:MM (24-hour)')
+      .default('23:00'),
+    end: z
+      .string()
+      .regex(HH_MM_PATTERN, 'quietHours.end must use HH:MM (24-hour)')
+      .default('08:00'),
+    timezone: z.string().min(1).default('UTC'),
+  })
+  .superRefine((quietHours, ctx) => {
+    if (!isValidIanaTimezone(quietHours.timezone)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['timezone'],
+        message: `quietHours.timezone "${quietHours.timezone}" is not a valid IANA timezone`,
+      })
+    }
+  })
+
+export const OutboundAlexaConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    provider: z.enum(['alexacli']).default('alexacli'),
+    binary: z.string().min(1).default('alexacli'),
+    timeoutMs: z.number().int().min(1000).max(60000).default(15000),
+    mode: z.enum(['speak', 'announce']).default('speak'),
+    defaultDevice: z.string().min(1).optional(),
+    deviceMap: z.record(z.string(), z.string().min(1)).default({}),
+    quietHours: QuietHoursConfigSchema.prefault({}),
+  })
+  .superRefine((outbound, ctx) => {
+    if (
+      outbound.enabled &&
+      outbound.mode === 'speak' &&
+      outbound.defaultDevice === undefined &&
+      Object.keys(outbound.deviceMap).length === 0
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['defaultDevice'],
+        message:
+          'outbound.alexa requires defaultDevice, a deviceMap entry, or mode "announce" when enabled with mode "speak" (fail-closed)',
+      })
+    }
+  })
+
+export const OutboundConfigSchema = z
+  .object({
+    alexa: OutboundAlexaConfigSchema.prefault({}),
+  })
+  .prefault({})
+
+export const NotificationEventTypeSchema = z.enum([
+  'job.completed',
+  'job.failed',
+  'job.needs_approval',
+])
+
+const NotificationEventsSchema = z.array(NotificationEventTypeSchema).min(1)
+
+const NotificationChannelBaseSchema = z.object({
+  id: z.string().min(1),
+  enabled: z.boolean().default(true),
+  events: NotificationEventsSchema.optional(),
+})
+
+export const AlexaEchoChannelConfigSchema =
+  NotificationChannelBaseSchema.extend({
+    type: z.literal('alexa-echo'),
+    mode: z.enum(['speak', 'announce']).optional(),
+    defaultDevice: z.string().min(1).optional(),
+    quietHours: QuietHoursConfigSchema.optional(),
+  })
+
+export const WebhookChannelConfigSchema = NotificationChannelBaseSchema.extend({
+  type: z.literal('webhook'),
+  url: z
+    .url()
+    .superRefine((value, ctx) => {
+      let parsed: URL
+      try {
+        parsed = new URL(value)
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'webhook.url must be a valid HTTP or HTTPS URL',
+        })
+        return
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'webhook.url must use http: or https:',
+        })
+      }
+      if (parsed.username !== '' || parsed.password !== '') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'webhook.url must not embed credentials',
+        })
+      }
+    }),
+  format: z.enum(['json', 'text']).default('json'),
+  secret: z.string().min(1).optional(),
+  headers: z.record(z.string(), z.string()).default({}),
+  timeoutMs: z.number().int().min(1000).max(15000).default(5000),
+  maxRetries: z.number().int().min(0).max(2).default(1),
+  includeRawResult: z.boolean().default(false),
+})
+
+export const NotificationChannelConfigSchema = z.discriminatedUnion('type', [
+  AlexaEchoChannelConfigSchema,
+  WebhookChannelConfigSchema,
+])
+
+export const NotificationsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    events: NotificationEventsSchema.default([
+      'job.completed',
+      'job.failed',
+      'job.needs_approval',
+    ]),
+    includeResultText: z.boolean().default(true),
+    maxSpokenChars: z.number().int().min(80).max(500).default(300),
+    channels: z.array(NotificationChannelConfigSchema).default([]),
+  })
+  .superRefine((notifications, ctx) => {
+    const seen = new Set<string>()
+    notifications.channels.forEach((channel, index) => {
+      if (seen.has(channel.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['channels', index, 'id'],
+          message: `notifications.channels id "${channel.id}" must be unique`,
+        })
+      }
+      seen.add(channel.id)
+    })
+  })
+
 export const SecurityConfigSchema = z
   .object({
     /** Hex-encoded scrypt hash of the verbal PIN. */
@@ -217,6 +374,8 @@ export const BridgeConfigSchema = z
     voice: VoiceConfigSchema.prefault({}),
     sessions: SessionsConfigSchema.prefault({}),
     security: SecurityConfigSchema.prefault({}),
+    outbound: OutboundConfigSchema,
+    notifications: NotificationsConfigSchema.prefault({}),
     agents: z.record(z.string(), AgentConfigSchema),
     workspaces: z.record(z.string(), WorkspaceConfigSchema).default({}),
   })
@@ -273,6 +432,21 @@ export const BridgeConfigSchema = z
         }
       }
     }
+
+    if (
+      config.notifications.enabled &&
+      !config.outbound.alexa.enabled &&
+      config.notifications.channels.some(
+        (channel) => channel.type === 'alexa-echo' && channel.enabled,
+      )
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['notifications', 'channels'],
+        message:
+          'notifications.enabled with an enabled alexa-echo channel requires outbound.alexa.enabled (fail-closed)',
+      })
+    }
   })
 
 export type BridgeConfig = z.infer<typeof BridgeConfigSchema>
@@ -286,6 +460,20 @@ export type ProgressiveResponseConfig = z.infer<
 >
 export type LlmSummarizerConfig = z.infer<typeof LlmSummarizerConfigSchema>
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>
+export type QuietHoursConfig = z.infer<typeof QuietHoursConfigSchema>
+export type OutboundAlexaConfig = z.infer<typeof OutboundAlexaConfigSchema>
+export type OutboundConfig = z.infer<typeof OutboundConfigSchema>
+export type NotificationsConfig = z.infer<typeof NotificationsConfigSchema>
+export type NotificationChannelConfig = z.infer<
+  typeof NotificationChannelConfigSchema
+>
+export type AlexaEchoChannelConfig = z.infer<
+  typeof AlexaEchoChannelConfigSchema
+>
+export type WebhookChannelConfig = z.infer<typeof WebhookChannelConfigSchema>
+export type NotificationEventTypeConfig = z.infer<
+  typeof NotificationEventTypeSchema
+>
 
 export const DEFAULT_CONFIG_PATH = '~/.any-agent-alexa/config.json'
 

@@ -54,7 +54,15 @@
     "hermesBinaryNotFound": "No encuentro el binario de Hermes. Instala Hermes o revisa hermesBinary y ejecuta doctor.",
     "hermesVersionUnsupported": "La versión de Hermes no es compatible. Actualiza Hermes a la versión 0.23.0 o superior y ejecuta doctor.",
     "hermesNoProvider": "Hermes todavía no está conectado a ningún proveedor de IA. Ejecuta hermes model en tu terminal para iniciar sesión.",
-    "httpAgentAuthFailed": "El agente HTTP remoto rechazó las credenciales. Revisa el token en tu configuración."
+    "httpAgentAuthFailed": "El agente HTTP remoto rechazó las credenciales. Revisa el token en tu configuración.",
+    "notifyJobCompleted": "La tarea de {agent} se completó. {summary}",
+    "notifyJobCompletedTruncated": "La tarea de {agent} se completó. {summary} Pídeme el resultado para escuchar más.",
+    "notifyJobCompletedDiscreet": "La tarea de {agent} terminó. Pídeme el resultado cuando puedas.",
+    "notifyJobFailed": "La tarea de {agent} falló. {reason}",
+    "notifyJobNeedsApproval": "{agent} necesita tu aprobación para continuar. Dime tu PIN cuando estés listo.",
+    "notifyTitleCompleted": "{agent} completó la tarea",
+    "notifyTitleFailed": "{agent} falló en la tarea",
+    "notifyTitleNeedsApproval": "{agent} necesita tu aprobación"
   },
   "formatter": {
     "promptInstruction": "Responde para ser leído en voz alta por un altavoz: usa una a tres frases cortas en prosa natural, sin markdown, sin bloques de código, sin URLs completas y sin rutas de archivo largas. Da primero la conclusión. Si el usuario pide detalle técnico, resúmelo brevemente en palabras.",

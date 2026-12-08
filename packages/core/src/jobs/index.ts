@@ -157,6 +157,7 @@ export class JobManager implements BridgeGateway {
   async ask(input: AskBridgeInput): Promise<AskBridgeResult> {
     const locale = input.locale || this.config.alexa.defaultLocale
     const query = input.query.trim()
+    const deviceId = input.deviceId?.trim() || null
     if (query === '') {
       return {
         outcome: 'error',
@@ -283,13 +284,18 @@ export class JobManager implements BridgeGateway {
         agentId,
         workspaceId,
         externalSessionId,
+        deviceId,
+        locale,
         prompt,
         securityMode,
         status: 'needs_approval',
         createdAt,
       })
       this.store.insertJob(job)
-      this.store.upsertUserContext(input.userId, { lastJobId: jobId })
+      this.store.upsertUserContext(input.userId, {
+        lastJobId: jobId,
+        ...(deviceId !== null ? { lastDeviceId: deviceId } : {}),
+      })
       this.store.insertAuditLog({
         userId: input.userId,
         intentName: 'AskAgentIntent',
@@ -356,13 +362,18 @@ export class JobManager implements BridgeGateway {
       agentId,
       workspaceId,
       externalSessionId,
+      deviceId,
+      locale,
       prompt,
       securityMode,
       status: 'queued',
       createdAt,
     })
     this.store.insertJob(job)
-    this.store.upsertUserContext(input.userId, { lastJobId: jobId })
+    this.store.upsertUserContext(input.userId, {
+      lastJobId: jobId,
+      ...(deviceId !== null ? { lastDeviceId: deviceId } : {}),
+    })
     this.store.insertAuditLog({
       userId: input.userId,
       intentName: 'AskAgentIntent',
@@ -451,6 +462,8 @@ export class JobManager implements BridgeGateway {
     agentId: string
     workspaceId: string | null
     externalSessionId: string | null
+    deviceId: string | null
+    locale: string
     prompt: string
     securityMode: SecurityMode
     status: JobStatus
@@ -462,6 +475,8 @@ export class JobManager implements BridgeGateway {
       agentId: params.agentId,
       workspaceId: params.workspaceId,
       externalSessionId: params.externalSessionId,
+      deviceId: params.deviceId,
+      locale: params.locale,
       prompt: params.prompt,
       securityMode: params.securityMode,
       status: params.status,

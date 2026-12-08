@@ -64,6 +64,8 @@ export interface AskBridgeInput {
   query: string
   agentHint?: string
   workspaceHint?: string
+  /** ASK `context.System.device.deviceId` for the requesting Echo. */
+  deviceId?: string
   /**
    * Optional callback invoked by JobManager when the job enters "running" or
    * emits its first progress event during the synchronous wait window. Used by
@@ -238,6 +240,8 @@ export interface JobRecord {
   agentId: string
   workspaceId: string | null
   externalSessionId: string | null
+  deviceId: string | null
+  locale: string | null
   prompt: string
   securityMode: SecurityMode
   status: JobStatus
@@ -258,6 +262,7 @@ export interface UserContextRecord {
   activeAgentId: string | null
   activeWorkspaceId: string | null
   lastJobId: string | null
+  lastDeviceId: string | null
   updatedAt: string
 }
 
