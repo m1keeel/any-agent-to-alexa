@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
-import { AskSdkAlexaVerifier } from '../src/index.js'
+import { describe, expect, it, vi, type Mock } from 'vitest'
+import {
+  AskSdkAlexaVerifier,
+  type SignatureVerifierLike,
+  type TimestampVerifierLike,
+} from '../src/index.js'
 
 const APP_ID = 'amzn1.ask.skill.test'
 const USER_ID = 'amzn1.ask.account.test'
@@ -38,12 +42,16 @@ function headers256(): Record<string, string> {
 function verifier(
   overrides: Partial<ConstructorParameters<typeof AskSdkAlexaVerifier>[0]> = {},
   mocks?: {
-    signature?: { verify: ReturnType<typeof vi.fn> }
-    timestamp?: { verify: ReturnType<typeof vi.fn> }
+    signature?: { verify: Mock<SignatureVerifierLike['verify']> }
+    timestamp?: { verify: Mock<TimestampVerifierLike['verify']> }
   },
 ): AskSdkAlexaVerifier {
-  const signature = mocks?.signature ?? { verify: vi.fn(async () => undefined) }
-  const timestamp = mocks?.timestamp ?? { verify: vi.fn(async () => undefined) }
+  const signature = mocks?.signature ?? {
+    verify: vi.fn<SignatureVerifierLike['verify']>(async () => undefined),
+  }
+  const timestamp = mocks?.timestamp ?? {
+    verify: vi.fn<TimestampVerifierLike['verify']>(async () => undefined),
+  }
   return new AskSdkAlexaVerifier({
     applicationId: APP_ID,
     allowedUserIds: [USER_ID],
@@ -69,8 +77,12 @@ describe('AskSdkAlexaVerifier', () => {
 
   it('accepts the modern Signature-256 header and forwards headers unchanged', async () => {
     const envelope = fixture()
-    const signature = { verify: vi.fn(async () => undefined) }
-    const timestamp = { verify: vi.fn(async () => undefined) }
+    const signature = {
+      verify: vi.fn<SignatureVerifierLike['verify']>(async () => undefined),
+    }
+    const timestamp = {
+      verify: vi.fn<TimestampVerifierLike['verify']>(async () => undefined),
+    }
     const sentHeaders = headers256()
     const result = await verifier(undefined, { signature, timestamp }).verify({
       rawBody: bodyOf(envelope),
@@ -143,8 +155,12 @@ describe('AskSdkAlexaVerifier', () => {
 
   it('accepts a fully verified request and passes the raw body to crypto verifiers', async () => {
     const envelope = fixture()
-    const signature = { verify: vi.fn(async () => undefined) }
-    const timestamp = { verify: vi.fn(async () => undefined) }
+    const signature = {
+      verify: vi.fn<SignatureVerifierLike['verify']>(async () => undefined),
+    }
+    const timestamp = {
+      verify: vi.fn<TimestampVerifierLike['verify']>(async () => undefined),
+    }
     const rawBody = bodyOf(envelope)
     const result = await verifier(undefined, { signature, timestamp }).verify({
       rawBody,
@@ -159,7 +175,9 @@ describe('AskSdkAlexaVerifier', () => {
 
   it('looks up headers case-insensitively', async () => {
     const envelope = fixture()
-    const signature = { verify: vi.fn(async () => undefined) }
+    const signature = {
+      verify: vi.fn<SignatureVerifierLike['verify']>(async () => undefined),
+    }
     const result = await verifier(undefined, { signature }).verify({
       rawBody: bodyOf(envelope),
       headers: {

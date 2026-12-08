@@ -46,7 +46,7 @@ function notificationConfig(
 }
 
 function fakeChannel(
-  overrides: Partial<NotificationChannel> = {},
+  overrides: Partial<Omit<NotificationChannel, 'send'>> = {},
 ): NotificationChannel & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(
     async (): Promise<{

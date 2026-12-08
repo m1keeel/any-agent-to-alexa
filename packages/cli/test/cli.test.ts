@@ -918,7 +918,6 @@ describe('security management', () => {
   it('requires --yes for auto mode and can clear the PIN', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir, {
-      pin: undefined,
       securityMode: 'read-only',
     })
     const autoRefused = captureIo()

@@ -95,6 +95,8 @@ function insertJob(
     agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'active job',
     securityMode: 'read-only',
     status,

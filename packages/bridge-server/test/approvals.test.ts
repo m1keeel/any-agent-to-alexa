@@ -255,6 +255,8 @@ describe('POST /api/approvals/:id/resolve', () => {
       agentId: 'claude',
       workspaceId: null,
       externalSessionId: null,
+      deviceId: null,
+      locale: null,
       prompt: 'write the config',
       securityMode: 'confirm-write',
       status: 'needs_approval',

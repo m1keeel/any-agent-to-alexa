@@ -135,6 +135,8 @@ function insertFailedJob(
     agentId: 'claude',
     workspaceId: 'lab',
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'write a file',
     securityMode: 'read-only',
     status: 'failed',

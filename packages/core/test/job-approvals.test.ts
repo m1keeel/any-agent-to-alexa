@@ -119,6 +119,8 @@ function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
     agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'do it',
     securityMode: 'confirm-write',
     status: 'needs_approval',

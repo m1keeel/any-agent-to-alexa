@@ -12,7 +12,7 @@
   "packageManager": "pnpm@12.6.0",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "pnpm -r exec tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "format": "prettier --write \"**/*.{ts,mjs,js,json}\"",
