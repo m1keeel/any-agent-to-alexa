@@ -102,6 +102,8 @@ export interface ConfirmPinInput {
   userId: string
   locale: string
   pin: string
+  /** ASK `context.System.device.deviceId` for the requesting Echo. */
+  deviceId?: string
 }
 
 export type ConfirmPinOutcome =

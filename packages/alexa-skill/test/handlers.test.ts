@@ -273,6 +273,18 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       )
     })
 
+    it('forwards the Echo device id on PIN confirmation', async () => {
+      const spies = createGateway(locale)
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      await skill.invoke(fixtures['confirmPin']!)
+      expect(spies.confirmPin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pin: '1234',
+          deviceId: 'amzn1.ask.device.test',
+        }),
+      )
+    })
+
     it('keeps the active context when the transcript has no agent name', async () => {
       const spies = createGateway(locale)
       const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })

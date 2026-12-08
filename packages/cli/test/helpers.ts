@@ -106,6 +106,8 @@ export interface ConfigOverrides {
   localPort?: number
   workspaces?: Record<string, unknown>
   defaultWorkspaceId?: string
+  outboundAlexa?: Record<string, unknown>
+  notifications?: Record<string, unknown>
 }
 
 export function writeCliConfig(
@@ -134,6 +136,12 @@ export function writeCliConfig(
         ? { endpointUrl: overrides.endpointUrl }
         : {}),
     },
+    ...(overrides.outboundAlexa !== undefined
+      ? { outbound: { alexa: overrides.outboundAlexa } }
+      : {}),
+    ...(overrides.notifications !== undefined
+      ? { notifications: overrides.notifications }
+      : {}),
     storage: { dbPath: join(dir, 'bridge.db') },
     defaults: {
       agentId: 'claude',

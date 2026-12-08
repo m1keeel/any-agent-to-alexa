@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { buildProgram, main } from '../src/index.js'
 import { tempDir, writeCliConfig } from './helpers.js'
@@ -18,6 +19,7 @@ describe('AATA CLI program', () => {
       'security',
       'invocation',
       'config',
+      'echo',
     ])
     expect(program.commands.some((command) => command.name() === 'init')).toBe(
       false,
@@ -62,6 +64,14 @@ describe('AATA CLI program', () => {
         '--invocation',
       ]),
     )
+    const echo = program.commands.find((command) => command.name() === 'echo')
+    expect(echo?.commands.map((command) => command.name())).toEqual([
+      'devices',
+      'speak',
+      'command',
+      'ask',
+      'bind',
+    ])
   })
 
   it('publishes aata and aata-agents bins only', () => {
@@ -106,6 +116,52 @@ describe('AATA CLI program', () => {
     } finally {
       process.exitCode = previousExitCode
       logSpy.mockRestore()
+    }
+  })
+
+  it('dispatches echo devices through main', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: {
+        enabled: true,
+        provider: 'alexacli',
+        binary: fileURLToPath(
+          new URL('./fixtures/alexacli-mock.mjs', import.meta.url),
+        ),
+        timeoutMs: 2000,
+        mode: 'speak',
+        defaultDevice: 'Office',
+      },
+    })
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        'echo',
+        'devices',
+        '--config',
+        configPath,
+        '--json',
+      ])
+      expect(code).toBe(0)
+      const result = JSON.parse(chunks.join('')) as {
+        data: { devices: Array<{ name: string }> }
+      }
+      expect(result.data.devices.map((device) => device.name)).toEqual([
+        'Office',
+        'Kitchen',
+      ])
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
     }
   })
 

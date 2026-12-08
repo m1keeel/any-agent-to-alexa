@@ -37,6 +37,13 @@ import {
   runInvocationShow,
 } from './commands/invocation.js'
 import { runConfigPath, runConfigShow } from './commands/config.js'
+import {
+  runEchoAsk,
+  runEchoBind,
+  runEchoCommand,
+  runEchoDevices,
+  runEchoSpeak,
+} from './commands/echo.js'
 import { runSetup, type SetupCommandOptions } from './commands/setup.js'
 import type { GlobalCliOptions } from './commands/common.js'
 
@@ -444,6 +451,83 @@ export function buildProgram(): Command {
       process.exitCode = await runConfigShow(globalOptions(program))
     })
 
+  const echo = program
+    .command('echo')
+    .description('Control Echo devices through alexacli')
+  echo
+    .command('devices')
+    .description('List discovered Echo devices')
+    .option('--json', 'print a JSON result')
+    .action(async (options: { json?: boolean }) => {
+      process.exitCode = await runEchoDevices({
+        ...globalOptions(program),
+        ...(options.json === true ? { json: true } : {}),
+      })
+    })
+  echo
+    .command('speak')
+    .description('Speak text on an Echo device')
+    .argument('<text...>', 'text to speak')
+    .option('--device <name>', 'target Echo device')
+    .option('--announce', 'announce on all Echo devices')
+    .option('--json', 'print a JSON result')
+    .action(
+      async (
+        text: string[],
+        options: { device?: string; announce?: boolean; json?: boolean },
+      ) => {
+        process.exitCode = await runEchoSpeak({
+          ...globalOptions(program),
+          ...options,
+          ...(options.json === true ? { json: true } : {}),
+          text: text.join(' '),
+        })
+      },
+    )
+  echo
+    .command('command')
+    .description('Send a natural-language command to Alexa')
+    .argument('<text...>', 'command to send')
+    .option('--device <name>', 'target Echo device')
+    .option('--json', 'print a JSON result')
+    .action(
+      async (text: string[], options: { device?: string; json?: boolean }) => {
+        process.exitCode = await runEchoCommand({
+          ...globalOptions(program),
+          ...options,
+          ...(options.json === true ? { json: true } : {}),
+          text: text.join(' '),
+        })
+      },
+    )
+  echo
+    .command('ask')
+    .description('Ask Alexa a question and print the response')
+    .argument('<text...>', 'question to ask')
+    .option('--device <name>', 'target Echo device')
+    .option('--json', 'print a JSON result')
+    .action(
+      async (text: string[], options: { device?: string; json?: boolean }) => {
+        process.exitCode = await runEchoAsk({
+          ...globalOptions(program),
+          ...options,
+          ...(options.json === true ? { json: true } : {}),
+          text: text.join(' '),
+        })
+      },
+    )
+  echo
+    .command('bind')
+    .description('Bind an observed Ask device id to an Echo')
+    .option('--device <name>', 'Echo friendly name')
+    .option('--ask-device-id <id>', 'Ask device id to bind')
+    .action(async (options: { device?: string; askDeviceId?: string }) => {
+      process.exitCode = await runEchoBind({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
+
   return program
 }
 
@@ -508,3 +592,10 @@ export {
   runInvocationShow,
 } from './commands/invocation.js'
 export { runConfigPath, runConfigShow } from './commands/config.js'
+export {
+  runEchoAsk,
+  runEchoBind,
+  runEchoCommand,
+  runEchoDevices,
+  runEchoSpeak,
+} from './commands/echo.js'

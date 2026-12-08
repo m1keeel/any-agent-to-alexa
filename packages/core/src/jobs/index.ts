@@ -503,6 +503,10 @@ export class JobManager implements BridgeGateway {
 
   async confirmPin(input: ConfirmPinInput): Promise<ConfirmPinResult> {
     const locale = input.locale || this.config.alexa.defaultLocale
+    const deviceId = input.deviceId?.trim()
+    if (deviceId !== undefined && deviceId !== '') {
+      this.store.upsertUserContext(input.userId, { lastDeviceId: deviceId })
+    }
     const lockState = this.store.getPinAttemptState(input.userId)
     if (
       lockState.lockedUntil !== null &&

@@ -302,10 +302,12 @@ export function createSkillHandlers(
           strings.confirmPinReprompt,
         )
       }
+      const deviceId = deviceIdOf(input)
       const result = await gateway.confirmPin({
         userId: userIdOf(input),
         locale,
         pin,
+        ...(deviceId !== undefined ? { deviceId } : {}),
       })
       return respond(input, result.speechText)
     },

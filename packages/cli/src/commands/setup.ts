@@ -17,6 +17,10 @@ import {
   createDefaultRegistry,
   isExecutableAvailable,
 } from '@any-agent-alexa/drivers'
+import type {
+  SignatureVerifierLike,
+  TimestampVerifierLike,
+} from '@any-agent-alexa/alexa-skill'
 import { agentTemplateFor, isAgentKind } from '../catalog/agents.js'
 import { isSupportedLocale } from '../catalog/locales.js'
 import {
@@ -47,6 +51,7 @@ import {
 } from '../setup/next-steps.js'
 import { runSetupPromptJourney } from '../setup/prompts.js'
 import { runPairingFlow } from '../setup/pairing.js'
+import { maybeBindEcho, promptEchoOnboarding } from '../setup/echo.js'
 import { diagnose } from '../commands/doctor.js'
 import {
   createCommandContext,
@@ -75,6 +80,10 @@ export interface SetupCommandOptions extends CommandOptions {
   invocation?: string[]
   createDirectory?: boolean
   pairingTimeoutMs?: number
+  /** Test/embedding hook for the pairing-only listener. */
+  pairingSignatureVerifier?: SignatureVerifierLike
+  pairingTimestampVerifier?: TimestampVerifierLike
+  onPairingListening?: () => void
 }
 
 function record(value: unknown): JsonRecord {
@@ -1162,6 +1171,21 @@ export async function runSetup(
       draft['defaults'] = mergedDraft['defaults']
       draft['security'] = mergedDraft['security']
       directoriesToCreate.push(...journey.directoriesToCreate)
+
+      if (context.prompt !== null) {
+        const outbound = record(record(draft['outbound'])['alexa'])
+        const echo = await promptEchoOnboarding({
+          prompt: context.prompt,
+          draft,
+          ...(typeof outbound['binary'] === 'string' &&
+          outbound['binary'] !== ''
+            ? { binary: outbound['binary'] }
+            : {}),
+        })
+        if (echo.warning !== undefined) {
+          context.prompt.log.warn(echo.warning)
+        }
+      }
     } else {
       const fresh = existingConfig === undefined && existingState === null
       if (fresh && context.options.dryRun !== true) {
@@ -1367,6 +1391,15 @@ async function runSetupResume(
     ...(options.pairingTimeoutMs !== undefined
       ? { timeoutMs: options.pairingTimeoutMs }
       : {}),
+    ...(options.pairingSignatureVerifier !== undefined
+      ? { signatureVerifier: options.pairingSignatureVerifier }
+      : {}),
+    ...(options.pairingTimestampVerifier !== undefined
+      ? { timestampVerifier: options.pairingTimestampVerifier }
+      : {}),
+    ...(options.onPairingListening !== undefined
+      ? { onListening: options.onPairingListening }
+      : {}),
   })
   if (pairing.status === 'failed') {
     return emitResult(
@@ -1388,6 +1421,17 @@ async function runSetupResume(
       'console_ready',
     )
     return setupResult(context, 'cancelled', [], { changed: false })
+  }
+
+  if (pairing.candidate.deviceId !== undefined) {
+    const bind = await maybeBindEcho({
+      prompt: context.prompt,
+      draft,
+      deviceId: pairing.candidate.deviceId,
+    })
+    if (bind.warning !== undefined) {
+      context.prompt.log.warn(bind.warning)
+    }
   }
 
   const confirmed = [...new Set([...userIds, pairing.candidate.userId])]
