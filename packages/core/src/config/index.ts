@@ -174,32 +174,30 @@ export const AlexaEchoChannelConfigSchema =
 
 export const WebhookChannelConfigSchema = NotificationChannelBaseSchema.extend({
   type: z.literal('webhook'),
-  url: z
-    .url()
-    .superRefine((value, ctx) => {
-      let parsed: URL
-      try {
-        parsed = new URL(value)
-      } catch {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'webhook.url must be a valid HTTP or HTTPS URL',
-        })
-        return
-      }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'webhook.url must use http: or https:',
-        })
-      }
-      if (parsed.username !== '' || parsed.password !== '') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'webhook.url must not embed credentials',
-        })
-      }
-    }),
+  url: z.url().superRefine((value, ctx) => {
+    let parsed: URL
+    try {
+      parsed = new URL(value)
+    } catch {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'webhook.url must be a valid HTTP or HTTPS URL',
+      })
+      return
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'webhook.url must use http: or https:',
+      })
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'webhook.url must not embed credentials',
+      })
+    }
+  }),
   format: z.enum(['json', 'text']).default('json'),
   secret: z.string().min(1).optional(),
   headers: z.record(z.string(), z.string()).default({}),
