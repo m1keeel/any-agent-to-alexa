@@ -1174,16 +1174,22 @@ export async function runSetup(
 
       if (context.prompt !== null) {
         const outbound = record(record(draft['outbound'])['alexa'])
-        const echo = await promptEchoOnboarding({
-          prompt: context.prompt,
-          draft,
-          ...(typeof outbound['binary'] === 'string' &&
-          outbound['binary'] !== ''
-            ? { binary: outbound['binary'] }
-            : {}),
-        })
-        if (echo.warning !== undefined) {
-          context.prompt.log.warn(echo.warning)
+        try {
+          const echo = await promptEchoOnboarding({
+            prompt: context.prompt,
+            draft,
+            ...(typeof outbound['binary'] === 'string' &&
+            outbound['binary'] !== ''
+              ? { binary: outbound['binary'] }
+              : {}),
+          })
+          if (echo.warning !== undefined) {
+            context.prompt.log.warn(echo.warning)
+          }
+        } catch (error) {
+          context.prompt.log.warn(
+            `Echo onboarding skipped: ${(error as Error).message}`,
+          )
         }
       }
     } else {
@@ -1424,13 +1430,19 @@ async function runSetupResume(
   }
 
   if (pairing.candidate.deviceId !== undefined) {
-    const bind = await maybeBindEcho({
-      prompt: context.prompt,
-      draft,
-      deviceId: pairing.candidate.deviceId,
-    })
-    if (bind.warning !== undefined) {
-      context.prompt.log.warn(bind.warning)
+    try {
+      const bind = await maybeBindEcho({
+        prompt: context.prompt,
+        draft,
+        deviceId: pairing.candidate.deviceId,
+      })
+      if (bind.warning !== undefined) {
+        context.prompt.log.warn(bind.warning)
+      }
+    } catch (error) {
+      context.prompt.log.warn(
+        `Echo binding skipped: ${(error as Error).message}`,
+      )
     }
   }
 

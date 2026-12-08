@@ -125,7 +125,7 @@ export const OutboundAlexaConfigSchema = z
     timeoutMs: z.number().int().min(1000).max(60000).default(15000),
     mode: z.enum(['speak', 'announce']).default('speak'),
     defaultDevice: z.string().min(1).optional(),
-    deviceMap: z.record(z.string(), z.string().min(1)).default({}),
+    deviceMap: z.record(z.string().min(1), z.string().min(1)).default({}),
     quietHours: QuietHoursConfigSchema.prefault({}),
   })
   .superRefine((outbound, ctx) => {

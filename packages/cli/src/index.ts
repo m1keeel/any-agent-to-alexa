@@ -468,7 +468,7 @@ export function buildProgram(): Command {
     .command('speak')
     .description('Speak text on an Echo device')
     .argument('<text...>', 'text to speak')
-    .option('--device <name>', 'target Echo device')
+    .option('-d, --device <name>', 'target Echo device')
     .option('--announce', 'announce on all Echo devices')
     .option('--json', 'print a JSON result')
     .action(
@@ -488,7 +488,7 @@ export function buildProgram(): Command {
     .command('command')
     .description('Send a natural-language command to Alexa')
     .argument('<text...>', 'command to send')
-    .option('--device <name>', 'target Echo device')
+    .option('-d, --device <name>', 'target Echo device')
     .option('--json', 'print a JSON result')
     .action(
       async (text: string[], options: { device?: string; json?: boolean }) => {
@@ -504,7 +504,7 @@ export function buildProgram(): Command {
     .command('ask')
     .description('Ask Alexa a question and print the response')
     .argument('<text...>', 'question to ask')
-    .option('--device <name>', 'target Echo device')
+    .option('-d, --device <name>', 'target Echo device')
     .option('--json', 'print a JSON result')
     .action(
       async (text: string[], options: { device?: string; json?: boolean }) => {
@@ -519,7 +519,7 @@ export function buildProgram(): Command {
   echo
     .command('bind')
     .description('Bind an observed Ask device id to an Echo')
-    .option('--device <name>', 'Echo friendly name')
+    .option('-d, --device <name>', 'Echo friendly name')
     .option('--ask-device-id <id>', 'Ask device id to bind')
     .action(async (options: { device?: string; askDeviceId?: string }) => {
       process.exitCode = await runEchoBind({

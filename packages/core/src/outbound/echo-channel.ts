@@ -214,6 +214,8 @@ export class EchoNotificationChannel implements NotificationChannel {
   private readonly deviceMap: Record<string, string>
   private readonly quietHours: QuietHoursConfig
   private readonly events: readonly NotificationEventType[]
+  private readonly includeResultText: boolean
+  private readonly maxSpokenChars: number
   private readonly logger: { warn(message: string): void } | undefined
   private readonly now: () => Date
 
@@ -226,6 +228,8 @@ export class EchoNotificationChannel implements NotificationChannel {
     this.deviceMap = outbound.deviceMap
     this.quietHours = channel?.quietHours ?? outbound.quietHours
     this.events = channel?.events ?? notifications.events
+    this.includeResultText = notifications.includeResultText
+    this.maxSpokenChars = notifications.maxSpokenChars
     this.logger = options.logger
     this.now = options.now ?? (() => new Date())
   }
@@ -238,7 +242,17 @@ export class EchoNotificationChannel implements NotificationChannel {
       return this.result('skipped', 'quiet_hours')
     }
 
-    const built = event.message
+    const built = this.isPreRendered(event)
+      ? event.message
+      : buildNotificationMessage({
+          event: event.event,
+          locale: event.locale,
+          agentDisplayName: event.job.agentDisplayName,
+          resultText: event.message.spokenText,
+          errorMessage: event.error?.message ?? event.message.spokenText,
+          maxSpokenChars: this.maxSpokenChars,
+          includeResultText: this.includeResultText,
+        })
 
     try {
       if (this.mode === 'announce') {
@@ -262,6 +276,54 @@ export class EchoNotificationChannel implements NotificationChannel {
       )
       return this.result('failed', reason)
     }
+  }
+
+  private isPreRendered(event: NotificationEvent): boolean {
+    const text = normalize(event.message.spokenText)
+    const agent = event.job.agentDisplayName
+    const locale = event.locale
+    if (event.event === 'job.completed') {
+      const discreet = normalize(
+        message(locale, 'notifyJobCompletedDiscreet', { agent }),
+      )
+      if (text === discreet) {
+        return true
+      }
+      if (!this.includeResultText) {
+        return false
+      }
+      return (
+        this.startsWithTemplate(text, locale, 'notifyJobCompleted', agent) ||
+        this.startsWithTemplate(
+          text,
+          locale,
+          'notifyJobCompletedTruncated',
+          agent,
+        )
+      )
+    }
+    if (event.event === 'job.failed') {
+      return this.startsWithTemplate(text, locale, 'notifyJobFailed', agent)
+    }
+    return false
+  }
+
+  private startsWithTemplate(
+    text: string,
+    locale: string,
+    key:
+      'notifyJobCompleted' | 'notifyJobCompletedTruncated' | 'notifyJobFailed',
+    agent: string,
+  ): boolean {
+    const marker = '__AATA_VALUE__'
+    const rendered = message(locale, key, {
+      agent,
+      summary: marker,
+      reason: marker,
+    })
+    const index = rendered.indexOf(marker)
+    const prefix = index >= 0 ? rendered.slice(0, index) : rendered
+    return text.startsWith(normalize(prefix))
   }
 
   private result(

@@ -1332,6 +1332,9 @@ export class JobManager implements BridgeGateway {
     agentDisplayName: string,
     waitBudgetMs: number,
   ): Promise<AskBridgeResult> {
+    // A new Alexa turn may deliver the result synchronously, so suppress any
+    // notification inherited from the turn that returned the pending ack.
+    entry.notifyOnTerminal = false
     const waitOutcome = await this.raceJob(job.id, entry, waitBudgetMs)
     const base: AskBridgeResult = {
       outcome: 'pending',

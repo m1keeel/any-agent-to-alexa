@@ -322,3 +322,83 @@ describe('EchoNotificationChannel', () => {
     })
   })
 })
+
+describe('EchoNotificationChannel message rendering', () => {
+  it('renders and truncates a raw result passed through an event', async () => {
+    const config = outboundConfig()
+    const provider = fakeProvider()
+    const channel = new EchoNotificationChannel({
+      provider,
+      outbound: config.outbound.alexa,
+      notifications: {
+        ...config.notifications,
+        maxSpokenChars: 100,
+      },
+    })
+    const result = await channel.send(
+      makeEvent({
+        message: {
+          title: 'ignored',
+          spokenText:
+            'The first sentence is short. The second sentence keeps going with much more implementation detail than a speaker should read aloud.',
+          truncated: false,
+        },
+      }),
+    )
+    expect(result.status).toBe('sent')
+    const spoken = provider.speak.mock.calls[0]?.[0] as { text: string }
+    expect(spoken.text.length).toBeLessThanOrEqual(100)
+    expect(spoken.text).toContain('Claude Code finished your task.')
+    expect(spoken.text).toContain('Ask me for the result')
+  })
+
+  it('applies includeResultText=false to a raw result', async () => {
+    const config = outboundConfig()
+    const provider = fakeProvider()
+    const channel = new EchoNotificationChannel({
+      provider,
+      outbound: config.outbound.alexa,
+      notifications: {
+        ...config.notifications,
+        includeResultText: false,
+      },
+    })
+    await channel.send(
+      makeEvent({
+        message: {
+          title: 'ignored',
+          spokenText: 'Claude Code finished your task. All tests passed.',
+          truncated: false,
+        },
+      }),
+    )
+    expect(provider.speak).toHaveBeenCalledWith({
+      text: "Claude Code finished your task. Ask me for the result when you're ready.",
+      device: 'Office',
+    })
+  })
+
+  it('uses neutral approval wording for a raw summary', async () => {
+    const config = outboundConfig()
+    const provider = fakeProvider()
+    const channel = new EchoNotificationChannel({
+      provider,
+      outbound: config.outbound.alexa,
+      notifications: config.notifications,
+    })
+    await channel.send(
+      makeEvent({
+        event: 'job.needs_approval',
+        job: { ...makeEvent().job, status: 'needs_approval' },
+        message: {
+          title: 'ignored',
+          spokenText: 'Edit /Users/me/secret/file.ts',
+          truncated: false,
+        },
+      }),
+    )
+    const spoken = provider.speak.mock.calls[0]?.[0] as { text: string }
+    expect(spoken.text).toContain('needs your approval')
+    expect(spoken.text).not.toContain('/Users/me')
+  })
+})

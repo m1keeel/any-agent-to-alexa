@@ -354,3 +354,51 @@ describe('JobManager outbound notifications', () => {
     expect(store.getJob(result.jobId ?? '')?.status).toBe('completed')
   })
 })
+
+describe('JobManager notification anti-duplication', () => {
+  it('does not notify twice when a confirmed approval delivers the result in-turn', async () => {
+    const pinHash = hashPin('1234')
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'needs_approval',
+          approvalId: 'driver-approval-1',
+          summary: 'Edit src/index.ts',
+        })
+      }, 1200)
+      return handle(
+        async () => undefined,
+        async () => {
+          setTimeout(() => {
+            emit({ type: 'completed', rawText: 'Approved and done.' })
+          }, 20)
+        },
+      )
+    }, true)
+    const { manager, dispatcher, events } = setup({
+      driver,
+      syncBudgetMs: 1000,
+      configure: (input) => {
+        input['security'] = pinHash
+      },
+    })
+
+    const first = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+    })
+    expect(first.outcome).toBe('pending')
+    await waitFor(() => events.length === 1)
+    expect(events[0]?.event).toBe('job.needs_approval')
+
+    const confirmed = await manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    expect(confirmed.outcome).toBe('completed')
+    await dispatcher.flush()
+    expect(events).toHaveLength(1)
+  })
+})
