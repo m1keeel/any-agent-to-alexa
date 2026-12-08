@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SqliteStore, type JobRecord } from '../src/index.js'
 
@@ -26,6 +27,8 @@ function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
     agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'hello',
     securityMode: 'read-only',
     status: 'queued',
@@ -273,6 +276,103 @@ describe('SqliteStore', () => {
       resolvedAt: null,
     })
     expect(store.getPendingApproval('approval-1')?.summary).toBe('write file')
+    store.close()
+  })
+
+  it('persists the request device id and locale on jobs', () => {
+    const store = new SqliteStore(':memory:')
+    store.insertJob(
+      makeJob({
+        id: 'job-device',
+        deviceId: 'amzn1.ask.device.office',
+        locale: 'en-US',
+      }),
+    )
+    const job = store.getJob('job-device')
+    expect(job?.deviceId).toBe('amzn1.ask.device.office')
+    expect(job?.locale).toBe('en-US')
+    store.insertJob(makeJob({ id: 'job-legacy' }))
+    expect(store.getJob('job-legacy')?.deviceId).toBeNull()
+    expect(store.getJob('job-legacy')?.locale).toBeNull()
+    store.close()
+  })
+
+  it('tracks the last observed ASK device without clobbering other context', () => {
+    const store = new SqliteStore(':memory:', {
+      now: () => '2026-01-01T00:00:00.000Z',
+    })
+    store.upsertUserContext('u1', {
+      activeAgentId: 'claude',
+      lastDeviceId: 'amzn1.ask.device.office',
+    })
+    expect(store.getLastObservedDevice()).toEqual({
+      userId: 'u1',
+      deviceId: 'amzn1.ask.device.office',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })
+    expect(store.getUserContext('u1')?.activeAgentId).toBe('claude')
+
+    store.upsertUserContext('u1', { lastDeviceId: null })
+    store.upsertUserContext('u2', { lastJobId: 'job-2' })
+    expect(store.getLastObservedDevice()).toBeNull()
+    store.close()
+  })
+
+  it('migrates a v2 database to v3 with nullable device columns', () => {
+    const dbPath = tempDb()
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        workspace_id TEXT,
+        external_session_id TEXT,
+        prompt TEXT NOT NULL,
+        security_mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        progress_summary TEXT,
+        last_tool_name TEXT,
+        raw_result TEXT,
+        spoken_result TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT,
+        tool_call_count INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE user_context (
+        user_id TEXT PRIMARY KEY,
+        active_agent_id TEXT,
+        active_workspace_id TEXT,
+        last_job_id TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z');
+      INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-01-01T00:00:00.000Z');
+      INSERT INTO jobs (
+        id, user_id, agent_id, prompt, security_mode, status, created_at, updated_at
+      ) VALUES ('legacy', 'u1', 'claude', 'hello', 'read-only', 'completed',
+                '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO user_context (user_id, updated_at)
+      VALUES ('u1', '2026-01-01T00:00:00.000Z');
+    `)
+    legacy.close()
+
+    const store = new SqliteStore(dbPath)
+    expect(store.getJob('legacy')?.deviceId).toBeNull()
+    expect(store.getJob('legacy')?.locale).toBeNull()
+    expect(store.getUserContext('u1')?.lastDeviceId).toBeNull()
+    store.insertJob(
+      makeJob({
+        id: 'new',
+        deviceId: 'amzn1.ask.device.kitchen',
+        locale: 'es-ES',
+      }),
+    )
+    expect(store.getJob('new')?.deviceId).toBe('amzn1.ask.device.kitchen')
     store.close()
   })
 })

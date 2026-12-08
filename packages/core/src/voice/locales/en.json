@@ -54,7 +54,15 @@
     "hermesBinaryNotFound": "I cannot find the Hermes binary. Install Hermes or check hermesBinary and run doctor.",
     "hermesVersionUnsupported": "Hermes is outdated. Update Hermes to version 0.23.0 or newer and run doctor.",
     "hermesNoProvider": "Hermes is not connected to any AI provider yet. Run hermes model in your terminal to sign in.",
-    "httpAgentAuthFailed": "The remote HTTP agent rejected the credentials. Check the bearer token in your configuration."
+    "httpAgentAuthFailed": "The remote HTTP agent rejected the credentials. Check the bearer token in your configuration.",
+    "notifyJobCompleted": "{agent} finished your task. {summary}",
+    "notifyJobCompletedTruncated": "{agent} finished your task. {summary} Ask me for the result to hear more.",
+    "notifyJobCompletedDiscreet": "{agent} finished your task. Ask me for the result when you're ready.",
+    "notifyJobFailed": "{agent} couldn't finish your task. {reason}",
+    "notifyJobNeedsApproval": "{agent} needs your approval to continue. Tell me your PIN when you're ready.",
+    "notifyTitleCompleted": "{agent} finished the task",
+    "notifyTitleFailed": "{agent} failed the task",
+    "notifyTitleNeedsApproval": "{agent} needs your approval"
   },
   "formatter": {
     "promptInstruction": "Answer as text that will be read aloud by a speaker: use one to three short sentences of natural prose, with no markdown, no code blocks, no full URLs and no long file paths. Lead with the conclusion. If the user asks for technical detail, summarize it briefly in words.",

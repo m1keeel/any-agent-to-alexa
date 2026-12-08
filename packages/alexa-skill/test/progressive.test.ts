@@ -290,6 +290,7 @@ describe('ConfirmPinIntent handler', () => {
         userId: 'amzn1.ask.account.test',
         locale,
         pin: '1234',
+        deviceId: 'amzn1.ask.device.test',
       })
       expect(speechOf(response)).toBe(
         locale.startsWith('es') ? 'Tarea completada.' : 'Task completed.',

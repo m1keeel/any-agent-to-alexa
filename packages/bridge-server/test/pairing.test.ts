@@ -62,6 +62,7 @@ describe('pairing-only server', () => {
     expect(candidates[0]).toMatchObject({
       applicationId: APP_ID,
       userId: 'amzn1.ask.account.test',
+      deviceId: 'amzn1.ask.device.test',
     })
 
     const missing = await server.app.inject({
@@ -123,5 +124,22 @@ describe('pairing-only server', () => {
     expect(response.statusCode).toBe(403)
     expect(candidates).toHaveLength(1)
     expect(candidates[0]?.userId).toBe('amzn1.ask.account.intruder')
+  })
+
+  it('omits deviceId when the request has no Echo device context', async () => {
+    const candidates: PairingCandidate[] = []
+    const server = makeServer((candidate) => candidates.push(candidate))
+    const envelope = fixture()
+    const context = envelope['context'] as { System: { device?: unknown } }
+    delete context.System.device
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: headers(),
+      payload: envelope,
+    })
+    expect(response.statusCode).toBe(403)
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]).not.toHaveProperty('deviceId')
   })
 })

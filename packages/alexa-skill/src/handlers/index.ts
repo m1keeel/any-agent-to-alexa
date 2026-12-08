@@ -54,6 +54,13 @@ function userIdOf(input: HandlerInput): string {
   )
 }
 
+function deviceIdOf(input: HandlerInput): string | undefined {
+  const deviceId = input.requestEnvelope.context?.System?.device?.deviceId
+  return typeof deviceId === 'string' && deviceId.trim() !== ''
+    ? deviceId.trim()
+    : undefined
+}
+
 function respond(
   input: HandlerInput,
   speech: string,
@@ -115,11 +122,13 @@ async function askAgent(
   let settled = false
   let progressiveTimer: ReturnType<typeof setTimeout> | undefined
 
+  const deviceId = deviceIdOf(input)
   const askInput = {
     userId: userIdOf(input),
     locale,
     query: parsed.prompt,
     ...(parsed.agentHint !== undefined ? { agentHint: parsed.agentHint } : {}),
+    ...(deviceId !== undefined ? { deviceId } : {}),
     ...(progressiveEnabled
       ? {
           onProgress: (info: { speechText: string }): void => {
@@ -293,10 +302,12 @@ export function createSkillHandlers(
           strings.confirmPinReprompt,
         )
       }
+      const deviceId = deviceIdOf(input)
       const result = await gateway.confirmPin({
         userId: userIdOf(input),
         locale,
         pin,
+        ...(deviceId !== undefined ? { deviceId } : {}),
       })
       return respond(input, result.speechText)
     },

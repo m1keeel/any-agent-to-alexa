@@ -22,14 +22,15 @@ pending acknowledgement that can be followed up with status and result intents.
 
 Current scope includes the bridge daemon, seven drivers, the Alexa skill package,
 the `aata-agents` CLI, four Alexa locales, a four-digit verbal PIN gate for
-`confirm-write`, and live progress narration.
+`confirm-write`, live progress narration, Echo-first outbound notifications
+through `alexacli`, generic signed webhooks, and reverse `Agent → Alexa` control
+through `aata echo` plus the shipped `skills/aata-echo` Agent Skill.
 
 Planned later phases:
 
-- **Phase 3:** outbound notifications (Telegram / ntfy) and reverse
-  `Agent → Alexa` control through an `alexa-mcp` server.
-- **Phase 4:** optional centralized WebSocket Relay and OAuth 2.0 account linking
-  for a universal published Alexa skill.
+- **Phase 4:** optional centralized WebSocket Relay and OAuth 2.0 account
+  linking for a universal published Alexa skill, plus an optional `alexa-mcp`
+  wrapper.
 
 ---
 
@@ -87,17 +88,22 @@ Layer responsibilities:
   the agent workspace router with aliases and fuzzy matching, Wait-with-Budget job
   orchestration, SQLite persistence (`jobs`, `sessions`, `user_context`,
   `pending_approvals`, audit logs), the policy engine with the 4-digit PIN gate,
-  and the Level-0 / Level-1 `VoiceFormatter`.
+  the Level-0 / Level-1 `VoiceFormatter`, and the outbound contracts,
+  `AlexacliOutboundProvider`, Echo/webhook notification channels, and
+  `NotificationDispatcher`.
 - **`drivers`:** protocol-specific `AgentDriver` implementations that normalize
   output into `session_bound`, `progress`, `needs_approval`, `completed`, and
   `error` events.
 - **`alexa-skill`:** signature/timestamp verification, ASK intent handlers,
-  localized speech, and Alexa Progressive Response delivery.
+  localized speech, Alexa Progressive Response delivery, and ASK `deviceId`
+  extraction.
 - **`bridge-server`:** the public `POST /alexa` and `GET /healthz` listener plus a
-  separate loopback-only `/api/*` listener for status, cancellation, and approvals.
+  separate loopback-only `/api/*` listener for status, cancellation, approvals,
+  and the last observed ASK device. The bridge runtime wires the outbound
+  provider and notification dispatcher into `JobManager`.
 - **`cli`:** reviewed, re-runnable setup; typed config management; `start`;
-  `doctor`; safety checks, backups, and skill-package projection. Configuration
-  changes require restarting the daemon.
+  `doctor`; `aata echo`; safety checks, backups, and skill-package projection.
+  Configuration changes require restarting the daemon.
 
 ---
 
@@ -169,6 +175,31 @@ Implemented drivers:
 - **`generic-cli`:** declarative executable + argument template for arbitrary
   CLIs. It never enforces read-only by itself and must be configured accordingly.
 
+Outbound delivery uses a separate, equally strict pair of contracts in
+`packages/core/src/outbound/`:
+
+```ts
+export interface AlexaOutboundProvider {
+  readonly kind: string
+  healthcheck(): Promise<HealthcheckResult>
+  listDevices(): Promise<EchoDevice[]>
+  speak(options: EchoSpeakOptions): Promise<void>
+  command(options: EchoCommandOptions): Promise<void>
+  ask(options: EchoCommandOptions): Promise<EchoAskResult>
+}
+
+export interface NotificationChannel {
+  readonly id: string
+  readonly type: 'alexa-echo' | 'webhook'
+  send(event: NotificationEvent): Promise<NotificationDeliveryResult>
+}
+```
+
+`AlexacliOutboundProvider` is the only bundled provider and always spawns
+`alexacli` with an explicit argument array and `shell: false`. Notifications
+fire only for asynchronous jobs that exceeded `syncBudgetMs`, are delivered
+fire-and-forget, and are audited with the `notification.dispatch` action.
+
 Protocol constraints and version floors are enforced fail-closed. Do not loosen
 them to make an integration work.
 
@@ -192,6 +223,10 @@ them to make an integration work.
   fails closed on write/execute tool calls, `opencode` 1.x rejects permission
   requests and 2.x inherits the ACP guard, and `generic-cli` relies on its
   configured command.
+- **Outbound isolation:** `alexacli` commands and webhook deliveries are
+  asynchronous and audited. Never log webhook secrets, `Authorization` headers,
+  or Amazon tokens. A failing Echo or webhook must never fail a job, delay
+  `POST /alexa`, or crash the daemon.
 
 ### Engineering conventions
 
@@ -199,7 +234,7 @@ them to make an integration work.
   live agent calls, or paid APIs. Use Alexa request fixtures, fake drivers, and
   subprocess fixtures.
 - **Strict YAGNI:** do not build unrequested future-phase features. Preserve clean
-  package boundaries so Phase 3 and Phase 4 fit naturally later.
+  package boundaries so Phase 4 and later work fit naturally.
 - **No architectural drift:** do not refactor runtime architecture, driver
   contracts, or CLI behavior while making cleanup or tooling changes.
 

@@ -386,3 +386,202 @@ describe('config paths', () => {
     expect(expandHome('~/foo')).not.toContain('~')
   })
 })
+
+describe('Phase 3 outbound and notification config', () => {
+  it('disables outbound notifications by default', () => {
+    const config = parseConfig(baseConfigInput(), {})
+    expect(config.outbound.alexa).toEqual({
+      enabled: false,
+      provider: 'alexacli',
+      binary: 'alexacli',
+      timeoutMs: 15000,
+      mode: 'speak',
+      deviceMap: {},
+      quietHours: {
+        enabled: false,
+        start: '23:00',
+        end: '08:00',
+        timezone: 'UTC',
+      },
+    })
+    expect(config.notifications).toEqual({
+      enabled: false,
+      events: ['job.completed', 'job.failed', 'job.needs_approval'],
+      includeResultText: true,
+      maxSpokenChars: 300,
+      channels: [],
+    })
+  })
+
+  it('accepts a complete outbound and webhook notification config', () => {
+    const input = baseConfigInput()
+    input['outbound'] = {
+      alexa: {
+        enabled: true,
+        provider: 'alexacli',
+        binary: '/usr/local/bin/alexacli',
+        timeoutMs: 20000,
+        mode: 'speak',
+        defaultDevice: 'Office',
+        deviceMap: { 'amzn1.ask.device.test': 'Living Room' },
+        quietHours: {
+          enabled: true,
+          start: '23:00',
+          end: '07:30',
+          timezone: 'Europe/Madrid',
+        },
+      },
+    }
+    input['notifications'] = {
+      enabled: true,
+      events: ['job.completed', 'job.failed'],
+      includeResultText: true,
+      maxSpokenChars: 240,
+      channels: [
+        { id: 'echo-default', type: 'alexa-echo', enabled: true },
+        {
+          id: 'ntfy',
+          type: 'webhook',
+          enabled: true,
+          url: 'https://ntfy.sh/my-private-topic',
+          format: 'text',
+          headers: { Priority: 'default' },
+          timeoutMs: 4000,
+          maxRetries: 2,
+          includeRawResult: false,
+        },
+      ],
+    }
+    const config = parseConfig(input, {})
+    expect(config.outbound.alexa.deviceMap['amzn1.ask.device.test']).toBe(
+      'Living Room',
+    )
+    expect(config.outbound.alexa.quietHours.timezone).toBe('Europe/Madrid')
+    expect(config.notifications.channels).toHaveLength(2)
+    expect(config.notifications.channels[1]).toMatchObject({
+      id: 'ntfy',
+      type: 'webhook',
+      format: 'text',
+      maxRetries: 2,
+    })
+  })
+
+  it('accepts announce mode without a default device', () => {
+    const input = baseConfigInput()
+    input['outbound'] = {
+      alexa: { enabled: true, mode: 'announce' },
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(true)
+  })
+
+  it.each([
+    ['unsupported provider', { provider: 'native' }],
+    ['timeout below the floor', { timeoutMs: 500 }],
+    ['unsupported mode', { mode: 'shout' }],
+    ['enabled speak without any target', { enabled: true }],
+  ])('fails closed for %s', (_label, patch) => {
+    const input = baseConfigInput()
+    input['outbound'] = { alexa: { mode: 'speak', ...patch } }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
+
+  it.each([
+    ['23:5', '08:00'],
+    ['24:00', '08:00'],
+    ['23:00', '8:00'],
+    ['23:60', '08:00'],
+  ])('rejects invalid quiet-hours times %s → %s', (start, end) => {
+    const input = baseConfigInput()
+    input['outbound'] = {
+      alexa: { mode: 'announce', quietHours: { start, end } },
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('rejects an invalid IANA timezone', () => {
+    const input = baseConfigInput()
+    input['outbound'] = {
+      alexa: {
+        mode: 'announce',
+        quietHours: { timezone: 'Mars/Olympus' },
+      },
+    }
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(
+        result.error.issues.some((issue) =>
+          issue.message.includes('IANA timezone'),
+        ),
+      ).toBe(true)
+    }
+  })
+
+  it('rejects duplicate notification channel ids', () => {
+    const input = baseConfigInput()
+    input['notifications'] = {
+      enabled: true,
+      channels: [
+        {
+          id: 'duplicate',
+          type: 'webhook',
+          url: 'https://example.test/hook',
+        },
+        {
+          id: 'duplicate',
+          type: 'webhook',
+          url: 'https://example.test/other',
+        },
+      ],
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
+
+  it.each([
+    ['ftp url', 'ftp://example.test/hook'],
+    ['embedded credentials', 'https://user:pass@example.test/hook'],
+    ['relative url', '/hook'],
+  ])('rejects a %s webhook', (_label, url) => {
+    const input = baseConfigInput()
+    input['notifications'] = {
+      enabled: true,
+      channels: [{ id: 'hook', type: 'webhook', url }],
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('rejects notification bounds and empty event lists', () => {
+    const tooSmall = baseConfigInput()
+    tooSmall['notifications'] = { maxSpokenChars: 50 }
+    expect(BridgeConfigSchema.safeParse(tooSmall).success).toBe(false)
+
+    const emptyEvents = baseConfigInput()
+    emptyEvents['notifications'] = { events: [] }
+    expect(BridgeConfigSchema.safeParse(emptyEvents).success).toBe(false)
+  })
+
+  it('fails closed when an enabled echo channel has outbound disabled', () => {
+    const input = baseConfigInput()
+    input['notifications'] = {
+      enabled: true,
+      channels: [{ id: 'echo', type: 'alexa-echo', enabled: true }],
+    }
+    const result = BridgeConfigSchema.safeParse(input)
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues[0]?.path).toEqual([
+        'notifications',
+        'channels',
+      ])
+    }
+  })
+
+  it('allows a disabled echo channel while outbound is disabled', () => {
+    const input = baseConfigInput()
+    input['notifications'] = {
+      enabled: true,
+      channels: [{ id: 'echo', type: 'alexa-echo', enabled: false }],
+    }
+    expect(BridgeConfigSchema.safeParse(input).success).toBe(true)
+  })
+})

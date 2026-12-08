@@ -40,6 +40,14 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
   and a loopback `/api/approvals` endpoint.
 - **Live narration:** localized tool-progress narration and best-effort Alexa
   Progressive Responses while a job is running.
+- **Echo-first notifications:** long-running jobs, failures, and mid-run
+  approvals can be spoken on an Echo through `alexacli`, with quiet hours,
+  device mapping, truncation, and all four locales.
+- **Generic webhooks:** JSON or ntfy-compatible text notifications with optional
+  HMAC-SHA256 signing and bounded retries.
+- **Reverse control:** `aata echo devices | speak | command | ask | bind` lets
+  agents and users act on Echo devices, plus a shipped Agent Skill for coding
+  agents.
 - **Voice-first output:** the deterministic Level-0 `VoiceFormatter` strips
   markdown, code, URLs, and long paths. An optional Level-1 LLM summarizer has a
   strict timeout and falls back to Level 0.
@@ -60,7 +68,7 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 └───────────────────────────┘     Wait-with-Budget (~5 s)      │  • Router (agent × workspace alias)     │
                                                                │  • Policy (read-only/confirm-write/auto)│
 ┌───────────────────────────┐     Outbound notifications       │  • Async Job Queue (SQLite)             │
-│ Telegram / ntfy (Phase 3) │ ◀─────────────────────────────── │  • VoiceFormatter (TTS summarizer)      │
+│  Echo (alexacli) / webhook│ ◀─────────────────────────────── │  • VoiceFormatter (TTS summarizer)      │
 └───────────────────────────┘                                  └──────────────────┬──────────────────────┘
                                                                                   │
                  ┌────────────────────────┬───────────────────────┬───────────────┴──────────┐
@@ -86,7 +94,10 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 6. If the job finishes within `syncBudgetMs`, Alexa speaks the answer in the same
    turn. Otherwise it speaks a pending acknowledgement and the job continues in
    the background.
-7. `StatusIntent` and `ResultIntent` read the latest job from SQLite, so answers
+7. When a background job later completes, fails, or needs approval, the
+   notification dispatcher speaks the outcome on the bound Echo and/or posts a
+   webhook. Synchronous answers never trigger a duplicate notification.
+8. `StatusIntent` and `ResultIntent` read the latest job from SQLite, so answers
    remain available after the Alexa session closes.
 
 ### Session model
@@ -128,12 +139,14 @@ any-agent-to-alexa/
 │   │       ├── router/       # agent/workspace resolution and fuzzy matching
 │   │       ├── policy/       # PIN hashing, lockout, execution modes
 │   │       ├── jobs/         # orchestration, approvals, wait-with-budget, cancel
+│   │       ├── outbound/     # alexacli provider, Echo/webhook channels, dispatcher
 │   │       └── voice/        # prompt hints, TTS cleanup, progress, Level-1 summarizer
 │   ├── drivers/              # acp, claude-code, codex, hermes, opencode, http-agent, generic-cli
 │   ├── alexa-skill/          # verifier, ASK handlers, progressive responses, skill-package/
 │   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
 │   └── cli/                  # aata setup/start/doctor and typed config commands
 ├── tests/fixtures/alexa/     # Alexa RequestEnvelope fixtures for all locales
+├── skills/aata-echo/         # Agent Skill for reverse Echo control
 ├── docs/                     # active specification documents
 ├── AGENTS.md                 # architecture rules and engineering conventions
 └── README.md
@@ -165,6 +178,9 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 - **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, Codex
   `exec --json`, Hermes ACP/HTTP, OpenCode 1.x HTTP + SSE / 2.x ACP, universal
   `http-agent`, and declarative `generic-cli`.
+- **Echo outbound:** `buddyh/alexa-cli` (`alexacli`) invoked with explicit
+  argument arrays and `shell: false`; Echo and webhook notification channels
+  live in `core` and share one dispatcher.
 - **Deployment:** local CLI plus Tailscale Funnel, Cloudflare Tunnel, or a VPS
   reverse proxy. Docker is planned.
 
@@ -210,6 +226,14 @@ After completing the console steps and exposing the webhook, finish pairing:
 ```bash
 npx aata-agents setup --resume
 ```
+
+During interactive setup, AATA offers optional Echo onboarding: it checks for
+`alexacli`, can install it with Homebrew after confirmation, runs
+`alexacli auth`, selects `defaultDevice`, and enables an `alexa-echo`
+notification channel. Declining or any failure leaves the rest of setup intact.
+Non-interactive `--yes` mode never installs binaries or starts browser auth.
+When `--resume` captures an Echo `deviceId`, AATA offers to bind it to the
+configured default device.
 
 For automation, supply known Alexa IDs and an explicit scope:
 
@@ -336,6 +360,113 @@ free-model privacy refusal:
 
 ---
 
+## Echo Notifications and Reverse Control
+
+Outbound Echo support is optional and disabled by default. It uses
+[`buddyh/alexa-cli`](https://github.com/buddyh/alexa-cli) (`alexacli`, MIT) as a
+subprocess provider, so the bridge never bundles Amazon login or cookie code.
+
+```bash
+brew install buddyh/tap/alexacli
+# or
+go install github.com/buddyh/alexa-cli/cmd/alexa@latest
+
+alexacli auth
+alexacli devices --json
+```
+
+Enable it in `~/.any-agent-alexa/config.json`:
+
+```json
+{
+  "outbound": {
+    "alexa": {
+      "enabled": true,
+      "provider": "alexacli",
+      "binary": "alexacli",
+      "timeoutMs": 15000,
+      "mode": "speak",
+      "defaultDevice": "Office",
+      "deviceMap": {
+        "amzn1.ask.device.XXXXXXXX": "Office"
+      },
+      "quietHours": {
+        "enabled": true,
+        "start": "23:00",
+        "end": "08:00",
+        "timezone": "Europe/Madrid"
+      }
+    }
+  },
+  "notifications": {
+    "enabled": true,
+    "events": ["job.completed", "job.failed", "job.needs_approval"],
+    "includeResultText": true,
+    "maxSpokenChars": 300,
+    "channels": [
+      { "id": "echo-default", "type": "alexa-echo", "enabled": true },
+      {
+        "id": "ntfy-alerts",
+        "type": "webhook",
+        "enabled": true,
+        "url": "https://ntfy.sh/my-private-topic",
+        "format": "text",
+        "headers": { "Priority": "default" },
+        "timeoutMs": 5000,
+        "maxRetries": 1
+      }
+    ]
+  }
+}
+```
+
+`mode: "announce"` broadcasts to every Echo and does not require a device.
+`mode: "speak"` resolves the target from `deviceMap[ASK deviceId]` first, then
+`defaultDevice`. Config validation is fail-closed: an enabled `speak` setup
+without a target, invalid quiet-hours times or IANA timezones, duplicate channel
+ids, invalid webhook URLs, and an enabled `alexa-echo` channel without
+`outbound.alexa.enabled` are rejected at load time.
+
+Asynchronous jobs that exceed `syncBudgetMs` notify on completion, failure, or a
+mid-run approval. Synchronous answers never notify twice. Delivery is
+fire-and-forget, audited as `notification.dispatch`, and can never fail a job or
+delay an Alexa turn. Webhook retries cover network errors, timeouts, `429`, and
+`5xx`; `4xx` errors are not retried. Secrets, auth headers, and Amazon tokens are
+never logged.
+
+### `aata echo`
+
+```bash
+aata echo devices --json
+aata echo speak "Deployment finished successfully." -d "Office"
+aata echo speak "Dinner is ready!" --announce
+aata echo command "turn off the lights" -d "Kitchen"
+aata echo ask "what is the temperature" -d "Kitchen" --json
+aata echo bind --device "Office"
+```
+
+`aata echo bind` reads the last ASK device id observed by the bridge (or
+`--ask-device-id`), verifies the Echo name through `alexacli devices --json`, and
+writes `outbound.alexa.deviceMap` through the same atomic config writer as every
+other typed command. Restart `aata start` after config changes.
+
+`aata doctor` checks `alexacli` presence and authentication, verifies
+`defaultDevice`, and warns about notifications without enabled channels or
+plain-HTTP webhooks to non-loopback hosts.
+
+### Agent Skill
+
+Coding agents can use the shipped skill at
+[`skills/aata-echo/SKILL.md`](./skills/aata-echo/SKILL.md). Install or copy it
+into the agent's skills directory and point it at the same config:
+
+```bash
+aata echo devices --json
+aata echo speak "Tests are green." -d "Office"
+```
+
+---
+
 ## Security Model
 
 - **Fail-closed Alexa auth:** signature plus timestamp verification, exact
@@ -347,7 +478,12 @@ free-model privacy refusal:
   Without a token, any local process can read job prompts and results.
 - **No shell injection:** every subprocess driver uses
   `spawn(command, args, { shell: false })` with explicit argument arrays. Voice
-  transcripts are never interpolated into a shell string.
+  transcripts are never interpolated into a shell string. The same rule applies
+  to `alexacli` outbound calls.
+- **Outbound isolation:** notification delivery is asynchronous and audited.
+  Webhook secrets are used only for HMAC-SHA256 signing; they are never logged
+  or returned by `/api/*`. A failing Echo or webhook never fails a job or delays
+  `POST /alexa`.
 - **Execution policy:** `read-only` and `auto` execute, while `confirm-write`
   requires a strict 4-digit verbal PIN with pre-flight and mid-run approval gates.
   PINs are stored only as salted `scrypt` hashes; approvals have a TTL, wrong
@@ -378,19 +514,21 @@ Package coverage:
 
 - **core:** config fail-closed cases, SQLite migrations and recovery, router
   matching and ambiguity, leading-agent parsing, policy and PIN behavior,
-  JobManager sync/async/timeout/cancel flows, session lifecycle, VoiceFormatter.
+  JobManager sync/async/timeout/cancel flows, session lifecycle, VoiceFormatter,
+  quiet hours, outbound providers and channels, and notification firing rules.
 - **drivers:** Claude NDJSON, ACP JSON-RPC over stdio (session load, replay
   isolation, retries, permission gates), Codex JSONL, Hermes version/env/ACP,
   HTTP agent modes, OpenCode 1.x SSE and 2.x ACP matrices, generic-cli injection
   checks.
 - **alexa-skill:** verifier behavior, every request and intent fixture in all four
-  locales, agent parsing, progressive responses, PIN confirmation, and
-  skill-package structure.
+  locales, device-id forwarding, agent parsing, progressive responses, PIN
+  confirmation, and skill-package structure.
 - **bridge-server:** Fastify `inject()` tests for health, Alexa, admin, approvals,
-  bearer auth, and listener lifecycle.
+  device inspection, bearer auth, and listener lifecycle.
 - **cli:** command tree and binaries, guided setup and resume, typed config
-  commands, redaction, plans/backups/conflicts, setup-state persistence, and
-  English next steps.
+  commands, `aata echo` with a fake `alexacli`, outbound doctor checks, Echo
+  onboarding and auto-bind, redaction, plans/backups/conflicts, setup-state
+  persistence, and English next steps.
 
 `packages/*/tsconfig.json` covers `src/` only, so `pnpm typecheck` does not
 typecheck test files; Vitest transpiles them without typechecking.
@@ -421,17 +559,17 @@ Current limitations:
 - Configuration changes do not hot-reload a running daemon; restart `aata start`.
 - Pairing requires manual Alexa Developer Console steps. AATA never automates
   changes in your Amazon account.
-- Phase 3 and Phase 4 features are not implemented: outbound notifications,
-  `alexa-mcp`, Relay/OAuth, and Docker packaging.
+- Echo notifications and reverse control require a separately installed
+  `alexacli` and an authenticated Amazon session; `aata setup` can assist but
+  never bundles the binary or automates account changes in `--yes` mode.
+- `alexa-mcp`, Relay/OAuth, and Docker packaging are not implemented.
 - `skill.json` keeps the `https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa` placeholder
   until setup receives an endpoint.
 
 Roadmap:
 
-- **Phase 3:** outbound notifications (Telegram / ntfy) and reverse
-  `Agent → Alexa` control through `alexa-mcp`.
 - **Phase 4:** optional Relay plus OAuth 2.0 account linking for a universal
-  Alexa skill.
+  Alexa skill, and an optional `alexa-mcp` wrapper.
 - **Packaging:** Docker image for VPS deployments.
 
 ---

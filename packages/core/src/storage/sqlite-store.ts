@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS pin_attempts (
 );
 `
 
+const SCHEMA_V3 = `
+ALTER TABLE jobs ADD COLUMN device_id TEXT;
+ALTER TABLE jobs ADD COLUMN locale TEXT;
+ALTER TABLE user_context ADD COLUMN last_device_id TEXT;
+`
+
 export interface ListJobsOptions {
   limit?: number
   status?: JobStatus
@@ -116,6 +122,13 @@ export interface UserContextPatch {
   activeAgentId?: string | null
   activeWorkspaceId?: string | null
   lastJobId?: string | null
+  lastDeviceId?: string | null
+}
+
+export interface LastObservedDevice {
+  userId: string
+  deviceId: string
+  updatedAt: string
 }
 
 export interface StoreOptions {
@@ -139,6 +152,8 @@ function rowToJob(row: Record<string, unknown>): JobRecord {
     agentId: String(row['agent_id']),
     workspaceId: text(row['workspace_id']),
     externalSessionId: text(row['external_session_id']),
+    deviceId: text(row['device_id']),
+    locale: text(row['locale']),
     prompt: String(row['prompt']),
     securityMode: String(row['security_mode']) as SecurityMode,
     status: String(row['status']) as JobStatus,
@@ -227,6 +242,18 @@ export class SqliteStore {
           )
           .run(2, this.now())
       }
+
+      const v3 = this.db
+        .prepare('SELECT version FROM schema_migrations WHERE version = 3')
+        .get()
+      if (v3 === undefined) {
+        this.db.exec(SCHEMA_V3)
+        this.db
+          .prepare(
+            'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+          )
+          .run(3, this.now())
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -272,11 +299,11 @@ export class SqliteStore {
     this.db
       .prepare(
         `INSERT INTO jobs (
-           id, user_id, agent_id, workspace_id, external_session_id, prompt,
-           security_mode, status, progress_summary, last_tool_name, tool_call_count,
+           id, user_id, agent_id, workspace_id, external_session_id, device_id, locale,
+           prompt, security_mode, status, progress_summary, last_tool_name, tool_call_count,
            raw_result, spoken_result, error_code, error_message, created_at, updated_at,
            completed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -284,6 +311,8 @@ export class SqliteStore {
         job.agentId,
         job.workspaceId,
         job.externalSessionId,
+        job.deviceId ?? null,
+        job.locale ?? null,
         job.prompt,
         job.securityMode,
         job.status,
@@ -526,6 +555,31 @@ export class SqliteStore {
       activeAgentId: text(row['active_agent_id']),
       activeWorkspaceId: text(row['active_workspace_id']),
       lastJobId: text(row['last_job_id']),
+      lastDeviceId: text(row['last_device_id']),
+      updatedAt: String(row['updated_at']),
+    }
+  }
+
+  /**
+   * Returns the most recently updated user context with an observed ASK
+   * device id. Used by the loopback device endpoint and `aata echo bind`.
+   */
+  getLastObservedDevice(): LastObservedDevice | null {
+    const row = this.db
+      .prepare(
+        `SELECT user_id, last_device_id, updated_at
+           FROM user_context
+          WHERE last_device_id IS NOT NULL AND last_device_id <> ''
+          ORDER BY updated_at DESC, rowid DESC
+          LIMIT 1`,
+      )
+      .get()
+    if (row === undefined) {
+      return null
+    }
+    return {
+      userId: String(row['user_id']),
+      deviceId: String(row['last_device_id']),
       updatedAt: String(row['updated_at']),
     }
   }
@@ -548,17 +602,29 @@ export class SqliteStore {
       patch.lastJobId !== undefined
         ? patch.lastJobId
         : (current?.lastJobId ?? null)
+    const lastDeviceId =
+      patch.lastDeviceId !== undefined
+        ? patch.lastDeviceId
+        : (current?.lastDeviceId ?? null)
     this.db
       .prepare(
-        `INSERT INTO user_context (user_id, active_agent_id, active_workspace_id, last_job_id, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO user_context (user_id, active_agent_id, active_workspace_id, last_job_id, last_device_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id)
          DO UPDATE SET active_agent_id = excluded.active_agent_id,
                        active_workspace_id = excluded.active_workspace_id,
                        last_job_id = excluded.last_job_id,
+                       last_device_id = excluded.last_device_id,
                        updated_at = excluded.updated_at`,
       )
-      .run(userId, activeAgentId, activeWorkspaceId, lastJobId, this.now())
+      .run(
+        userId,
+        activeAgentId,
+        activeWorkspaceId,
+        lastJobId,
+        lastDeviceId,
+        this.now(),
+      )
   }
 
   /**

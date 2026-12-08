@@ -43,4 +43,16 @@ describe('publish metadata', () => {
       'skill-package',
     ])
   })
+
+  it('keeps the duplicated alexacli test fixture byte-identical', () => {
+    const cliFixture = readFileSync(
+      new URL('./fixtures/alexacli-mock.mjs', import.meta.url),
+      'utf8',
+    )
+    const coreFixture = readFileSync(
+      new URL('../../core/test/fixtures/alexacli-mock.mjs', import.meta.url),
+      'utf8',
+    )
+    expect(cliFixture).toBe(coreFixture)
+  })
 })

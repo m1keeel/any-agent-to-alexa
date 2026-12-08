@@ -6,7 +6,10 @@ import {
 } from '@any-agent-alexa/core'
 import { createBridgeRuntime } from '../src/index.js'
 
-function makeConfig(driverConfig: Record<string, unknown> = {}): BridgeConfig {
+function makeConfig(
+  driverConfig: Record<string, unknown> = {},
+  options: { outboundAlexa?: boolean; webhook?: boolean } = {},
+): BridgeConfig {
   return parseConfig(
     {
       version: 1,
@@ -19,6 +22,23 @@ function makeConfig(driverConfig: Record<string, unknown> = {}): BridgeConfig {
       },
       storage: { dbPath: ':memory:' },
       defaults: { agentId: 'claude', securityMode: 'read-only' },
+      ...(options.outboundAlexa === true
+        ? { outbound: { alexa: { enabled: true, mode: 'announce' } } }
+        : {}),
+      ...(options.webhook === true
+        ? {
+            notifications: {
+              enabled: true,
+              channels: [
+                {
+                  id: 'hook',
+                  type: 'webhook',
+                  url: 'https://example.test/hook',
+                },
+              ],
+            },
+          }
+        : {}),
       agents: {
         claude: {
           driver: 'generic-cli',
@@ -50,6 +70,33 @@ describe('createBridgeRuntime', () => {
       expect(runtime.jobManager).toBeDefined()
       expect(typeof runtime.skill.invoke).toBe('function')
       expect(typeof runtime.verifier.verify).toBe('function')
+      expect(runtime.outboundAlexa).toBeNull()
+      expect(runtime.notificationDispatcher).toBeNull()
+    } finally {
+      await runtime.jobManager.shutdown()
+      runtime.store.close()
+    }
+  })
+
+  it('wires the alexacli provider and notification dispatcher when enabled', async () => {
+    const config = makeConfig({}, { outboundAlexa: true, webhook: true })
+    const runtime = createBridgeRuntime(config)
+    try {
+      expect(runtime.outboundAlexa?.kind).toBe('alexacli')
+      expect(runtime.notificationDispatcher).not.toBeNull()
+      expect(runtime.notificationDispatcher?.enabled).toBe(true)
+    } finally {
+      await runtime.jobManager.shutdown()
+      runtime.store.close()
+    }
+  })
+
+  it('supports webhook-only notifications without outbound Alexa', async () => {
+    const config = makeConfig({}, { webhook: true })
+    const runtime = createBridgeRuntime(config)
+    try {
+      expect(runtime.outboundAlexa).toBeNull()
+      expect(runtime.notificationDispatcher).not.toBeNull()
     } finally {
       await runtime.jobManager.shutdown()
       runtime.store.close()

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import {
+  AlexacliOutboundProvider,
   BridgeConfigSchema,
   loadConfig,
   resolveConfigPath,
@@ -207,6 +208,112 @@ async function checkDatabase(config: BridgeConfig): Promise<DoctorCheck> {
   }
 }
 
+async function checkOutbound(config: BridgeConfig): Promise<DoctorCheck[]> {
+  const checks: DoctorCheck[] = []
+
+  if (!config.outbound.alexa.enabled) {
+    checks.push({
+      name: 'outbound:alexa',
+      status: 'pass',
+      detail: 'outbound.alexa is disabled',
+    })
+  } else {
+    const provider = new AlexacliOutboundProvider({
+      binary: config.outbound.alexa.binary,
+      timeoutMs: config.outbound.alexa.timeoutMs,
+    })
+    const health = await provider.healthcheck()
+    checks.push({
+      name: 'outbound:alexacli',
+      status: health.ok ? 'pass' : 'fail',
+      detail: health.detail ?? (health.ok ? 'healthy' : 'unhealthy'),
+    })
+
+    const defaultDevice = config.outbound.alexa.defaultDevice
+    if (defaultDevice !== undefined) {
+      if (!health.ok) {
+        checks.push({
+          name: 'outbound:default-device',
+          status: 'warn',
+          detail: `Cannot verify defaultDevice "${defaultDevice}" until alexacli authentication succeeds`,
+        })
+      } else {
+        try {
+          const devices = await provider.listDevices()
+          const match = devices.find(
+            (device) =>
+              device.name.toLowerCase() === defaultDevice.toLowerCase(),
+          )
+          checks.push({
+            name: 'outbound:default-device',
+            status: match !== undefined ? 'pass' : 'fail',
+            detail:
+              match !== undefined
+                ? `defaultDevice "${defaultDevice}" matches an Echo device`
+                : `defaultDevice "${defaultDevice}" was not returned by alexacli (${devices
+                    .map((device) => device.name)
+                    .join(', ')}).`,
+          })
+        } catch (error) {
+          checks.push({
+            name: 'outbound:default-device',
+            status: 'fail',
+            detail: `Cannot list Echo devices: ${(error as Error).message}`,
+          })
+        }
+      }
+    }
+  }
+
+  if (!config.notifications.enabled) {
+    checks.push({
+      name: 'notifications',
+      status: 'pass',
+      detail: 'notifications are disabled',
+    })
+    return checks
+  }
+
+  const enabledChannels = config.notifications.channels.filter(
+    (channel) => channel.enabled,
+  )
+  if (enabledChannels.length === 0) {
+    checks.push({
+      name: 'notifications:channels',
+      status: 'warn',
+      detail: 'notifications.enabled is true but no channel is enabled',
+    })
+  } else {
+    checks.push({
+      name: 'notifications:channels',
+      status: 'pass',
+      detail: `${String(enabledChannels.length)} enabled notification channel(s)`,
+    })
+  }
+
+  for (const channel of enabledChannels) {
+    if (channel.type !== 'webhook') {
+      continue
+    }
+    let url: URL
+    try {
+      url = new URL(channel.url)
+    } catch {
+      continue
+    }
+    if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) {
+      checks.push({
+        name: `notifications:webhook:${channel.id}`,
+        status: 'warn',
+        detail:
+          'Webhook uses plain http:// to a non-loopback host; delivery is unencrypted.',
+      })
+    }
+  }
+
+  return checks
+}
+
 async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
   const registry = createDefaultRegistry()
   const enabledAgents = Object.entries(config.agents).filter(
@@ -347,6 +454,8 @@ export async function diagnose(
       'security:local-api-loopback',
       'security:confirm-write',
       'sqlite',
+      'outbound:alexa',
+      'notifications',
       'drivers',
     ]) {
       checks.push({
@@ -358,6 +467,7 @@ export async function diagnose(
   } else {
     checks.push(...checkSecurity(config))
     checks.push(await checkDatabase(config))
+    checks.push(...(await checkOutbound(config)))
     checks.push(...(await checkDrivers(config)))
   }
 

@@ -1,0 +1,440 @@
+import { spawn } from 'node:child_process'
+import type { HealthcheckResult } from '../contracts/index.js'
+import type {
+  AlexaOutboundProvider,
+  EchoAskResult,
+  EchoCommandOptions,
+  EchoDevice,
+  EchoSpeakOptions,
+} from './contracts.js'
+
+export type AlexacliErrorCode =
+  | 'ALEXACLI_NOT_FOUND'
+  | 'ALEXACLI_AUTH_EXPIRED'
+  | 'ALEXACLI_DEVICE_NOT_FOUND'
+  | 'ALEXACLI_TIMEOUT'
+  | 'ALEXACLI_INVALID_ARGUMENT'
+  | 'ALEXACLI_INVALID_OUTPUT'
+  | 'ALEXACLI_FAILED'
+
+export class AlexacliProviderError extends Error {
+  readonly code: AlexacliErrorCode
+
+  constructor(code: AlexacliErrorCode, message: string) {
+    super(message)
+    this.name = 'AlexacliProviderError'
+    this.code = code
+  }
+}
+
+export interface AlexacliProviderOptions {
+  binary?: string
+  timeoutMs?: number
+  env?: NodeJS.ProcessEnv
+}
+
+interface RunResult {
+  stdout: string
+  stderr: string
+  exitCode: number
+}
+
+const MAX_BUFFER_BYTES = 1024 * 1024
+
+function appendCapped(current: string, chunk: Buffer): string {
+  if (current.length >= MAX_BUFFER_BYTES) {
+    return current
+  }
+  const next = current + chunk.toString('utf8')
+  return next.length > MAX_BUFFER_BYTES ? next.slice(0, MAX_BUFFER_BYTES) : next
+}
+
+function scrubSecrets(value: string): string {
+  return value
+    .replace(/authorization\s*:\s*\S+/gi, 'authorization: [redacted]')
+    .replace(/\bbearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(
+      /\b(token|cookie|refresh_token|access_token|password|secret)\s*[=:]\s*\S+/gi,
+      '$1=[redacted]',
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function looksLikeAuthFailure(value: string): boolean {
+  return /\b(auth|authentication|authenticate|cookie|token|session|login|sign[- ]?in|2fa|otp)\b/i.test(
+    value,
+  )
+}
+
+function looksLikeDeviceNotFound(value: string): boolean {
+  return /\bdevice\b[^.]{0,80}\b(not found|unknown|no match|does not exist)\b/i.test(
+    value,
+  )
+}
+
+function looksLikeUnknownFlag(value: string): boolean {
+  return /(unknown|unrecognized|invalid)\s+(flag|option)|flag provided but not defined|usage:/i.test(
+    value,
+  )
+}
+
+function parseJsonOutput(stdout: string): unknown {
+  const trimmed = stdout.trim()
+  if (trimmed === '') {
+    return undefined
+  }
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    const lines = trimmed.split(/\r?\n/)
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]?.trim() ?? ''
+      if (line === '') {
+        continue
+      }
+      try {
+        return JSON.parse(line)
+      } catch {
+        // Try the previous line.
+      }
+    }
+    return undefined
+  }
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function stringField(
+  item: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
+  for (const key of keys) {
+    const value = item[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim()
+    }
+  }
+  return undefined
+}
+
+function booleanField(
+  item: Record<string, unknown>,
+  keys: readonly string[],
+): boolean | undefined {
+  for (const key of keys) {
+    const value = item[key]
+    if (typeof value === 'boolean') {
+      return value
+    }
+  }
+  return undefined
+}
+
+function parseDevices(payload: unknown): EchoDevice[] {
+  const candidates = Array.isArray(payload)
+    ? payload
+    : Array.isArray(record(payload)['devices'])
+      ? (record(payload)['devices'] as unknown[])
+      : []
+  const devices: EchoDevice[] = []
+  for (const candidate of candidates) {
+    const item = record(candidate)
+    const name = stringField(item, [
+      'name',
+      'deviceName',
+      'friendlyName',
+      'accountName',
+      'displayName',
+    ])
+    if (name === undefined) {
+      continue
+    }
+    const serialNumber = stringField(item, [
+      'serialNumber',
+      'serial',
+      'deviceSerialNumber',
+      'deviceSerial',
+    ])
+    const deviceType = stringField(item, ['deviceType', 'type'])
+    const online = booleanField(item, ['online', 'isOnline'])
+    devices.push({
+      name,
+      ...(serialNumber !== undefined ? { serialNumber } : {}),
+      ...(deviceType !== undefined ? { deviceType } : {}),
+      ...(online !== undefined ? { online } : {}),
+    })
+  }
+  return devices
+}
+
+function parseAskResponse(payload: unknown): string {
+  const root = record(payload)
+  const nested = record(root['response'])
+  const value = stringField(root, [
+    'responseText',
+    'response',
+    'text',
+    'message',
+  ])
+  if (value !== undefined) {
+    return value
+  }
+  const nestedValue = stringField(nested, ['text', 'responseText', 'message'])
+  if (nestedValue !== undefined) {
+    return nestedValue
+  }
+  return ''
+}
+
+/**
+ * Adapter for `buddyh/alexa-cli`. Every invocation uses an explicit argument
+ * array with `shell: false`, so spoken text and device names are always passed
+ * literally.
+ */
+export class AlexacliOutboundProvider implements AlexaOutboundProvider {
+  readonly kind = 'alexacli'
+  private readonly binary: string
+  private readonly timeoutMs: number
+  private readonly env: NodeJS.ProcessEnv
+
+  constructor(options: AlexacliProviderOptions = {}) {
+    this.binary = options.binary ?? 'alexacli'
+    this.timeoutMs = options.timeoutMs ?? 15000
+    this.env = options.env ?? process.env
+  }
+
+  async healthcheck(): Promise<HealthcheckResult> {
+    let result: RunResult
+    try {
+      result = await this.run(['auth', 'status', '--verify', '--json'])
+    } catch (error) {
+      return {
+        ok: false,
+        detail: (error as Error).message,
+      }
+    }
+
+    const output = `${result.stderr}\n${result.stdout}`.trim()
+    if (result.exitCode !== 0 && looksLikeUnknownFlag(output)) {
+      try {
+        result = await this.run(['auth', 'status', '--verify'])
+      } catch (error) {
+        return {
+          ok: false,
+          detail: (error as Error).message,
+        }
+      }
+    }
+
+    if (result.exitCode === 0) {
+      return { ok: true, detail: 'alexacli authentication is valid' }
+    }
+
+    const normalized = scrubSecrets(`${result.stderr}\n${result.stdout}`)
+    if (looksLikeAuthFailure(normalized)) {
+      return {
+        ok: false,
+        detail: 'alexacli authentication expired; run "alexacli auth"',
+      }
+    }
+    return {
+      ok: false,
+      detail: normalized === '' ? 'alexacli auth status failed' : normalized,
+    }
+  }
+
+  async listDevices(): Promise<EchoDevice[]> {
+    const result = await this.runOrThrow(['devices', '--json'])
+    const payload = parseJsonOutput(result.stdout)
+    if (payload === undefined) {
+      throw new AlexacliProviderError(
+        'ALEXACLI_INVALID_OUTPUT',
+        'alexacli devices --json did not return valid JSON',
+      )
+    }
+    return parseDevices(payload)
+  }
+
+  async speak(options: EchoSpeakOptions): Promise<void> {
+    const text = options.text.trim()
+    if (text === '') {
+      throw new AlexacliProviderError(
+        'ALEXACLI_INVALID_ARGUMENT',
+        'Cannot speak empty text',
+      )
+    }
+    if (options.announce === true) {
+      await this.runOrThrow(['speak', text, '--announce'])
+      return
+    }
+    const device = options.device?.trim()
+    if (device === undefined || device === '') {
+      throw new AlexacliProviderError(
+        'ALEXACLI_INVALID_ARGUMENT',
+        'A device is required unless announce mode is used',
+      )
+    }
+    await this.runOrThrow(['speak', text, '-d', device])
+  }
+
+  async command(options: EchoCommandOptions): Promise<void> {
+    const text = options.text.trim()
+    if (text === '') {
+      throw new AlexacliProviderError(
+        'ALEXACLI_INVALID_ARGUMENT',
+        'Cannot send an empty command',
+      )
+    }
+    const device = options.device?.trim()
+    await this.runOrThrow(
+      device !== undefined && device !== ''
+        ? ['command', text, '-d', device]
+        : ['command', text],
+    )
+  }
+
+  async ask(options: EchoCommandOptions): Promise<EchoAskResult> {
+    const text = options.text.trim()
+    if (text === '') {
+      throw new AlexacliProviderError(
+        'ALEXACLI_INVALID_ARGUMENT',
+        'Cannot ask an empty question',
+      )
+    }
+    const device = options.device?.trim()
+    const args =
+      device !== undefined && device !== ''
+        ? ['ask', text, '-d', device, '--json']
+        : ['ask', text, '--json']
+    const result = await this.runOrThrow(args)
+    const payload = parseJsonOutput(result.stdout)
+    if (payload === undefined) {
+      return { responseText: result.stdout.trim() }
+    }
+    return { responseText: parseAskResponse(payload), raw: payload }
+  }
+
+  private async runOrThrow(args: string[]): Promise<RunResult> {
+    const result = await this.run(args)
+    if (result.exitCode === 0) {
+      return result
+    }
+    const output = scrubSecrets(`${result.stderr}\n${result.stdout}`)
+    if (looksLikeAuthFailure(output)) {
+      throw new AlexacliProviderError(
+        'ALEXACLI_AUTH_EXPIRED',
+        'alexacli authentication expired; run "alexacli auth"',
+      )
+    }
+    if (looksLikeDeviceNotFound(output)) {
+      throw new AlexacliProviderError(
+        'ALEXACLI_DEVICE_NOT_FOUND',
+        output === '' ? 'alexacli could not find that device' : output,
+      )
+    }
+    throw new AlexacliProviderError(
+      'ALEXACLI_FAILED',
+      output === ''
+        ? `alexacli exited with code ${String(result.exitCode)}`
+        : output,
+    )
+  }
+
+  private run(args: string[]): Promise<RunResult> {
+    return new Promise<RunResult>((resolve, reject) => {
+      let child
+      try {
+        child = spawn(this.binary, args, {
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: this.env,
+        })
+      } catch (error) {
+        reject(this.normalizeSpawnError(error))
+        return
+      }
+
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+      let timedOut = false
+
+      const finish = (result: RunResult): void => {
+        if (settled) {
+          return
+        }
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+
+      const fail = (error: Error): void => {
+        if (settled) {
+          return
+        }
+        settled = true
+        clearTimeout(timer)
+        reject(error)
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }, this.timeoutMs)
+      timer.unref?.()
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdout = appendCapped(stdout, chunk)
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr = appendCapped(stderr, chunk)
+      })
+      child.on('error', (error) => {
+        fail(this.normalizeSpawnError(error))
+      })
+      child.on('close', (code, signal) => {
+        if (timedOut) {
+          fail(
+            new AlexacliProviderError(
+              'ALEXACLI_TIMEOUT',
+              `alexacli timed out after ${String(this.timeoutMs)} ms`,
+            ),
+          )
+          return
+        }
+        if (signal !== null) {
+          fail(
+            new AlexacliProviderError(
+              'ALEXACLI_FAILED',
+              `alexacli was terminated by ${signal}`,
+            ),
+          )
+          return
+        }
+        finish({ stdout, stderr, exitCode: code ?? 0 })
+      })
+    })
+  }
+
+  private normalizeSpawnError(error: unknown): Error {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      return new AlexacliProviderError(
+        'ALEXACLI_NOT_FOUND',
+        'alexacli binary not found; install buddyh/alexa-cli or configure outbound.alexa.binary',
+      )
+    }
+    return error instanceof Error
+      ? error
+      : new AlexacliProviderError('ALEXACLI_FAILED', String(error))
+  }
+}
