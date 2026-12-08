@@ -467,6 +467,8 @@ aata echo speak "Tests are green." -d "Office"
 
 ---
 
+## Security Model
+
 - **Fail-closed Alexa auth:** signature plus timestamp verification, exact
   `applicationId`, and a `userId` allowlist. `devBypassSignature` is rejected when
   `NODE_ENV=production`.

@@ -10,7 +10,6 @@ import type {
 export interface WebhookNotificationChannelOptions {
   config: WebhookChannelConfig
   events: readonly NotificationEventType[]
-  logger?: { warn(message: string): void }
   /** Injectable for offline tests. */
   fetchImpl?: typeof fetch
   sleep?: (ms: number) => Promise<void>
@@ -72,7 +71,6 @@ export class WebhookNotificationChannel implements NotificationChannel {
   readonly type = 'webhook' as const
   private readonly config: WebhookChannelConfig
   private readonly events: readonly NotificationEventType[]
-  private readonly logger: { warn(message: string): void } | undefined
   private readonly fetchImpl: typeof fetch
   private readonly sleep: (ms: number) => Promise<void>
   private readonly backoffMs: number
@@ -81,7 +79,6 @@ export class WebhookNotificationChannel implements NotificationChannel {
     this.config = options.config
     this.id = options.config.id
     this.events = options.events
-    this.logger = options.logger
     this.fetchImpl = options.fetchImpl ?? fetch
     this.sleep = options.sleep ?? defaultSleep
     this.backoffMs = options.backoffMs ?? 500
@@ -124,9 +121,6 @@ export class WebhookNotificationChannel implements NotificationChannel {
       }
     }
 
-    this.logger?.warn(
-      `[${this.id}] ${event.event} delivery failed: ${lastReason}`,
-    )
     return this.result('failed', lastReason)
   }
 

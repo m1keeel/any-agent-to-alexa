@@ -74,9 +74,6 @@ export class NotificationDispatcher {
     if (!this.enabled) {
       return
     }
-    if (!this.notifications.events.includes(input.event)) {
-      return
-    }
     const event = this.buildEvent(input)
     const delivery = this.dispatch(event)
     this.pending.add(delivery)
@@ -144,10 +141,12 @@ export class NotificationDispatcher {
   async dispatch(
     event: NotificationEvent,
   ): Promise<NotificationDeliveryResult[]> {
-    if (!this.enabled || !this.notifications.events.includes(event.event)) {
+    if (!this.enabled) {
       return []
     }
 
+    // Channels resolve their own event lists so a per-channel override can
+    // subscribe to events outside the global notifications.events list.
     const results = await Promise.all(
       this.channels.map(
         async (channel): Promise<NotificationDeliveryResult> => {
@@ -188,15 +187,23 @@ export class NotificationDispatcher {
         result.reason !== undefined ? `:${result.reason}` : ''
       }`,
     )
-    this.store.insertAuditLog({
-      userId: event.job.userId,
-      intentName: 'NotificationDispatcher',
-      agentId: event.job.agentId,
-      workspaceId: event.job.workspaceId,
-      jobId: event.job.id,
-      action: 'notification.dispatch',
-      outcome: result.status,
-      detail,
-    })
+    try {
+      this.store.insertAuditLog({
+        userId: event.job.userId,
+        intentName: 'NotificationDispatcher',
+        agentId: event.job.agentId,
+        workspaceId: event.job.workspaceId,
+        jobId: event.job.id,
+        action: 'notification.dispatch',
+        outcome: result.status,
+        detail,
+      })
+    } catch (error) {
+      this.logger?.warn(
+        `[${result.channelId}] notification audit failed: ${sanitizeDetail(
+          (error as Error).message,
+        )}`,
+      )
+    }
   }
 }

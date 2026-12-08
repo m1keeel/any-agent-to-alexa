@@ -201,7 +201,6 @@ export interface EchoNotificationChannelOptions {
   outbound: OutboundAlexaConfig
   notifications: NotificationsConfig
   channel?: AlexaEchoChannelConfig
-  logger?: { warn(message: string): void }
   now?: () => Date
 }
 
@@ -216,7 +215,6 @@ export class EchoNotificationChannel implements NotificationChannel {
   private readonly events: readonly NotificationEventType[]
   private readonly includeResultText: boolean
   private readonly maxSpokenChars: number
-  private readonly logger: { warn(message: string): void } | undefined
   private readonly now: () => Date
 
   constructor(options: EchoNotificationChannelOptions) {
@@ -230,7 +228,6 @@ export class EchoNotificationChannel implements NotificationChannel {
     this.events = channel?.events ?? notifications.events
     this.includeResultText = notifications.includeResultText
     this.maxSpokenChars = notifications.maxSpokenChars
-    this.logger = options.logger
     this.now = options.now ?? (() => new Date())
   }
 
@@ -271,9 +268,6 @@ export class EchoNotificationChannel implements NotificationChannel {
       return this.result('sent')
     } catch (error) {
       const reason = normalize((error as Error).message).slice(0, 200)
-      this.logger?.warn(
-        `[${this.id}] ${event.event} delivery failed: ${reason}`,
-      )
       return this.result('failed', reason)
     }
   }

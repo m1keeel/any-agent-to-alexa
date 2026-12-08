@@ -4,6 +4,7 @@ import {
   NotificationDispatcher,
   type NotificationChannel,
   type NotificationEvent,
+  type NotificationEventType,
 } from '../src/outbound/index.js'
 import { parseConfig, SqliteStore } from '../src/index.js'
 import { baseConfigInput } from './helpers.js'
@@ -64,6 +65,40 @@ function fakeChannel(
     type: 'webhook',
     send,
     ...overrides,
+  }
+}
+
+interface FilteringChannel {
+  channel: NotificationChannel
+  send: ReturnType<typeof vi.fn>
+  delivered: NotificationEvent[]
+}
+
+function filteringChannel(
+  id: string,
+  events: readonly NotificationEventType[],
+): FilteringChannel {
+  const delivered: NotificationEvent[] = []
+  const send = vi.fn(async (event: NotificationEvent) => {
+    if (!events.includes(event.event)) {
+      return {
+        channelId: id,
+        channelType: 'webhook' as const,
+        status: 'skipped' as const,
+        reason: 'event_not_enabled',
+      }
+    }
+    delivered.push(event)
+    return {
+      channelId: id,
+      channelType: 'webhook' as const,
+      status: 'sent' as const,
+    }
+  })
+  return {
+    channel: { id, type: 'webhook', send },
+    send,
+    delivered,
   }
 }
 
@@ -159,7 +194,7 @@ describe('NotificationDispatcher', () => {
     })
   })
 
-  it('does nothing when notifications are disabled or the event is filtered', async () => {
+  it('does nothing when notifications are disabled', async () => {
     const disabled = notificationConfig((input) => {
       input['notifications'] = { enabled: false }
     })
@@ -178,24 +213,58 @@ describe('NotificationDispatcher', () => {
     })
     await disabledDispatcher.flush()
     expect(channel.send).not.toHaveBeenCalled()
+  })
 
-    const filtered = notificationConfig((input) => {
-      input['notifications'] = { enabled: true, events: ['job.failed'] }
+  it('lets a channel override subscribe outside the global event list', async () => {
+    const config = notificationConfig((input) => {
+      input['notifications'] = { enabled: true, events: ['job.completed'] }
     })
-    const filteredDispatcher = new NotificationDispatcher({
-      notifications: filtered.notifications,
-      channels: [channel],
+    const override = filteringChannel('override', ['job.failed'])
+    const plain = filteringChannel('plain', config.notifications.events)
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [override.channel, plain.channel],
     })
-    filteredDispatcher.notify({
+
+    dispatcher.notify({
+      event: 'job.failed',
+      job: makeJob({ status: 'failed' }),
+      locale: 'en-US',
+      agentDisplayName: 'Claude',
+      workspaceDisplayName: null,
+      error: { code: 'DRIVER_FAILED', message: 'boom' },
+    })
+    await dispatcher.flush()
+
+    expect(override.delivered.map((event) => event.event)).toEqual([
+      'job.failed',
+    ])
+    expect(plain.delivered).toEqual([])
+  })
+
+  it('delivers a global event to channels without an override', async () => {
+    const config = notificationConfig((input) => {
+      input['notifications'] = { enabled: true, events: ['job.completed'] }
+    })
+    const channel = filteringChannel('plain', config.notifications.events)
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [channel.channel],
+    })
+
+    dispatcher.notify({
       event: 'job.completed',
       job: makeJob(),
       locale: 'en-US',
       agentDisplayName: 'Claude',
       workspaceDisplayName: null,
-      resultText: 'Done',
+      resultText: 'Done.',
     })
-    await filteredDispatcher.flush()
-    expect(channel.send).not.toHaveBeenCalled()
+    await dispatcher.flush()
+
+    expect(channel.delivered.map((event) => event.event)).toEqual([
+      'job.completed',
+    ])
   })
 
   it('records one audit row per channel and isolates channel failures', async () => {
@@ -237,43 +306,75 @@ describe('NotificationDispatcher', () => {
     store.close()
   })
 
-  it('does not audit skipped global events', async () => {
+  it('does not dispatch when notifications are disabled', async () => {
     const config = notificationConfig((input) => {
-      input['notifications'] = { enabled: true, events: ['job.completed'] }
+      input['notifications'] = { enabled: false }
     })
     const store = new SqliteStore(':memory:')
-    const channel = fakeChannel()
+    const channel = filteringChannel('plain', ['job.completed'])
     const dispatcher = new NotificationDispatcher({
       notifications: config.notifications,
-      channels: [channel],
+      channels: [channel.channel],
       store,
     })
-    await dispatcher.dispatch({
-      event: 'job.failed',
-      deliveryId: 'del_x',
-      timestamp: '2026-12-08T17:00:00.000Z',
+    const event = dispatcher.buildEvent({
+      event: 'job.completed',
+      job: makeJob(),
       locale: 'en-US',
-      job: {
-        id: 'job-1',
-        userId: 'user-1',
-        deviceId: null,
-        status: 'failed',
-        agentId: 'claude',
-        agentDisplayName: 'Claude',
-        workspaceId: null,
-        workspaceDisplayName: null,
-        durationMs: 1,
-      },
-      message: {
-        title: 'title',
-        spokenText: 'text',
-        truncated: false,
-      },
-      approval: null,
-      error: null,
+      agentDisplayName: 'Claude',
+      workspaceDisplayName: null,
+      resultText: 'Done.',
     })
+    expect(await dispatcher.dispatch(event)).toEqual([])
     expect(channel.send).not.toHaveBeenCalled()
     expect(store.listAuditLogs()).toHaveLength(0)
     store.close()
+  })
+
+  it('continues dispatching and logging when audit writes fail', async () => {
+    const config = notificationConfig()
+    const logs: string[] = []
+    const store = {
+      insertAuditLog: () => {
+        throw new Error('database closed token=secret-value')
+      },
+    } as unknown as SqliteStore
+    const failing: NotificationChannel = {
+      id: 'broken',
+      type: 'webhook',
+      send: async () => {
+        throw new Error('socket hang up token=secret-value')
+      },
+    }
+    const healthy = filteringChannel('healthy', config.notifications.events)
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [failing, healthy.channel],
+      store,
+      logger: { warn: (message) => logs.push(message) },
+    })
+    const event = dispatcher.buildEvent({
+      event: 'job.completed',
+      job: makeJob(),
+      locale: 'en-US',
+      agentDisplayName: 'Claude',
+      workspaceDisplayName: null,
+      resultText: 'Done.',
+    })
+
+    const results = await dispatcher.dispatch(event)
+
+    expect(results.map((result) => result.status)).toEqual(['failed', 'sent'])
+    expect(healthy.delivered).toHaveLength(1)
+    expect(
+      logs.filter((message) => message.includes('notification audit failed')),
+    ).toHaveLength(2)
+    expect(
+      logs.some(
+        (message) => message.includes('[broken]') && message.includes('failed'),
+      ),
+    ).toBe(true)
+    expect(logs.join(' ')).not.toContain('secret-value')
+    expect(logs.join(' ')).toContain('token=[redacted]')
   })
 })
