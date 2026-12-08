@@ -25,6 +25,8 @@ import type {
   SwitchContextResult,
 } from '../contracts/index.js'
 import { DriverError } from '../errors.js'
+import type { NotificationDispatcher } from '../outbound/dispatcher.js'
+import type { NotificationEventType } from '../outbound/contracts.js'
 import { PolicyEngine, suggestWritableWorkspace } from '../policy/index.js'
 import type { AgentWorkspaceResolver } from '../router/index.js'
 import { extractAgentHint } from '../router/agent-hint.js'
@@ -40,6 +42,8 @@ export interface JobManagerOptions {
   registry: DriverRegistryPort
   policy?: PolicyEngine
   voiceFormatter?: VoiceFormatter
+  /** Outbound notifications for asynchronous job lifecycle events. */
+  notifications?: NotificationDispatcher
 }
 
 interface ActiveRun {
@@ -47,6 +51,8 @@ interface ActiveRun {
   cancelRequested: boolean
   timer: NodeJS.Timeout
   waiters: Set<() => void>
+  /** True once the Alexa turn returned a pending acknowledgement. */
+  notifyOnTerminal: boolean
   /** Clears the timeout and settles the run; safe to call twice. */
   finalize: () => void
 }
@@ -137,6 +143,7 @@ export class JobManager implements BridgeGateway {
   private readonly registry: DriverRegistryPort
   private readonly policy: PolicyEngine
   private readonly voice: VoiceFormatter
+  private readonly notifications: NotificationDispatcher | undefined
   private readonly activeRuns = new Map<string, ActiveRun>()
 
   constructor(options: JobManagerOptions) {
@@ -152,6 +159,7 @@ export class JobManager implements BridgeGateway {
         maxSentences: options.config.voice.maxSentences,
         llmSummarizer: options.config.voice.llmSummarizer,
       })
+    this.notifications = options.notifications
   }
 
   async ask(input: AskBridgeInput): Promise<AskBridgeResult> {
@@ -1056,6 +1064,11 @@ export class JobManager implements BridgeGateway {
         outcome: 'failed',
         detail: `${code}: ${detail}`.slice(0, 500),
       })
+      if (entry.notifyOnTerminal) {
+        this.notifyTerminal(jobId, 'job.failed', {
+          error: { code, message: detail },
+        })
+      }
       rejectHeldApprovals(jobId)
       const active = this.activeRuns.get(jobId)
       if (active !== undefined) {
@@ -1107,6 +1120,12 @@ export class JobManager implements BridgeGateway {
           outcome: 'completed',
           detail: null,
         })
+        if (entry.notifyOnTerminal) {
+          this.notifyTerminal(jobId, 'job.completed', {
+            resultText: spokenResult,
+            rawResult: rawText,
+          })
+        }
         finalize()
       })()
     }
@@ -1210,6 +1229,11 @@ export class JobManager implements BridgeGateway {
             outcome: 'needs_approval',
             detail: event.summary.slice(0, 500),
           })
+          if (entry.notifyOnTerminal) {
+            this.notifyTerminal(jobId, 'job.needs_approval', {
+              approval,
+            })
+          }
           this.notifyWaiters(entry)
           break
         }
@@ -1236,6 +1260,7 @@ export class JobManager implements BridgeGateway {
       cancelRequested: false,
       timer: timeoutTimer,
       waiters: new Set(),
+      notifyOnTerminal: false,
       finalize,
     }
     this.activeRuns.set(jobId, entry)
@@ -1273,7 +1298,7 @@ export class JobManager implements BridgeGateway {
     })()
 
     const waitBudgetMs = params.waitBudgetMs ?? this.config.alexa.syncBudgetMs
-    await this.raceJob(jobId, entry, waitBudgetMs)
+    const waitOutcome = await this.raceJob(jobId, entry, waitBudgetMs)
 
     const base: AskBridgeResult = {
       outcome: 'pending',
@@ -1289,7 +1314,11 @@ export class JobManager implements BridgeGateway {
       base.workspaceDisplayName = params.workspaceDisplayName
     }
 
-    return this.resultFromJob(jobId, locale, agentDisplayName, base)
+    const result = this.resultFromJob(jobId, locale, agentDisplayName, base)
+    if (waitOutcome === 'timeout' && result.outcome === 'pending') {
+      entry.notifyOnTerminal = true
+    }
+    return result
   }
 
   private async waitForActiveJob(
@@ -1299,7 +1328,7 @@ export class JobManager implements BridgeGateway {
     agentDisplayName: string,
     waitBudgetMs: number,
   ): Promise<AskBridgeResult> {
-    await this.raceJob(job.id, entry, waitBudgetMs)
+    const waitOutcome = await this.raceJob(job.id, entry, waitBudgetMs)
     const base: AskBridgeResult = {
       outcome: 'pending',
       jobId: job.id,
@@ -1310,7 +1339,11 @@ export class JobManager implements BridgeGateway {
     if (job.workspaceId !== null) {
       base.workspaceId = job.workspaceId
     }
-    return this.resultFromJob(job.id, locale, agentDisplayName, base)
+    const result = this.resultFromJob(job.id, locale, agentDisplayName, base)
+    if (waitOutcome === 'timeout' && result.outcome === 'pending') {
+      entry.notifyOnTerminal = true
+    }
+    return result
   }
 
   private resultFromJob(
@@ -1415,6 +1448,52 @@ export class JobManager implements BridgeGateway {
       input.onProgress(info)
     } catch {
       // Progressive Response callbacks must never break a turn.
+    }
+  }
+
+  private notifyTerminal(
+    jobId: string,
+    event: NotificationEventType,
+    options: {
+      approval?: PendingApprovalRecord
+      error?: { code: string; message: string }
+      resultText?: string
+      rawResult?: string
+    } = {},
+  ): void {
+    if (this.notifications === undefined) {
+      return
+    }
+    try {
+      const job = this.store.getJob(jobId)
+      if (job === null) {
+        return
+      }
+      const agentDisplayName =
+        this.config.agents[job.agentId]?.displayName ?? job.agentId
+      const workspaceDisplayName =
+        job.workspaceId !== null
+          ? (this.config.workspaces[job.workspaceId]?.displayName ?? null)
+          : null
+      this.notifications.notify({
+        event,
+        job,
+        locale: job.locale ?? this.config.alexa.defaultLocale,
+        agentDisplayName,
+        workspaceDisplayName,
+        ...(options.approval !== undefined
+          ? { approval: options.approval }
+          : {}),
+        ...(options.error !== undefined ? { error: options.error } : {}),
+        ...(options.resultText !== undefined
+          ? { resultText: options.resultText }
+          : {}),
+        ...(options.rawResult !== undefined
+          ? { rawResult: options.rawResult }
+          : {}),
+      })
+    } catch {
+      // Outbound delivery must never affect job state or the Alexa turn.
     }
   }
 

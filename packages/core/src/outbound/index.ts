@@ -1,4 +1,10 @@
 export {
+  AlexacliOutboundProvider,
+  AlexacliProviderError,
+  type AlexacliErrorCode,
+  type AlexacliProviderOptions,
+} from './alexacli-provider.js'
+export {
   type AlexaOutboundProvider,
   type EchoAskResult,
   type EchoCommandOptions,
@@ -11,9 +17,25 @@ export {
   type NotificationEventType,
 } from './contracts.js'
 export {
+  buildNotificationMessage,
+  EchoNotificationChannel,
+  type BuildNotificationMessageInput,
+  type EchoNotificationChannelOptions,
+  type NotificationMessage,
+} from './echo-channel.js'
+export {
+  NotificationDispatcher,
+  type NotificationDispatchInput,
+  type NotificationDispatcherOptions,
+} from './dispatcher.js'
+export {
   isWithinQuietHours,
   minutesInTimeZone,
   parseHhMm,
   quietHoursActive,
   type QuietHoursWindow,
 } from './quiet-hours.js'
+export {
+  WebhookNotificationChannel,
+  type WebhookNotificationChannelOptions,
+} from './webhook-channel.js'
