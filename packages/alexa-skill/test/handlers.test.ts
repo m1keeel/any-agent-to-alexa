@@ -245,9 +245,9 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
           locale,
         }),
       )
-      expect(
-        (spies.ask.mock.calls[0]?.[0] as AskBridgeInput).query,
-      ).not.toContain('Claude')
+      const firstCall = spies.ask.mock.calls[0]?.[0] as
+        AskBridgeInput | undefined
+      expect(firstCall?.query).not.toContain('Claude')
     })
 
     it('forwards the requesting Echo device id', async () => {
