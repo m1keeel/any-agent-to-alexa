@@ -29,7 +29,7 @@ export function tempDir(): string {
 }
 
 export function stubSelect(
-  value: string,
+  value: string | null,
 ): <T extends string>(options: SelectPromptOptions<T>) => T | null {
   return <T extends string>(_options: SelectPromptOptions<T>): T | null =>
     value as T | null

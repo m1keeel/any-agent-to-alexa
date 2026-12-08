@@ -120,13 +120,16 @@ function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
 }
 
 afterEach(async () => {
-  for (const manager of managers.splice(0)) {
-    await manager.shutdown()
+  try {
+    for (const manager of managers.splice(0)) {
+      await manager.shutdown()
+    }
+    for (const store of stores.splice(0)) {
+      store.close()
+    }
+  } finally {
+    vi.useRealTimers()
   }
-  for (const store of stores.splice(0)) {
-    store.close()
-  }
-  vi.useRealTimers()
 })
 
 beforeEach(() => {

@@ -116,13 +116,16 @@ function insertJob(
 }
 
 afterEach(async () => {
-  for (const manager of managers.splice(0)) {
-    await manager.shutdown()
+  try {
+    for (const manager of managers.splice(0)) {
+      await manager.shutdown()
+    }
+    for (const store of stores.splice(0)) {
+      store.close()
+    }
+  } finally {
+    vi.useRealTimers()
   }
-  for (const store of stores.splice(0)) {
-    store.close()
-  }
-  vi.useRealTimers()
 })
 
 beforeEach(() => {
@@ -380,7 +383,7 @@ describe('JobManager', () => {
     expect(job?.status).toBe('failed')
     expect(job?.errorCode).toBe('JOB_TIMEOUT')
     expect(cancelCalls).toBeGreaterThan(0)
-  }, 15000)
+  })
 
   it('reports driver errors and localized status', async () => {
     const driver = fakeDriver(async (_input, emit) => {
