@@ -65,6 +65,7 @@ import {
   preflightSkillDeploy,
   resolveSslCertificateType,
   skillUiFor,
+  PLACEHOLDER_ENDPOINT_MESSAGE,
   type SkillAvailabilityCheck,
   type SkillCommandRunner,
   type SkillPublisherFactory,
@@ -454,10 +455,7 @@ function applyEndpointFlag(
     return
   }
   if (isPlaceholderEndpointUrl(endpointUrl)) {
-    throw new ConfigError(
-      'ENDPOINT_INVALID',
-      'Replace the placeholder endpoint with your public HTTPS URL ending in /alexa.',
-    )
+    throw new ConfigError('ENDPOINT_INVALID', PLACEHOLDER_ENDPOINT_MESSAGE)
   }
   const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
   if (!result.success) {

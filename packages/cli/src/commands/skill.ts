@@ -34,6 +34,7 @@ import {
   resolveSslCertificateType,
   resolveVendorForDeploy,
   skillUiFor,
+  PLACEHOLDER_ENDPOINT_MESSAGE,
   type SkillAvailabilityCheck,
   type SkillCommandRunner,
   type SkillPublisherFactory,
@@ -377,8 +378,7 @@ export async function runSkillDeploy(
               configPath: context.paths.configPath,
               error: {
                 code: 'ENDPOINT_REQUIRED',
-                message:
-                  'The endpoint placeholder must be replaced with your public HTTPS URL ending in /alexa.',
+                message: PLACEHOLDER_ENDPOINT_MESSAGE,
               },
             },
             {

@@ -364,7 +364,13 @@ export type EnsureEndpointResult =
   | { ok: false; code: 'ENDPOINT_REQUIRED'; message: string }
   | { ok: false; cancelled: true }
 
+export const PLACEHOLDER_ENDPOINT_MESSAGE =
+  'Replace the placeholder endpoint with your public HTTPS URL ending in /alexa.'
+
 function parseEndpoint(value: string): string | undefined {
+  if (isPlaceholderEndpointUrl(value)) {
+    return undefined
+  }
   const result = AlexaEndpointUrlSchema.safeParse(value.trim())
   return result.success ? result.data : undefined
 }
@@ -442,6 +448,9 @@ export async function ensureEndpointUrl(
       if (value.trim() === '') {
         return 'The endpoint is required.'
       }
+      if (isPlaceholderEndpointUrl(value)) {
+        return PLACEHOLDER_ENDPOINT_MESSAGE
+      }
       return parseEndpoint(value) === undefined
         ? 'Enter an HTTPS URL ending in /alexa, without credentials, query, or fragment.'
         : undefined
@@ -449,6 +458,13 @@ export async function ensureEndpointUrl(
   })
   if (answer === null) {
     return { ok: false, cancelled: true }
+  }
+  if (isPlaceholderEndpointUrl(answer)) {
+    return {
+      ok: false,
+      code: 'ENDPOINT_REQUIRED',
+      message: PLACEHOLDER_ENDPOINT_MESSAGE,
+    }
   }
   const endpointUrl = parseEndpoint(answer)
   if (endpointUrl === undefined) {

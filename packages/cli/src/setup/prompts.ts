@@ -12,6 +12,7 @@ import {
   type SecurityMode,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
+import { isPlaceholderEndpointUrl } from '@any-agent-alexa/alexa-skill'
 import { LOCALE_CATALOG, localeLabel } from '../catalog/locales.js'
 import {
   AGENT_TEMPLATES,
@@ -26,6 +27,7 @@ import {
 } from '../catalog/agents.js'
 import type { PromptAdapter } from '../ui/clack.js'
 import { cloneRecord, ensureDraftShape, type JsonRecord } from './planner.js'
+import { PLACEHOLDER_ENDPOINT_MESSAGE } from './skill.js'
 import {
   detectTunnelSuggestion,
   type TunnelDetector,
@@ -108,6 +110,9 @@ function validateLocaleInvocation(
 function validateEndpoint(value: string): string | undefined {
   if (value.trim() === '') {
     return undefined
+  }
+  if (isPlaceholderEndpointUrl(value)) {
+    return PLACEHOLDER_ENDPOINT_MESSAGE
   }
   const result = AlexaEndpointUrlSchema.safeParse(value.trim())
   if (result.success) {
@@ -999,7 +1004,18 @@ async function promptEndpoint(
   if (answer.trim() === '') {
     delete alexa['endpointUrl']
   } else {
-    alexa['endpointUrl'] = answer.trim()
+    const result = AlexaEndpointUrlSchema.safeParse(answer.trim())
+    if (isPlaceholderEndpointUrl(answer)) {
+      prompt.log.error(PLACEHOLDER_ENDPOINT_MESSAGE)
+      return false
+    }
+    if (!result.success) {
+      prompt.log.error(
+        result.error.issues[0]?.message ?? 'Invalid endpoint URL.',
+      )
+      return false
+    }
+    alexa['endpointUrl'] = result.data
   }
   draft['alexa'] = alexa
   return true

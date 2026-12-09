@@ -65,6 +65,8 @@ import {
 import { redactSecrets } from '../src/config/redact.js'
 import { ConfigStore } from '../src/config/store.js'
 import { writeJsonResult } from '../src/ui/output.js'
+import type { TextPromptOptions } from '../src/ui/clack.js'
+import { PLACEHOLDER_ENDPOINT_MESSAGE } from '../src/setup/skill.js'
 import {
   captureIo,
   freePort,
@@ -219,9 +221,11 @@ const noTunnel = async () => ({
 
 function setupJourneyPrompt(
   deployAnswer: boolean | null,
-  options: {
+  settings: {
     planAnswer?: boolean
     onConfirm?: (message: string) => void
+    onEndpointPrompt?: (options: TextPromptOptions) => void
+    endpointAnswer?: () => string | null
   } = {},
 ) {
   return scriptedPrompt({
@@ -240,12 +244,16 @@ function setupJourneyPrompt(
         return 'my agent'
       }
       if (options.message.startsWith('Public HTTPS endpoint')) {
+        settings.onEndpointPrompt?.(options)
+        if (settings.endpointAnswer !== undefined) {
+          return settings.endpointAnswer()
+        }
         return options.defaultValue ?? 'https://voice.example.test/alexa'
       }
       return options.defaultValue ?? null
     },
     confirm: (confirmOptions) => {
-      options.onConfirm?.(confirmOptions.message)
+      settings.onConfirm?.(confirmOptions.message)
       if (
         confirmOptions.message.startsWith(
           'Deploy and enable your Alexa skill automatically',
@@ -260,7 +268,7 @@ function setupJourneyPrompt(
         return false
       }
       if (confirmOptions.message.startsWith('Apply these changes')) {
-        return options.planAnswer ?? true
+        return settings.planAnswer ?? true
       }
       if (confirmOptions.message === 'Add a workspace?') {
         return false
@@ -2509,6 +2517,59 @@ describe('setup', () => {
     expect(loadSetupState(join(dir, 'setup.json'))?.draft).toMatchObject({
       alexa: { endpointUrl: 'https://my-mac.tail1234.ts.net/alexa' },
     })
+  })
+
+  it('rejects the placeholder in the interactive setup endpoint validator', async () => {
+    const dir = tempDir()
+    let placeholderError: string | Error | undefined
+    let validError: string | Error | undefined
+    const prompt = setupJourneyPrompt(false, {
+      onEndpointPrompt: (options) => {
+        placeholderError = options.validate?.(
+          SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+        )
+        validError = options.validate?.('https://voice.example.test/alexa')
+      },
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: noTunnel,
+    })
+    expect(code).toBe(0)
+    expect(placeholderError).toBe(PLACEHOLDER_ENDPOINT_MESSAGE)
+    expect(validError).toBeUndefined()
+    expect(loadSetupState(join(dir, 'setup.json'))?.draft).toMatchObject({
+      alexa: { endpointUrl: 'https://voice.example.test/alexa' },
+    })
+  })
+
+  it('does not persist a placeholder returned by the interactive prompt adapter', async () => {
+    const dir = tempDir()
+    const prompt = setupJourneyPrompt(false, {
+      endpointAnswer: () => SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: noTunnel,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'cancelled' })
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
   })
 
   it('shows the Tailscale suggestion inside the setup endpoint prompt', async () => {

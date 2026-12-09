@@ -26,6 +26,10 @@ import {
   makeSetupState,
   serializeSetupState,
 } from '../src/config/setup-state.js'
+import {
+  PLACEHOLDER_ENDPOINT_MESSAGE,
+  ensureEndpointUrl,
+} from '../src/setup/skill.js'
 import type { JsonRecord } from '../src/setup/planner.js'
 import type { CliIo } from '../src/ui/output.js'
 import {
@@ -1097,6 +1101,74 @@ describe('aata skill status', () => {
     expect(code).toBe(1)
     expect(parseJson(capture.out)).toMatchObject({
       error: { code: 'SKILL_APPLICATION_ID_REQUIRED' },
+    })
+  })
+})
+
+describe('endpoint validation', () => {
+  const noTunnel = async () => ({
+    kind: 'none' as const,
+    suggestedSslCertificateType: 'Wildcard' as const,
+    cloudflareFallbackCommand: 'cloudflared tunnel --url http://127.0.0.1:3456',
+    tailscaleFallbackCommand: 'tailscale funnel 3456',
+  })
+
+  it('rejects the placeholder in the interactive validator and accepts a valid endpoint', async () => {
+    let placeholderError: string | Error | undefined
+    let validError: string | Error | undefined
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        placeholderError = options.validate?.(
+          SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+        )
+        validError = options.validate?.('https://voice.example.test/alexa')
+        return 'https://voice.example.test/alexa'
+      },
+    })
+    const result = await ensureEndpointUrl({
+      publicPort: 3456,
+      prompt,
+      interactive: true,
+      yes: false,
+      detectTunnel: noTunnel,
+    })
+    expect(placeholderError).toBe(PLACEHOLDER_ENDPOINT_MESSAGE)
+    expect(validError).toBeUndefined()
+    expect(result).toMatchObject({
+      ok: true,
+      endpointUrl: 'https://voice.example.test/alexa',
+    })
+  })
+
+  it('rejects a placeholder returned by the prompt adapter', async () => {
+    const prompt = scriptedPrompt({
+      text: () => SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+    })
+    const result = await ensureEndpointUrl({
+      publicPort: 3456,
+      prompt,
+      interactive: true,
+      yes: false,
+      detectTunnel: noTunnel,
+    })
+    expect(result).toEqual({
+      ok: false,
+      code: 'ENDPOINT_REQUIRED',
+      message: PLACEHOLDER_ENDPOINT_MESSAGE,
+    })
+  })
+
+  it('accepts a valid non-interactive endpoint', async () => {
+    const result = await ensureEndpointUrl({
+      endpointUrl: 'https://voice.example.test/alexa',
+      publicPort: 3456,
+      prompt: null,
+      interactive: false,
+      yes: true,
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      endpointUrl: 'https://voice.example.test/alexa',
     })
   })
 })
