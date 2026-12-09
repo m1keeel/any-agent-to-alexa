@@ -1,0 +1,721 @@
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  SkillPublisherError,
+  type AlexaSkillPublisher,
+} from '@any-agent-alexa/alexa-skill'
+import {
+  runSkillAuth,
+  runSkillDeploy,
+  runSkillStatus,
+  type SkillDeployCommandOptions,
+} from '../src/commands/skill.js'
+import {
+  loadSetupState,
+  makeSetupState,
+  serializeSetupState,
+} from '../src/config/setup-state.js'
+import type { JsonRecord } from '../src/setup/planner.js'
+import type { CliIo } from '../src/ui/output.js'
+import {
+  captureIo,
+  readConfig,
+  scriptedPrompt,
+  writeCliConfig,
+} from './helpers.js'
+
+const fixture = fileURLToPath(
+  new URL('../../../tests/fixtures/fake-ask.mjs', import.meta.url),
+)
+
+const dirs: string[] = []
+
+function testDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'aata-cli-skill-'))
+  dirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function parseJson(lines: readonly string[]): Record<string, unknown> {
+  return JSON.parse(lines.join('\n')) as Record<string, unknown>
+}
+
+function fakeAskEnv(
+  dir: string,
+  options: {
+    scenario?: string
+    state?: Record<string, unknown>
+  } = {},
+): NodeJS.ProcessEnv {
+  const statePath = join(dir, 'fake-ask-state.json')
+  writeFileSync(statePath, `${JSON.stringify(options.state ?? {}, null, 2)}\n`)
+  const logPath = join(dir, 'fake-ask-log.jsonl')
+  return {
+    ...process.env,
+    AATA_FAKE_ASK_STATE: statePath,
+    AATA_FAKE_ASK_LOG: logPath,
+    ...(options.scenario !== undefined
+      ? { AATA_FAKE_ASK_SCENARIO: options.scenario }
+      : {}),
+  }
+}
+
+function publishingFor(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    provider: 'ask-cli',
+    binary: fixture,
+    profile: 'default',
+    buildPollIntervalMs: 500,
+    buildTimeoutMs: 10_000,
+    ...overrides,
+  }
+}
+
+function askCalls(env: NodeJS.ProcessEnv): Array<{ args: string[] }> {
+  const path = env['AATA_FAKE_ASK_LOG']
+  if (path === undefined || !existsSync(path)) {
+    return []
+  }
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { args: string[] })
+}
+
+function deployOptions(
+  env: NodeJS.ProcessEnv,
+  io: CliIo,
+  options: SkillDeployCommandOptions = {},
+): SkillDeployCommandOptions {
+  let clock = 0
+  return {
+    yes: true,
+    json: true,
+    io,
+    interactive: false,
+    skillEnv: env,
+    skillSleep: async (milliseconds: number) => {
+      clock += milliseconds
+    },
+    skillNow: () => clock,
+    ...options,
+  }
+}
+
+function fakePublisher(
+  overrides: Partial<AlexaSkillPublisher> = {},
+): AlexaSkillPublisher {
+  return {
+    kind: 'fake',
+    healthcheck: async () => ({ ok: true, version: '2.30.0' }),
+    listVendors: async () => [
+      { id: 'VENDOR_1', name: 'Fake Vendor', roles: [] },
+    ],
+    createSkill: async () => ({ skillId: 'amzn1.ask.skill.fake' }),
+    updateManifest: async () => undefined,
+    updateInteractionModel: async () => undefined,
+    getSkillStatus: async () => ({
+      manifest: { status: 'SUCCEEDED', errors: [] },
+      interactionModels: { 'en-US': { status: 'SUCCEEDED', errors: [] } },
+    }),
+    enableForTesting: async () => undefined,
+    getEnablementStatus: async () => true,
+    getManifestSummary: async () => ({
+      endpointUrl: 'https://voice.example.test/alexa',
+      sslCertificateType: 'Wildcard',
+      locales: ['en-US'],
+    }),
+    getInteractionModelInvocationName: async () => 'my agent',
+    ...overrides,
+  }
+}
+
+function setupStateWith(draft: JsonRecord) {
+  return makeSetupState({
+    stage: 'local_ready',
+    draft,
+    allowedUserIds: [],
+  })
+}
+
+function minimalDraft(options: {
+  dir: string
+  endpointUrl?: string
+}): JsonRecord {
+  return {
+    version: 1,
+    server: { host: '127.0.0.1', port: 3456 },
+    localApi: { enabled: true, host: '127.0.0.1', port: 3457 },
+    alexa: {
+      defaultLocale: 'en-US',
+      enabledLocales: ['en-US'],
+      invocationNames: {},
+      ...(options.endpointUrl !== undefined
+        ? { endpointUrl: options.endpointUrl }
+        : {}),
+      publishing: publishingFor(),
+    },
+    storage: { dbPath: join(options.dir, 'bridge.db') },
+    defaults: { securityMode: 'read-only', jobTimeoutMs: 300000 },
+    agents: {
+      claude: {
+        driver: 'generic-cli',
+        displayName: 'Claude',
+        aliases: ['claude'],
+        enabled: true,
+        driverConfig: {
+          command: process.execPath,
+          argsTemplate: ['-e', 'console.log(process.argv[1])', '{{prompt}}'],
+        },
+      },
+    },
+    workspaces: {},
+  }
+}
+
+function writeSetupJson(dir: string, draft: JsonRecord): string {
+  const path = join(dir, 'setup.json')
+  writeFileSync(path, serializeSetupState(setupStateWith(draft)))
+  return path
+}
+
+describe('aata skill auth', () => {
+  it('reports authenticated vendors with a fake ask binary', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, { publishing: publishingFor() })
+    const capture = captureIo()
+    const code = await runSkillAuth({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'ready',
+      data: {
+        profile: 'default',
+        vendors: [{ id: 'VENDOR_1', name: 'Fake Vendor' }],
+      },
+    })
+  })
+
+  it('never installs ask-cli or opens auth in --yes mode', async () => {
+    const dir = testDir()
+    const calls: string[][] = []
+    const capture = captureIo()
+    const code = await runSkillAuth({
+      configPath: join(dir, 'config.json'),
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => false,
+      skillRunCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_NOT_INSTALLED' },
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('confirms install and login before running foreground commands', async () => {
+    const dir = testDir()
+    const calls: string[][] = []
+    let installed = false
+    let vendorCalls = 0
+    const publisher = fakePublisher({
+      listVendors: async () => {
+        vendorCalls += 1
+        if (vendorCalls === 1) {
+          throw new SkillPublisherError(
+            'ASK_AUTH_REQUIRED',
+            'ask-cli authentication expired',
+          )
+        }
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
+    })
+    const capture = captureIo()
+    const code = await runSkillAuth({
+      configPath: join(dir, 'config.json'),
+      io: capture.io,
+      prompt: scriptedPrompt({ confirm: () => true }),
+      interactive: true,
+      noBrowser: true,
+      skillIsAvailable: (binary) => (binary === 'npm' ? true : installed),
+      skillRunCommand: async (command, args) => {
+        calls.push([command, ...args])
+        if (command === 'npm') {
+          installed = true
+        }
+        return 0
+      },
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    expect(calls).toEqual([
+      ['npm', 'install', '-g', 'ask-cli'],
+      ['ask', 'configure', '--profile', 'default', '--no-browser'],
+    ])
+    expect(capture.out.join('\n')).toContain('VENDOR_1')
+  })
+
+  it('reports pending Amazon Developer ToS registration', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'tos-fail' })
+    const configPath = writeCliConfig(dir, { publishing: publishingFor() })
+    const capture = captureIo()
+    const code = await runSkillAuth({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      error: { code: string; message: string }
+    }
+    expect(payload.error.code).toBe('AMAZON_TOS_REQUIRED')
+    expect(payload.error.message).toContain('https://developer.amazon.com/')
+  })
+})
+
+describe('aata skill deploy', () => {
+  it('updates an existing skill and persists config atomically', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Trusted',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      ...deployOptions(env, capture.io, { sslCert: 'Trusted' }),
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      data: Record<string, unknown>
+      backupPaths?: string[]
+    }
+    expect(payload).toMatchObject({
+      status: 'ready',
+      changed: true,
+      data: {
+        mode: 'config',
+        action: 'updated',
+        skillId: 'amzn1.ask.skill.fake',
+        vendorId: 'VENDOR_1',
+        sslCertificateType: 'Trusted',
+        enabledForTesting: true,
+      },
+    })
+    expect(payload.backupPaths?.every((path) => existsSync(path))).toBe(true)
+    const config = readConfig(configPath) as {
+      alexa: {
+        applicationId: string
+        endpointUrl: string
+        sslCertificateType: string
+        publishing: Record<string, unknown>
+      }
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.fake')
+    expect(config.alexa.endpointUrl).toBe('https://voice.example.test/alexa')
+    expect(config.alexa.sslCertificateType).toBe('Trusted')
+    expect(config.alexa.publishing).toMatchObject({
+      profile: 'default',
+      vendorId: 'VENDOR_1',
+      binary: fixture,
+    })
+    const commands = askCalls(env).map((call) => call.args[1])
+    expect(commands).toContain('update-skill-manifest')
+    expect(commands).not.toContain('create-skill-for-vendor')
+    const skillPackage = JSON.parse(
+      readFileSync(join(dir, 'skill-package', 'skill.json'), 'utf8'),
+    ) as {
+      apis: { custom: { endpoint: { sslCertificateType: string } } }
+    }
+    expect(skillPackage.apis.custom.endpoint.sslCertificateType).toBe('Trusted')
+  })
+
+  it('creates a skill from setup.json and advances the setup stage', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    writeSetupJson(
+      dir,
+      minimalDraft({
+        dir,
+        endpointUrl: 'https://voice.example.test/alexa',
+      }),
+    )
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath: join(dir, 'config.json'),
+      ...deployOptions(env, capture.io),
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: Record<string, unknown>
+      nextSteps: string[]
+    }
+    expect(payload.data).toMatchObject({
+      mode: 'setup',
+      action: 'created',
+      skillId: 'amzn1.ask.skill.fake',
+    })
+    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state?.applicationId).toBe('amzn1.ask.skill.fake')
+    expect(state?.stage).toBe('console_ready')
+    expect(state?.draft).toMatchObject({
+      alexa: {
+        applicationId: 'amzn1.ask.skill.fake',
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        publishing: { profile: 'default', vendorId: 'VENDOR_1' },
+      },
+    })
+    expect(existsSync(join(dir, 'skill-package', 'skill.json'))).toBe(true)
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+  })
+
+  it('prints a plan for --dry-run without SMAPI or disk writes', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const before = readFileSync(configPath, 'utf8')
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      dryRun: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'planned',
+      data: {
+        action: 'update',
+        skillId: 'amzn1.ask.skill.fake',
+        stage: 'development',
+        enableForTesting: true,
+      },
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+    expect(askCalls(env)).toEqual([])
+  })
+
+  it('rejects an invalid endpoint even in --dry-run', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      dryRun: true,
+      endpointUrl: 'http://insecure.example.test/alexa',
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ENDPOINT_REQUIRED' },
+    })
+    expect(askCalls(env)).toEqual([])
+  })
+
+  it('fails closed without an endpoint in non-interactive mode', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      ...deployOptions(env, capture.io, {
+        skillDetectTunnel: async () => ({
+          kind: 'none',
+          suggestedSslCertificateType: 'Wildcard',
+          cloudflareFallbackCommand:
+            'cloudflared tunnel --url http://127.0.0.1:3456',
+          tailscaleFallbackCommand: 'tailscale funnel 3456',
+        }),
+      }),
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ENDPOINT_REQUIRED' },
+    })
+    expect(askCalls(env)).toEqual([])
+  })
+
+  it('never installs ask-cli in --yes mode', async () => {
+    const dir = testDir()
+    const calls: string[][] = []
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      ...deployOptions(process.env, capture.io, {
+        skillIsAvailable: () => false,
+        skillRunCommand: async (command, args) => {
+          calls.push([command, ...args])
+          return 0
+        },
+      }),
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_NOT_INSTALLED' },
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('requires --yes for non-interactive mutation', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'needs_confirmation',
+    })
+    expect(askCalls(env)).toEqual([])
+  })
+
+  it('reports ambiguous vendor IDs with the candidate list', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'multi-vendor' })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      ...deployOptions(env, capture.io),
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      error: { code: string }
+      data: { vendors: Array<{ id: string }> }
+    }
+    expect(payload.error.code).toBe('VENDOR_AMBIGUOUS')
+    expect(payload.data.vendors.map((vendor) => vendor.id)).toEqual([
+      'VENDOR_1',
+      'VENDOR_2',
+    ])
+  })
+})
+
+describe('aata skill status', () => {
+  it('reports an in-sync skill', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        statusPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'ready',
+      data: { inSync: true, enabledForTesting: true, failed: false },
+    })
+  })
+
+  it('exits 1 while builds are still in progress', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        statusPolls: 0,
+        manifestPendingPolls: 5,
+        modelPendingPolls: 5,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      data: {
+        inSync: boolean
+        failed: boolean
+        report: { status: { manifest: { status: string } } }
+      }
+      nextSteps: string[]
+    }
+    expect(payload.data.inSync).toBe(true)
+    expect(payload.data.failed).toBe(false)
+    expect(payload.data.report.status.manifest.status).toBe('IN_PROGRESS')
+    expect(payload.nextSteps.join('\n')).toContain('still building')
+  })
+
+  it('reports drift and exits 1', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        statusPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'other agent' },
+        endpointUrl: 'https://old.example.test/alexa',
+        sslCertificateType: 'Trusted',
+        enabled: false,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      data: { inSync: boolean; report: { drift: Array<{ kind: string }> } }
+      nextSteps: string[]
+    }
+    expect(payload.data.inSync).toBe(false)
+    const kinds = payload.data.report.drift.map((item) => item.kind)
+    expect(kinds).toContain('endpointUrl')
+    expect(kinds).toContain('sslCertificateType')
+    expect(kinds).toContain('extraLocale')
+    expect(kinds).toContain('invocationName')
+    expect(kinds).toContain('enablement')
+    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
+  })
+
+  it('requires an applicationId', async () => {
+    const dir = testDir()
+    const draft = minimalDraft({ dir })
+    writeSetupJson(dir, draft)
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath: join(dir, 'config.json'),
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'SKILL_APPLICATION_ID_REQUIRED' },
+    })
+  })
+})

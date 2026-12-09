@@ -26,6 +26,11 @@ import {
 } from '../catalog/agents.js'
 import type { PromptAdapter } from '../ui/clack.js'
 import { cloneRecord, ensureDraftShape, type JsonRecord } from './planner.js'
+import {
+  detectTunnelSuggestion,
+  type TunnelDetector,
+  type TunnelSuggestion,
+} from './tunnel.js'
 
 export type SetupSection =
   | 'Locales'
@@ -55,6 +60,7 @@ export interface SetupPromptOptions {
   applicationId?: string
   allowedUserIds: readonly string[]
   allowCreateDirectory?: boolean
+  tunnelDetector?: TunnelDetector
 }
 
 export interface SetupPromptResult {
@@ -936,14 +942,54 @@ async function promptInvocations(
 async function promptEndpoint(
   prompt: PromptAdapter,
   draft: JsonRecord,
+  tunnelDetector?: TunnelDetector,
 ): Promise<boolean> {
   const alexa = record(draft['alexa'])
   const current =
     typeof alexa['endpointUrl'] === 'string' ? alexa['endpointUrl'] : ''
+  const server = record(draft['server'])
+  const configuredPort =
+    typeof server['port'] === 'number' ? server['port'] : 3456
+  const detect = tunnelDetector ?? detectTunnelSuggestion
+  let tunnel: TunnelSuggestion | undefined
+  try {
+    tunnel = await detect(configuredPort)
+  } catch {
+    tunnel = undefined
+  }
+  if (tunnel !== undefined) {
+    if (tunnel.kind === 'tailscale') {
+      prompt.note(
+        [
+          `Tailscale MagicDNS: ${tunnel.suggestedEndpointUrl}`,
+          tunnel.funnelActive
+            ? 'Tailscale Funnel is already forwarding to this bridge.'
+            : `Start it with: ${tunnel.startCommand}`,
+          `Cloudflare fallback: ${tunnel.cloudflareFallbackCommand}`,
+        ].join('\n'),
+        'Tunnel suggestion',
+      )
+    } else {
+      prompt.note(
+        [
+          'No Tailscale MagicDNS endpoint was detected.',
+          `Start a tunnel first: ${tunnel.cloudflareFallbackCommand}`,
+          `Tailscale alternative: ${tunnel.tailscaleFallbackCommand}`,
+        ].join('\n'),
+        'Tunnel suggestion',
+      )
+    }
+  }
+  const suggested =
+    current !== ''
+      ? current
+      : tunnel?.kind === 'tailscale'
+        ? tunnel.suggestedEndpointUrl
+        : ''
   const answer = await prompt.text({
     message:
       'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
-    ...(current !== '' ? { defaultValue: current } : {}),
+    ...(suggested !== '' ? { defaultValue: suggested } : {}),
     validate: (value: string) => validateEndpoint(value),
   })
   if (answer === null) {
@@ -1096,7 +1142,10 @@ export async function runSetupPromptJourney(
       cancelled: true,
     }
   }
-  if (sections.includes('Endpoint') && !(await promptEndpoint(prompt, draft))) {
+  if (
+    sections.includes('Endpoint') &&
+    !(await promptEndpoint(prompt, draft, options.tunnelDetector))
+  ) {
     return {
       draft,
       allowedUserIds: [...options.allowedUserIds],

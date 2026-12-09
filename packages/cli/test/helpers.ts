@@ -105,6 +105,8 @@ export interface ConfigOverrides {
   enabledLocales?: string[]
   invocationNames?: Record<string, string>
   endpointUrl?: string
+  sslCertificateType?: string
+  publishing?: Record<string, unknown>
   securityMode?: string
   pin?: string
   driver?: 'generic-cli' | 'http-agent'
@@ -141,6 +143,12 @@ export function writeCliConfig(
         : {}),
       ...(overrides.endpointUrl !== undefined
         ? { endpointUrl: overrides.endpointUrl }
+        : {}),
+      ...(overrides.sslCertificateType !== undefined
+        ? { sslCertificateType: overrides.sslCertificateType }
+        : {}),
+      ...(overrides.publishing !== undefined
+        ? { publishing: overrides.publishing }
         : {}),
     },
     ...(overrides.outboundAlexa !== undefined

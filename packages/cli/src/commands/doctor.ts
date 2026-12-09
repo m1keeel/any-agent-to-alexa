@@ -9,6 +9,10 @@ import {
   type BridgeConfig,
 } from '@any-agent-alexa/core'
 import {
+  AskCliSkillPublisher,
+  SkillPublisherError,
+} from '@any-agent-alexa/alexa-skill'
+import {
   createDefaultRegistry,
   inspectHermesConfig,
   inspectOpenCodeConfig,
@@ -314,6 +318,51 @@ async function checkOutbound(config: BridgeConfig): Promise<DoctorCheck[]> {
   return checks
 }
 
+async function checkSkillPublisher(
+  config: BridgeConfig,
+): Promise<DoctorCheck[]> {
+  if (config.alexa.publishing === undefined) {
+    return []
+  }
+  const publishing = config.alexa.publishing
+  const publisher = new AskCliSkillPublisher({
+    binary: publishing.binary,
+    profile: publishing.profile,
+  })
+  const health = await publisher.healthcheck()
+  if (!health.ok) {
+    return [
+      {
+        name: 'skill:ask-cli',
+        status: 'warn',
+        detail: `ask-cli is not ready: ${health.detail ?? 'healthcheck failed'}`,
+      },
+    ]
+  }
+  try {
+    const vendors = await publisher.listVendors()
+    return [
+      {
+        name: 'skill:ask-cli',
+        status: 'pass',
+        detail: `ask-cli ${health.version ?? 'installed'}, profile "${publishing.profile}", ${String(vendors.length)} vendor(s)`,
+      },
+    ]
+  } catch (error) {
+    const detail =
+      error instanceof SkillPublisherError
+        ? `${error.code}: ${error.message}`
+        : (error as Error).message
+    return [
+      {
+        name: 'skill:ask-cli',
+        status: 'warn',
+        detail,
+      },
+    ]
+  }
+}
+
 async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
   const registry = createDefaultRegistry()
   const enabledAgents = Object.entries(config.agents).filter(
@@ -468,6 +517,7 @@ export async function diagnose(
     checks.push(...checkSecurity(config))
     checks.push(await checkDatabase(config))
     checks.push(...(await checkOutbound(config)))
+    checks.push(...(await checkSkillPublisher(config)))
     checks.push(...(await checkDrivers(config)))
   }
 

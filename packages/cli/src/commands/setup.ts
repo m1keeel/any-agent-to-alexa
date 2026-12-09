@@ -27,6 +27,7 @@ import {
   buildTransactionPlan,
   applyTransaction,
   type ConfigAction,
+  type TransactionResult,
 } from '../config/transaction.js'
 import {
   loadSetupState,
@@ -52,6 +53,14 @@ import {
 import { runSetupPromptJourney } from '../setup/prompts.js'
 import { runPairingFlow } from '../setup/pairing.js'
 import { maybeBindEcho, promptEchoOnboarding } from '../setup/echo.js'
+import {
+  maybeDeploySkillForSetup,
+  resolveSslCertificateType,
+  type SkillAvailabilityCheck,
+  type SkillCommandRunner,
+  type SkillPublisherFactory,
+  type TunnelDetector,
+} from '../setup/skill.js'
 import { diagnose } from '../commands/doctor.js'
 import {
   createCommandContext,
@@ -77,6 +86,8 @@ export interface SetupCommandOptions extends CommandOptions {
   mode?: string
   pin?: string
   endpointUrl?: string
+  sslCert?: string
+  deploySkill?: boolean
   invocation?: string[]
   createDirectory?: boolean
   pairingTimeoutMs?: number
@@ -84,6 +95,14 @@ export interface SetupCommandOptions extends CommandOptions {
   pairingSignatureVerifier?: SignatureVerifierLike
   pairingTimestampVerifier?: TimestampVerifierLike
   onPairingListening?: () => void
+  /** Test/embedding hooks for skill deployment and tunnel detection. */
+  tunnelDetector?: TunnelDetector
+  skillEnv?: NodeJS.ProcessEnv
+  skillIsAvailable?: SkillAvailabilityCheck
+  skillRunCommand?: SkillCommandRunner
+  skillPublisherFactory?: SkillPublisherFactory
+  skillSleep?: (milliseconds: number) => Promise<void>
+  skillNow?: () => number
 }
 
 function record(value: unknown): JsonRecord {
@@ -437,6 +456,18 @@ function applyEndpointFlag(
   draft['alexa'] = alexa
 }
 
+function applySslCertFlag(
+  draft: JsonRecord,
+  sslCert: string | undefined,
+): void {
+  if (sslCert === undefined) {
+    return
+  }
+  const alexa = record(draft['alexa'])
+  alexa['sslCertificateType'] = resolveSslCertificateType(sslCert)
+  draft['alexa'] = alexa
+}
+
 function applyIdentityFlags(
   draft: JsonRecord,
   applicationId: string | undefined,
@@ -713,6 +744,11 @@ function planSummaryLines(
         ? alexa['endpointUrl']
         : 'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa (placeholder)'
     }`,
+    `SSL certificate: ${
+      typeof alexa['sslCertificateType'] === 'string'
+        ? alexa['sslCertificateType']
+        : 'Wildcard'
+    }`,
     `Skill package: ${context.paths.skillPackagePath} (${String(packageFiles.size)} JSON files)`,
     `Directories to create: ${
       directoriesToCreate.length > 0 ? directoriesToCreate.join(', ') : '(none)'
@@ -916,6 +952,13 @@ async function persistSetupState(
     requireConfirmation: boolean
     stage?: SetupStage
     directoriesToCreate?: string[]
+    afterPersisted?: (input: {
+      draft: JsonRecord
+      applicationId?: string
+      userIds: readonly string[]
+      state: SetupState
+      applied: TransactionResult
+    }) => Promise<number | undefined>
   },
 ): Promise<number> {
   ensureExplicitLocales(draft)
@@ -981,6 +1024,18 @@ async function persistSetupState(
       json: context.options.json === true,
       nonInteractive: !context.interactive,
     })
+  }
+  if (options.afterPersisted !== undefined) {
+    const after = await options.afterPersisted({
+      draft,
+      ...(applicationId !== undefined ? { applicationId } : {}),
+      userIds,
+      state,
+      applied,
+    })
+    if (after !== undefined) {
+      return after
+    }
   }
   const instructions = [
     ...initialConsoleInstructions(settings, context.paths.skillPackagePath),
@@ -1130,6 +1185,7 @@ export async function runSetup(
     }
     applyInvocationFlags(draft, options.invocation)
     applyEndpointFlag(draft, options.endpointUrl)
+    applySslCertFlag(draft, options.sslCert)
 
     let identity = applyIdentityFlags(
       draft,
@@ -1149,6 +1205,9 @@ export async function runSetup(
           : {}),
         allowedUserIds: identity.allowedUserIds,
         allowCreateDirectory: options.createDirectory === true,
+        ...(options.tunnelDetector !== undefined
+          ? { tunnelDetector: options.tunnelDetector }
+          : {}),
       })
       if (journey.cancelled) {
         return setupResult(context, 'cancelled', [], {
@@ -1240,6 +1299,120 @@ export async function runSetup(
       {
         requireConfirmation: true,
         directoriesToCreate: directoriesToCreateForPlan,
+        afterPersisted: async ({
+          draft: currentDraft,
+          applicationId: currentApplicationId,
+          state,
+          applied,
+        }) => {
+          const outcome = await maybeDeploySkillForSetup({
+            paths: context.paths,
+            store: context.store,
+            io: context.io,
+            prompt: context.prompt,
+            interactive: context.interactive,
+            yes: context.options.yes === true,
+            json: context.options.json === true,
+            draft: currentDraft,
+            setupState: state,
+            ...(currentApplicationId !== undefined
+              ? { applicationId: currentApplicationId }
+              : {}),
+            ...(options.endpointUrl !== undefined
+              ? { endpointUrl: options.endpointUrl }
+              : {}),
+            deployRequested: options.deploySkill === true,
+            ...(options.skillEnv !== undefined
+              ? { env: options.skillEnv }
+              : {}),
+            ...(options.skillIsAvailable !== undefined
+              ? { isAvailable: options.skillIsAvailable }
+              : {}),
+            ...(options.skillRunCommand !== undefined
+              ? { runCommand: options.skillRunCommand }
+              : {}),
+            ...(options.skillPublisherFactory !== undefined
+              ? { publisherFactory: options.skillPublisherFactory }
+              : {}),
+            ...(options.tunnelDetector !== undefined
+              ? { detectTunnel: options.tunnelDetector }
+              : {}),
+            ...(options.skillSleep !== undefined
+              ? { sleep: options.skillSleep }
+              : {}),
+            ...(options.skillNow !== undefined
+              ? { now: options.skillNow }
+              : {}),
+          })
+          if (outcome.kind === 'skipped') {
+            return undefined
+          }
+          if (outcome.kind === 'deployed') {
+            const port = Number(record(draft['server'])['port'] ?? 3456)
+            return setupResult(
+              context,
+              'needs_alexa_setup',
+              [...applied.actions, ...outcome.actions],
+              {
+                changed: applied.changed || outcome.actions.length > 0,
+                skillPackagePath:
+                  outcome.skillPackagePath ?? context.paths.skillPackagePath,
+                backupPaths: [...applied.backupPaths, ...outcome.backupPaths],
+                nextSteps: [
+                  `Alexa skill ${outcome.result.skillId} is deployed and enabled for testing.`,
+                  `Endpoint: ${outcome.result.endpointUrl}`,
+                  '',
+                  'Next steps:',
+                  `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
+                  '2. Run: aata setup --resume',
+                ],
+              },
+            )
+          }
+          if (outcome.kind === 'failed' && outcome.failClosed) {
+            return emitResult(
+              context.io,
+              {
+                status: 'error',
+                actions: applied.actions,
+                changed: applied.changed,
+                configPath: context.paths.configPath,
+                error: { code: outcome.code, message: outcome.message },
+              },
+              {
+                json: context.options.json === true,
+                nonInteractive: true,
+              },
+            )
+          }
+          const warning =
+            outcome.kind === 'failed'
+              ? [
+                  `Warning: automatic skill deployment did not finish: ${outcome.message}`,
+                  '',
+                ]
+              : []
+          const fallbackNote =
+            outcome.kind === 'declined'
+              ? [
+                  "You can run 'aata skill deploy' later to automate the manual steps.",
+                ]
+              : []
+          return setupResult(context, 'needs_alexa_setup', applied.actions, {
+            changed: applied.changed,
+            skillPackagePath: context.paths.skillPackagePath,
+            backupPaths: applied.backupPaths,
+            nextSteps: [
+              ...warning,
+              ...initialConsoleInstructions(
+                rawSettings(currentDraft),
+                context.paths.skillPackagePath,
+              ),
+              ...fallbackNote,
+              'When you finish the Alexa Developer Console steps, run: aata setup --resume',
+            ],
+          })
+        },
       },
     )
   } catch (error) {

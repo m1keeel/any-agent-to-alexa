@@ -20,6 +20,7 @@ describe('AATA CLI program', () => {
       'invocation',
       'config',
       'echo',
+      'skill',
     ])
     expect(program.commands.some((command) => command.name() === 'init')).toBe(
       false,
@@ -61,6 +62,8 @@ describe('AATA CLI program', () => {
         '--mode',
         '--pin',
         '--endpoint-url',
+        '--ssl-cert',
+        '--deploy-skill',
         '--invocation',
       ]),
     )
@@ -72,6 +75,25 @@ describe('AATA CLI program', () => {
       'ask',
       'bind',
     ])
+    const skill = program.commands.find((command) => command.name() === 'skill')
+    expect(skill?.commands.map((command) => command.name())).toEqual([
+      'auth',
+      'deploy',
+      'status',
+    ])
+    const deploy = skill?.commands.find(
+      (command) => command.name() === 'deploy',
+    )
+    expect(deploy?.options.map((option) => option.long)).toEqual(
+      expect.arrayContaining([
+        '--endpoint-url',
+        '--ssl-cert',
+        '--vendor-id',
+        '--skill-id',
+        '--profile',
+        '--binary',
+      ]),
+    )
   })
 
   it('publishes aata and aata-agents bins only', () => {

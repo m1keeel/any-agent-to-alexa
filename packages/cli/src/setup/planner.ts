@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import {
   enabledLocalesOf,
+  type AlexaSslCertificateType,
   type BridgeConfig,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
@@ -83,12 +84,16 @@ export function rawSettings(raw: JsonRecord): SkillPackageSettings {
       invocationNames[locale as SupportedLocale] = value
     }
   }
+  const sslCertificateType = alexa['sslCertificateType']
   return {
     enabledLocales,
     defaultLocale,
     invocationNames,
     ...(typeof alexa['endpointUrl'] === 'string' && alexa['endpointUrl'] !== ''
       ? { endpointUrl: alexa['endpointUrl'] }
+      : {}),
+    ...(typeof sslCertificateType === 'string'
+      ? { sslCertificateType: sslCertificateType as AlexaSslCertificateType }
       : {}),
   }
 }
@@ -107,6 +112,7 @@ export function settingsFromConfig(config: BridgeConfig): SkillPackageSettings {
     ...(config.alexa.endpointUrl !== undefined
       ? { endpointUrl: config.alexa.endpointUrl }
       : {}),
+    sslCertificateType: config.alexa.sslCertificateType,
   }
 }
 
