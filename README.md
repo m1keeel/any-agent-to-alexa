@@ -171,7 +171,8 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 - **HTTP server:** Fastify 5 with Pino structured logging and two isolated
   listeners.
 - **Alexa:** `ask-sdk-core` plus `ask-sdk-express-adapter` signature and timestamp
-  verification; ASK CLI v2 `skill-package/`.
+  verification; ASK CLI v2 `skill-package/` projection and opt-in `ask-cli`
+  deployment.
 - **Validation:** Zod for the bridge config and every driver config.
 - **Persistence:** built-in `node:sqlite` (`DatabaseSync`, WAL, prepared
   statements).
@@ -217,15 +218,42 @@ The recommended path is the reviewed, English-only guided setup:
 npx aata-agents setup
 ```
 
-AATA writes local configuration and generates an AATA-managed `skill-package/`,
-then prints the manual Alexa Developer Console steps. It does **not** change your
-Amazon account.
+AATA writes local configuration and generates an AATA-managed `skill-package/`.
+Interactive setup also offers opt-in automated skill deployment through Amazon's
+official `ask-cli`; declining or failing falls back to the manual Alexa Developer
+Console steps. Non-interactive `--yes` mode never installs binaries, launches
+browser authentication, or calls SMAPI unless `--deploy-skill` is passed.
 
-After completing the console steps and exposing the webhook, finish pairing:
+After completing the console steps (or the automated deploy) and exposing the
+webhook, finish pairing:
 
 ```bash
 npx aata-agents setup --resume
 ```
+
+### Automated skill deployment (opt-in)
+
+AATA can create or update your private `development`-stage Alexa skill through
+Amazon's official ASK CLI v2. Amazon credentials stay inside `ask-cli`; AATA
+never reads, stores, or logs them.
+
+```bash
+# Install ask-cli first: npm install -g ask-cli
+npx aata-agents skill auth       # authenticate and list vendor IDs
+npx aata-agents skill deploy     # create/update models, wait for builds, enable testing
+npx aata-agents skill status     # compare remote state with local settings
+```
+
+`aata setup` can also deploy directly with `--deploy-skill`, and `aata locales` /
+`aata invocation` remind you to run `aata skill deploy` after local changes.
+Tailscale MagicDNS is detected read-only to suggest
+`https://<magicdns>/alexa` and `tailscale funnel <port>`; when Tailscale is not
+active, AATA prints the exact `cloudflared tunnel --url http://127.0.0.1:<port>`
+fallback. AATA never starts or modifies a tunnel.
+
+Only the development stage is managed: no skill deletion, no Store submission,
+and no `live`-stage changes. The manual Alexa Developer Console workflow remains
+fully supported.
 
 During interactive setup, AATA offers optional Echo onboarding: it checks for
 `alexacli`, can install it with Homebrew after confirmation, runs
@@ -254,8 +282,9 @@ npx aata-agents doctor --config ~/.any-agent-alexa/config.json
 ```
 
 `doctor` checks Node and `node:sqlite`, config validity, signature bypass,
-allowlist, loopback admin API, `confirm-write` usage, SQLite writability, and
-driver healthchecks.
+allowlist, loopback admin API, `confirm-write` usage, SQLite writability, driver
+healthchecks, and a non-blocking `ask-cli` readiness check when
+`alexa.publishing` is configured.
 
 ### Start the bridge
 
@@ -285,6 +314,10 @@ https://<your-tailnet-host>/alexa
 Keep `/api/*` private; it can read prompts and results and cancel jobs.
 
 ### Configure the Alexa skill
+
+The manual console workflow is the fallback. To automate steps 2–5, run
+`npx aata-agents skill auth` once and then `npx aata-agents skill deploy` (or
+pass `--deploy-skill` to `aata setup`).
 
 1. Run `aata setup` first; it prints the exact console URL and per-locale paths.
 2. Create a **Custom** skill in the Alexa Developer Console with **Provision your
@@ -522,13 +555,16 @@ Package coverage:
   checks.
 - **alexa-skill:** verifier behavior, every request and intent fixture in all four
   locales, device-id forwarding, agent parsing, progressive responses, PIN
-  confirmation, and skill-package structure.
+  confirmation, skill-package structure including `sslCertificateType`, the
+  `ask-cli` publisher with a fake `ask` binary, deployment polling, and remote
+  drift detection.
 - **bridge-server:** Fastify `inject()` tests for health, Alexa, admin, approvals,
   device inspection, bearer auth, and listener lifecycle.
 - **cli:** command tree and binaries, guided setup and resume, typed config
-  commands, `aata echo` with a fake `alexacli`, outbound doctor checks, Echo
-  onboarding and auto-bind, redaction, plans/backups/conflicts, setup-state
-  persistence, and English next steps.
+  commands, `aata echo` with a fake `alexacli`, `aata skill auth|deploy|status`
+  with a fake `ask` binary, Tailscale/Cloudflare tunnel detection, opt-in setup
+  deployment, outbound doctor checks, Echo onboarding and auto-bind, redaction,
+  plans/backups/conflicts, setup-state persistence, and English next steps.
 
 `pnpm typecheck` runs `tsc -p tsconfig.typecheck.json --noEmit` and covers
 `packages/*/src`, `packages/*/test`, `vitest.config.ts`, and `vitest.setup.ts`.
@@ -558,8 +594,14 @@ maintainer action.
 Current limitations:
 
 - Configuration changes do not hot-reload a running daemon; restart `aata start`.
-- Pairing requires manual Alexa Developer Console steps. AATA never automates
-  changes in your Amazon account.
+- AATA modifies a user's Amazon developer account only on explicit opt-in with
+  confirmation via `ask-cli` (`aata skill deploy` or the opt-in prompt during
+  `aata setup`). Non-interactive `--yes` mode in `aata setup` never installs
+  binaries, launches browser authentication, or calls SMAPI unless
+  `--deploy-skill` is explicitly passed. The manual console workflow remains
+  supported as a fallback.
+- Automated skill deployment manages only the `development` stage: no skill
+  deletion, no Store submission, and no `live`-stage changes.
 - Echo notifications and reverse control require a separately installed
   `alexacli` and an authenticated Amazon session; `aata setup` can assist but
   never bundles the binary or automates account changes in `--yes` mode.

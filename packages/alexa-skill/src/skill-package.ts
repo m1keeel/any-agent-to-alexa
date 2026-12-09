@@ -2,10 +2,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
   AlexaEndpointUrlSchema,
+  AlexaSslCertificateTypeSchema,
   InvocationNamesSchema,
   defaultInvocationName,
   normalizeInvocationName,
   SUPPORTED_LOCALES,
+  type AlexaSslCertificateType,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import { getSkillPackageDir } from './skill-package-path.js'
@@ -13,11 +15,34 @@ import { getSkillPackageDir } from './skill-package-path.js'
 export const SKILL_PACKAGE_ENDPOINT_PLACEHOLDER =
   'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa'
 
+const PLACEHOLDER_ENDPOINT_HOSTNAME = 'REPLACE_WITH_YOUR_TUNNEL_URL'
+
+export function isPlaceholderEndpointUrl(value: string | undefined): boolean {
+  if (value === undefined) {
+    return false
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return false
+  }
+  if (trimmed === SKILL_PACKAGE_ENDPOINT_PLACEHOLDER) {
+    return true
+  }
+  try {
+    return (
+      new URL(trimmed).hostname.toUpperCase() === PLACEHOLDER_ENDPOINT_HOSTNAME
+    )
+  } catch {
+    return false
+  }
+}
+
 export interface SkillPackageSettings {
   enabledLocales: SupportedLocale[]
   defaultLocale: SupportedLocale
   invocationNames: Partial<Record<SupportedLocale, string>>
   endpointUrl?: string
+  sslCertificateType?: AlexaSslCertificateType
 }
 
 export interface SkillPackageProjectionOptions {
@@ -136,6 +161,16 @@ function validateSettings(settings: SkillPackageSettings): void {
     if (!endpointResult.success) {
       throw new Error(
         `Invalid endpointUrl: ${endpointResult.error.issues[0]?.message ?? 'unknown error'}`,
+      )
+    }
+  }
+  if (settings.sslCertificateType !== undefined) {
+    const sslResult = AlexaSslCertificateTypeSchema.safeParse(
+      settings.sslCertificateType,
+    )
+    if (!sslResult.success) {
+      throw new Error(
+        `Invalid sslCertificateType: expected "Wildcard" or "Trusted"`,
       )
     }
   }
@@ -359,12 +394,24 @@ export function validateSkillPackageFiles(
   if (endpoint === null || typeof endpoint['uri'] !== 'string') {
     throw new Error('Generated skill.json is missing apis.custom.endpoint.uri')
   }
+  const sslCertificateType = endpoint['sslCertificateType']
+  if (sslCertificateType !== 'Wildcard' && sslCertificateType !== 'Trusted') {
+    throw new Error(
+      'Generated skill.json apis.custom.endpoint.sslCertificateType must be "Wildcard" or "Trusted"',
+    )
+  }
   if (settings !== undefined) {
     const expectedEndpoint =
       settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
     if (endpoint['uri'] !== expectedEndpoint) {
       throw new Error(
         'Generated skill.json endpoint does not match the requested endpoint',
+      )
+    }
+    const expectedSslCertificateType = settings.sslCertificateType ?? 'Wildcard'
+    if (sslCertificateType !== expectedSslCertificateType) {
+      throw new Error(
+        'Generated skill.json sslCertificateType does not match the requested certificate type',
       )
     }
   }
@@ -461,6 +508,7 @@ export function buildSkillPackageFiles(
     throw new Error('skill.json template is missing apis.custom.endpoint')
   }
   endpoint['uri'] = settings.endpointUrl ?? SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
+  endpoint['sslCertificateType'] = settings.sslCertificateType ?? 'Wildcard'
 
   const files = new Map<string, string>()
   files.set('skill.json', `${JSON.stringify(manifestCopy, null, 2)}\n`)

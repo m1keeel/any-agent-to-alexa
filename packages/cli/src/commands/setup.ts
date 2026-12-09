@@ -17,9 +17,12 @@ import {
   createDefaultRegistry,
   isExecutableAvailable,
 } from '@any-agent-alexa/drivers'
-import type {
-  SignatureVerifierLike,
-  TimestampVerifierLike,
+import {
+  SkillPublisherError,
+  isPlaceholderEndpointUrl,
+  type DeploySkillResult,
+  type SignatureVerifierLike,
+  type TimestampVerifierLike,
 } from '@any-agent-alexa/alexa-skill'
 import { agentTemplateFor, isAgentKind } from '../catalog/agents.js'
 import { isSupportedLocale } from '../catalog/locales.js'
@@ -27,6 +30,7 @@ import {
   buildTransactionPlan,
   applyTransaction,
   type ConfigAction,
+  type TransactionResult,
 } from '../config/transaction.js'
 import {
   loadSetupState,
@@ -52,6 +56,21 @@ import {
 import { runSetupPromptJourney } from '../setup/prompts.js'
 import { runPairingFlow } from '../setup/pairing.js'
 import { maybeBindEcho, promptEchoOnboarding } from '../setup/echo.js'
+import {
+  applyDeployResultToRaw,
+  ensureEndpointUrl,
+  executeSkillDeploy,
+  maybeDeploySkillForSetup,
+  persistSkillDeployment,
+  preflightSkillDeploy,
+  resolveSslCertificateType,
+  skillUiFor,
+  PLACEHOLDER_ENDPOINT_MESSAGE,
+  type SkillAvailabilityCheck,
+  type SkillCommandRunner,
+  type SkillPublisherFactory,
+  type TunnelDetector,
+} from '../setup/skill.js'
 import { diagnose } from '../commands/doctor.js'
 import {
   createCommandContext,
@@ -77,6 +96,8 @@ export interface SetupCommandOptions extends CommandOptions {
   mode?: string
   pin?: string
   endpointUrl?: string
+  sslCert?: string
+  deploySkill?: boolean
   invocation?: string[]
   createDirectory?: boolean
   pairingTimeoutMs?: number
@@ -84,6 +105,14 @@ export interface SetupCommandOptions extends CommandOptions {
   pairingSignatureVerifier?: SignatureVerifierLike
   pairingTimestampVerifier?: TimestampVerifierLike
   onPairingListening?: () => void
+  /** Test/embedding hooks for skill deployment and tunnel detection. */
+  tunnelDetector?: TunnelDetector
+  skillEnv?: NodeJS.ProcessEnv
+  skillIsAvailable?: SkillAvailabilityCheck
+  skillRunCommand?: SkillCommandRunner
+  skillPublisherFactory?: SkillPublisherFactory
+  skillSleep?: (milliseconds: number) => Promise<void>
+  skillNow?: () => number
 }
 
 function record(value: unknown): JsonRecord {
@@ -425,6 +454,9 @@ function applyEndpointFlag(
   if (endpointUrl === undefined) {
     return
   }
+  if (isPlaceholderEndpointUrl(endpointUrl)) {
+    throw new ConfigError('ENDPOINT_INVALID', PLACEHOLDER_ENDPOINT_MESSAGE)
+  }
   const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
   if (!result.success) {
     throw new ConfigError(
@@ -434,6 +466,18 @@ function applyEndpointFlag(
   }
   const alexa = record(draft['alexa'])
   alexa['endpointUrl'] = result.data
+  draft['alexa'] = alexa
+}
+
+function applySslCertFlag(
+  draft: JsonRecord,
+  sslCert: string | undefined,
+): void {
+  if (sslCert === undefined) {
+    return
+  }
+  const alexa = record(draft['alexa'])
+  alexa['sslCertificateType'] = resolveSslCertificateType(sslCert)
   draft['alexa'] = alexa
 }
 
@@ -685,6 +729,7 @@ function planSummaryLines(
   packageFiles: ReadonlyMap<string, string>,
   authMode: 'final' | 'state',
   directoriesToCreate: readonly string[] = [],
+  amazonMode: 'manual' | 'deploy' | 'optional' = 'manual',
 ): string[] {
   const alexa = record(draft['alexa'])
   const enabled = Array.isArray(alexa['enabledLocales'])
@@ -713,6 +758,11 @@ function planSummaryLines(
         ? alexa['endpointUrl']
         : 'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa (placeholder)'
     }`,
+    `SSL certificate: ${
+      typeof alexa['sslCertificateType'] === 'string'
+        ? alexa['sslCertificateType']
+        : 'Wildcard'
+    }`,
     `Skill package: ${context.paths.skillPackagePath} (${String(packageFiles.size)} JSON files)`,
     `Directories to create: ${
       directoriesToCreate.length > 0 ? directoriesToCreate.join(', ') : '(none)'
@@ -720,9 +770,13 @@ function planSummaryLines(
     authMode === 'final'
       ? `Alexa identity: ${applicationId ?? '(missing)'}; ${String(userIds.length)} allowed user(s)`
       : 'Alexa identity: pending manual console setup',
-    authMode === 'final'
-      ? 'Amazon changes: manual'
-      : 'Amazon changes: manual console steps and pairing remain',
+    amazonMode === 'deploy'
+      ? 'Amazon changes: automated development-stage deployment via ask-cli'
+      : amazonMode === 'optional'
+        ? 'Amazon changes: optional ask-cli deployment or manual console steps'
+        : authMode === 'final'
+          ? 'Amazon changes: manual'
+          : 'Amazon changes: manual console steps and pairing remain',
   ]
 }
 
@@ -789,13 +843,37 @@ function setupResult(
   })
 }
 
+function finalizeError(
+  context: CommandContext,
+  options: { deployResult?: DeploySkillResult },
+  error: unknown,
+): number {
+  const result = errorFromUnknown(context.paths, error)
+  if (options.deployResult !== undefined) {
+    result.error = {
+      code: result.error?.code ?? 'SETUP_FINALIZE_FAILED',
+      message: `${result.error?.message ?? 'Setup finalization failed'}. The Alexa skill ${options.deployResult.skillId} was deployed; check the local configuration before retrying.`,
+    }
+  }
+  return emitResult(context.io, result, {
+    json: context.options.json === true,
+    nonInteractive: !context.interactive,
+  })
+}
+
 async function finalizeSetup(
   context: CommandContext,
   draft: JsonRecord,
   applicationId: string,
   userIds: readonly string[],
   existingState: SetupState | null,
-  options: { requireConfirmation: boolean; directoriesToCreate?: string[] },
+  options: {
+    requireConfirmation: boolean
+    directoriesToCreate?: string[]
+    amazonMode?: 'manual' | 'deploy' | 'optional'
+    deployResult?: DeploySkillResult
+    extraNextSteps?: string[]
+  },
 ): Promise<number> {
   ensureExplicitLocales(draft)
   ensureDefaultAgent(draft)
@@ -804,10 +882,7 @@ async function finalizeSetup(
   try {
     config = context.store.validate(finalRaw)
   } catch (error) {
-    return emitResult(context.io, errorFromUnknown(context.paths, error), {
-      json: context.options.json === true,
-      nonInteractive: !context.interactive,
-    })
+    return finalizeError(context, options, error)
   }
   const configText = context.store.serialize(finalRaw)
   const loaded = context.store.load()
@@ -848,6 +923,8 @@ async function finalizeSetup(
     files,
     'final',
     createDirectories,
+    options.amazonMode ??
+      (options.deployResult !== undefined ? 'deploy' : 'manual'),
   )
   const decision = await maybeConfirm(context, planLines, {
     requireConfirmation: options.requireConfirmation,
@@ -875,10 +952,7 @@ async function finalizeSetup(
   try {
     applied = applyTransaction(transaction)
   } catch (error) {
-    return emitResult(context.io, errorFromUnknown(context.paths, error), {
-      json: context.options.json === true,
-      nonInteractive: !context.interactive,
-    })
+    return finalizeError(context, options, error)
   }
 
   // Doctor is advisory during setup: a missing local agent binary must not roll
@@ -886,7 +960,19 @@ async function finalizeSetup(
   // The report is surfaced in `nextSteps`; operational commands (`doctor`,
   // `start`, config transactions) still fail with exit 1 on real failures.
   const doctor = await diagnose({ configPath: context.paths.configPath })
-  const instructions = finalStartInstructions(settings, config.server.port)
+  const deployLines =
+    options.deployResult !== undefined
+      ? [
+          `Alexa skill ${options.deployResult.skillId} is deployed and enabled for testing.`,
+          `Endpoint: ${options.deployResult.endpointUrl}`,
+          '',
+        ]
+      : []
+  const instructions = [
+    ...(options.extraNextSteps ?? []),
+    ...deployLines,
+    ...finalStartInstructions(settings, config.server.port),
+  ]
   const doctorLines = doctor.ok
     ? []
     : [
@@ -916,6 +1002,14 @@ async function persistSetupState(
     requireConfirmation: boolean
     stage?: SetupStage
     directoriesToCreate?: string[]
+    amazonMode?: 'manual' | 'deploy' | 'optional'
+    afterPersisted?: (input: {
+      draft: JsonRecord
+      applicationId?: string
+      userIds: readonly string[]
+      state: SetupState
+      applied: TransactionResult
+    }) => Promise<number | undefined>
   },
 ): Promise<number> {
   ensureExplicitLocales(draft)
@@ -952,6 +1046,7 @@ async function persistSetupState(
     files,
     'state',
     createDirectories,
+    options.amazonMode ?? 'manual',
   )
   const decision = await maybeConfirm(context, planLines, {
     requireConfirmation: options.requireConfirmation,
@@ -981,6 +1076,18 @@ async function persistSetupState(
       json: context.options.json === true,
       nonInteractive: !context.interactive,
     })
+  }
+  if (options.afterPersisted !== undefined) {
+    const after = await options.afterPersisted({
+      draft,
+      ...(applicationId !== undefined ? { applicationId } : {}),
+      userIds,
+      state,
+      applied,
+    })
+    if (after !== undefined) {
+      return after
+    }
   }
   const instructions = [
     ...initialConsoleInstructions(settings, context.paths.skillPackagePath),
@@ -1013,6 +1120,432 @@ async function saveSetupStateOnly(
       : { createDirectories: [context.paths.configDir] }),
   })
   applyTransaction(transaction)
+}
+
+function skillPreflightOptionsForSetup(
+  context: CommandContext,
+  draft: JsonRecord,
+  options: SetupCommandOptions,
+  mode: { interactive: boolean; yes: boolean },
+): Parameters<typeof preflightSkillDeploy>[0] {
+  return {
+    draft,
+    prompt: context.prompt,
+    interactive: mode.interactive,
+    yes: mode.yes,
+    ...(options.endpointUrl !== undefined
+      ? { endpointUrl: options.endpointUrl }
+      : {}),
+    ...(options.skillEnv !== undefined ? { env: options.skillEnv } : {}),
+    ...(options.skillIsAvailable !== undefined
+      ? { isAvailable: options.skillIsAvailable }
+      : {}),
+    ...(options.skillRunCommand !== undefined
+      ? { runCommand: options.skillRunCommand }
+      : {}),
+    ...(options.skillPublisherFactory !== undefined
+      ? { publisherFactory: options.skillPublisherFactory }
+      : {}),
+    ...(options.tunnelDetector !== undefined
+      ? { detectTunnel: options.tunnelDetector }
+      : {}),
+    ui: skillUiFor(context.prompt, context.io, context.options.json === true),
+  }
+}
+
+function setupSkillDeployErrorResult(
+  context: CommandContext,
+  error: unknown,
+): number {
+  const code =
+    error instanceof SkillPublisherError
+      ? error.code
+      : error instanceof ConfigError
+        ? error.code
+        : 'SKILL_DEPLOY_FAILED'
+  return emitResult(
+    context.io,
+    {
+      status: 'error',
+      actions: [],
+      changed: false,
+      configPath: context.paths.configPath,
+      error: { code, message: (error as Error).message },
+      ...(error instanceof SkillPublisherError && error.vendors !== undefined
+        ? { data: { vendors: error.vendors } }
+        : {}),
+    },
+    {
+      json: context.options.json === true,
+      nonInteractive: true,
+    },
+  )
+}
+
+/**
+ * `aata setup --yes --deploy-skill`: fail-closed prerequisites are checked
+ * before any local file is written, so a corrected retry is never blocked by a
+ * partial setup.json.
+ */
+async function runNonInteractiveDeploySetup(
+  context: CommandContext,
+  draft: JsonRecord,
+  applicationId: string | undefined,
+  userIds: readonly string[],
+  existingState: SetupState | null,
+  options: SetupCommandOptions,
+  directoriesToCreate: readonly string[],
+): Promise<number> {
+  const ui = skillUiFor(
+    context.prompt,
+    context.io,
+    context.options.json === true,
+  )
+  const preflight = await preflightSkillDeploy(
+    skillPreflightOptionsForSetup(context, draft, options, {
+      interactive: false,
+      yes: true,
+    }),
+  )
+  if (!preflight.ok) {
+    if ('cancelled' in preflight) {
+      return emitResult(
+        context.io,
+        {
+          status: 'cancelled',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+        },
+        {
+          json: context.options.json === true,
+          humanLines: ['Cancelled. No changes were made.'],
+          nonInteractive: true,
+        },
+      )
+    }
+    return emitResult(
+      context.io,
+      {
+        status: 'error',
+        actions: [],
+        changed: false,
+        configPath: context.paths.configPath,
+        error: { code: preflight.code, message: preflight.message },
+        ...(preflight.vendors !== undefined
+          ? { data: { vendors: preflight.vendors } }
+          : {}),
+      },
+      {
+        json: context.options.json === true,
+        nonInteractive: true,
+      },
+    )
+  }
+
+  let result: DeploySkillResult
+  try {
+    result = await executeSkillDeploy(preflight.prepared, {
+      ...(applicationId !== undefined
+        ? { existingSkillId: applicationId }
+        : {}),
+      onStep: (step) => ui.info(step.message),
+      ...(options.skillSleep !== undefined
+        ? { sleep: options.skillSleep }
+        : {}),
+      ...(options.skillNow !== undefined ? { now: options.skillNow } : {}),
+    })
+  } catch (error) {
+    return setupSkillDeployErrorResult(context, error)
+  }
+
+  const candidate = cloneRecord(preflight.prepared.candidate)
+  applyDeployResultToRaw(candidate, result, preflight.prepared.runtime)
+
+  if (userIds.length > 0) {
+    return await finalizeSetup(
+      context,
+      candidate,
+      result.skillId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: true,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: 'deploy',
+        deployResult: result,
+      },
+    )
+  }
+
+  const state = makeSetupState({
+    stage: 'console_ready',
+    draft: candidate,
+    applicationId: result.skillId,
+    allowedUserIds: existingState?.allowedUserIds ?? [],
+    ...(existingState !== null ? { createdAt: existingState.createdAt } : {}),
+  })
+  let persisted
+  try {
+    const files = projectPackage(rawSettings(candidate))
+    persisted = persistSkillDeployment({
+      paths: context.paths,
+      store: context.store,
+      mode: 'setup',
+      raw: candidate,
+      setupState: state,
+      applicationId: result.skillId,
+      files,
+      createDirectories: [...directoriesToCreate],
+    })
+  } catch (error) {
+    return emitResult(
+      context.io,
+      {
+        status: 'error',
+        actions: [],
+        changed: false,
+        configPath: context.paths.configPath,
+        error: {
+          code:
+            error instanceof ConfigError ? error.code : 'SKILL_PERSIST_FAILED',
+          message: `The skill ${result.skillId} was deployed, but local files could not be updated: ${(error as Error).message}`,
+        },
+      },
+      {
+        json: context.options.json === true,
+        nonInteractive: true,
+      },
+    )
+  }
+
+  const port = Number(record(candidate['server'])['port'] ?? 3456)
+  return setupResult(context, 'needs_alexa_setup', persisted.actions, {
+    changed: persisted.changed,
+    skillPackagePath:
+      persisted.skillPackagePath ?? context.paths.skillPackagePath,
+    backupPaths: persisted.backupPaths,
+    nextSteps: [
+      `Alexa skill ${result.skillId} is deployed and enabled for testing.`,
+      `Endpoint: ${result.endpointUrl}`,
+      '',
+      'Next steps:',
+      `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
+      '2. Run: aata setup --resume',
+    ],
+  })
+}
+
+async function maybeDeployBeforeFinalize(
+  context: CommandContext,
+  draft: JsonRecord,
+  applicationId: string,
+  userIds: readonly string[],
+  existingState: SetupState | null,
+  options: SetupCommandOptions,
+  directoriesToCreate: readonly string[],
+): Promise<number> {
+  const deployRequested = options.deploySkill === true
+  const canPrompt =
+    context.interactive &&
+    context.prompt !== null &&
+    context.options.yes !== true
+  if (!context.interactive && context.options.yes !== true) {
+    return await finalizeSetup(
+      context,
+      draft,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: true,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: deployRequested ? 'deploy' : 'manual',
+      },
+    )
+  }
+  if (context.options.dryRun === true) {
+    return await finalizeSetup(
+      context,
+      draft,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: true,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: deployRequested ? 'deploy' : 'manual',
+      },
+    )
+  }
+  if (!deployRequested) {
+    if (!canPrompt || context.prompt === null) {
+      return await finalizeSetup(
+        context,
+        draft,
+        applicationId,
+        userIds,
+        existingState,
+        {
+          requireConfirmation: true,
+          directoriesToCreate: [...directoriesToCreate],
+        },
+      )
+    }
+    const accepted = await context.prompt.confirm({
+      message:
+        'Deploy and enable your Alexa skill automatically via `ask-cli` now? (Skip to use the manual Alexa Developer Console steps)',
+      initialValue: false,
+    })
+    if (accepted !== true) {
+      return await finalizeSetup(
+        context,
+        draft,
+        applicationId,
+        userIds,
+        existingState,
+        {
+          requireConfirmation: true,
+          directoriesToCreate: [...directoriesToCreate],
+          amazonMode: 'manual',
+        },
+      )
+    }
+  }
+
+  if (!canPrompt || context.prompt === null) {
+    return await finalizeSetup(
+      context,
+      draft,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: true,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: deployRequested ? 'deploy' : 'manual',
+      },
+    )
+  }
+
+  let planRaw: JsonRecord
+  try {
+    planRaw = assembleFinalConfig(cloneRecord(draft), applicationId, userIds)
+    context.store.validate(planRaw)
+  } catch (error) {
+    return emitResult(context.io, errorFromUnknown(context.paths, error), {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+  const settings = rawSettings(planRaw)
+  const files = projectPackage(settings)
+  const createDirectories = [
+    ...(!existsSync(context.paths.configDir) ? [context.paths.configDir] : []),
+    ...directoriesToCreate,
+  ]
+  const planLines = planSummaryLines(
+    context,
+    planRaw,
+    applicationId,
+    userIds,
+    files,
+    'final',
+    createDirectories,
+    'deploy',
+  )
+  const approved = await confirmPlan(
+    context.prompt,
+    planLines,
+    'Apply these changes and deploy the Alexa skill?',
+  )
+  if (approved !== true) {
+    return setupResult(context, 'cancelled', [], {
+      changed: false,
+      nextSteps: [],
+    })
+  }
+
+  const ui = skillUiFor(
+    context.prompt,
+    context.io,
+    context.options.json === true,
+  )
+  const preflight = await preflightSkillDeploy(
+    skillPreflightOptionsForSetup(context, draft, options, {
+      interactive: context.interactive,
+      yes: context.options.yes === true,
+    }),
+  )
+  if (!preflight.ok) {
+    if ('cancelled' in preflight) {
+      return setupResult(context, 'cancelled', [], {
+        changed: false,
+        nextSteps: [],
+      })
+    }
+    return await finalizeSetup(
+      context,
+      draft,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: false,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: 'manual',
+        extraNextSteps: [
+          `Warning: automatic skill deployment did not finish: ${preflight.message}`,
+          '',
+        ],
+      },
+    )
+  }
+
+  let result: DeploySkillResult
+  try {
+    result = await executeSkillDeploy(preflight.prepared, {
+      existingSkillId: applicationId,
+      onStep: (step) => ui.info(step.message),
+      ...(options.skillSleep !== undefined
+        ? { sleep: options.skillSleep }
+        : {}),
+      ...(options.skillNow !== undefined ? { now: options.skillNow } : {}),
+    })
+  } catch (error) {
+    return await finalizeSetup(
+      context,
+      preflight.prepared.candidate,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: false,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: 'manual',
+        extraNextSteps: [
+          `Warning: automatic skill deployment did not finish: ${(error as Error).message}`,
+          '',
+        ],
+      },
+    )
+  }
+
+  const candidate = cloneRecord(preflight.prepared.candidate)
+  applyDeployResultToRaw(candidate, result, preflight.prepared.runtime)
+  return await finalizeSetup(
+    context,
+    candidate,
+    result.skillId,
+    userIds,
+    existingState,
+    {
+      requireConfirmation: false,
+      directoriesToCreate: [...directoriesToCreate],
+      amazonMode: 'deploy',
+      deployResult: result,
+    },
+  )
 }
 
 export async function runSetup(
@@ -1130,6 +1663,7 @@ export async function runSetup(
     }
     applyInvocationFlags(draft, options.invocation)
     applyEndpointFlag(draft, options.endpointUrl)
+    applySslCertFlag(draft, options.sslCert)
 
     let identity = applyIdentityFlags(
       draft,
@@ -1149,6 +1683,10 @@ export async function runSetup(
           : {}),
         allowedUserIds: identity.allowedUserIds,
         allowCreateDirectory: options.createDirectory === true,
+        ...(options.tunnelDetector !== undefined
+          ? { tunnelDetector: options.tunnelDetector }
+          : {}),
+        ...(options.deploySkill === true ? { deploySkill: true } : {}),
       })
       if (journey.cancelled) {
         return setupResult(context, 'cancelled', [], {
@@ -1218,17 +1756,31 @@ export async function runSetup(
     const applicationId = identity.applicationId
     const userIds = identity.allowedUserIds
 
-    if (applicationId !== undefined && userIds.length > 0) {
-      return await finalizeSetup(
+    const deployNonInteractive =
+      options.deploySkill === true &&
+      context.options.yes === true &&
+      context.options.dryRun !== true
+    if (deployNonInteractive) {
+      return await runNonInteractiveDeploySetup(
         context,
         draft,
         applicationId,
         userIds,
         existingState,
-        {
-          requireConfirmation: true,
-          directoriesToCreate: directoriesToCreateForPlan,
-        },
+        options,
+        directoriesToCreateForPlan,
+      )
+    }
+
+    if (applicationId !== undefined && userIds.length > 0) {
+      return await maybeDeployBeforeFinalize(
+        context,
+        draft,
+        applicationId,
+        userIds,
+        existingState,
+        options,
+        directoriesToCreateForPlan,
       )
     }
     return await persistSetupState(
@@ -1240,6 +1792,141 @@ export async function runSetup(
       {
         requireConfirmation: true,
         directoriesToCreate: directoriesToCreateForPlan,
+        amazonMode:
+          options.deploySkill === true
+            ? 'deploy'
+            : context.interactive
+              ? 'optional'
+              : 'manual',
+        afterPersisted: async ({
+          draft: currentDraft,
+          applicationId: currentApplicationId,
+          userIds: currentUserIds,
+          state,
+          applied,
+        }) => {
+          const outcome = await maybeDeploySkillForSetup({
+            paths: context.paths,
+            store: context.store,
+            io: context.io,
+            prompt: context.prompt,
+            interactive: context.interactive,
+            yes: context.options.yes === true,
+            json: context.options.json === true,
+            draft: currentDraft,
+            setupState: state,
+            ...(currentApplicationId !== undefined
+              ? { applicationId: currentApplicationId }
+              : {}),
+            ...(options.endpointUrl !== undefined
+              ? { endpointUrl: options.endpointUrl }
+              : {}),
+            deployRequested: options.deploySkill === true,
+            ...(options.skillEnv !== undefined
+              ? { env: options.skillEnv }
+              : {}),
+            ...(options.skillIsAvailable !== undefined
+              ? { isAvailable: options.skillIsAvailable }
+              : {}),
+            ...(options.skillRunCommand !== undefined
+              ? { runCommand: options.skillRunCommand }
+              : {}),
+            ...(options.skillPublisherFactory !== undefined
+              ? { publisherFactory: options.skillPublisherFactory }
+              : {}),
+            ...(options.tunnelDetector !== undefined
+              ? { detectTunnel: options.tunnelDetector }
+              : {}),
+            ...(options.skillSleep !== undefined
+              ? { sleep: options.skillSleep }
+              : {}),
+            ...(options.skillNow !== undefined
+              ? { now: options.skillNow }
+              : {}),
+          })
+          if (outcome.kind === 'skipped') {
+            return undefined
+          }
+          if (outcome.kind === 'deployed') {
+            if (currentUserIds.length > 0) {
+              return await finalizeSetup(
+                context,
+                outcome.candidate,
+                outcome.result.skillId,
+                currentUserIds,
+                state,
+                {
+                  requireConfirmation: false,
+                  amazonMode: 'deploy',
+                  deployResult: outcome.result,
+                },
+              )
+            }
+            const port = Number(record(draft['server'])['port'] ?? 3456)
+            return setupResult(
+              context,
+              'needs_alexa_setup',
+              [...applied.actions, ...outcome.actions],
+              {
+                changed: applied.changed || outcome.actions.length > 0,
+                skillPackagePath:
+                  outcome.skillPackagePath ?? context.paths.skillPackagePath,
+                backupPaths: [...applied.backupPaths, ...outcome.backupPaths],
+                nextSteps: [
+                  `Alexa skill ${outcome.result.skillId} is deployed and enabled for testing.`,
+                  `Endpoint: ${outcome.result.endpointUrl}`,
+                  '',
+                  'Next steps:',
+                  `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
+                  '2. Run: aata setup --resume',
+                ],
+              },
+            )
+          }
+          if (outcome.kind === 'failed' && outcome.failClosed) {
+            return emitResult(
+              context.io,
+              {
+                status: 'error',
+                actions: applied.actions,
+                changed: applied.changed,
+                configPath: context.paths.configPath,
+                error: { code: outcome.code, message: outcome.message },
+              },
+              {
+                json: context.options.json === true,
+                nonInteractive: true,
+              },
+            )
+          }
+          const warning =
+            outcome.kind === 'failed'
+              ? [
+                  `Warning: automatic skill deployment did not finish: ${outcome.message}`,
+                  '',
+                ]
+              : []
+          const fallbackNote =
+            outcome.kind === 'declined'
+              ? [
+                  "You can run 'aata skill deploy' later to automate the manual steps.",
+                ]
+              : []
+          return setupResult(context, 'needs_alexa_setup', applied.actions, {
+            changed: applied.changed,
+            skillPackagePath: context.paths.skillPackagePath,
+            backupPaths: applied.backupPaths,
+            nextSteps: [
+              ...warning,
+              ...initialConsoleInstructions(
+                rawSettings(currentDraft),
+                context.paths.skillPackagePath,
+              ),
+              ...fallbackNote,
+              'When you finish the Alexa Developer Console steps, run: aata setup --resume',
+            ],
+          })
+        },
       },
     )
   } catch (error) {
@@ -1306,6 +1993,9 @@ async function runSetupResume(
 
   const draft = ensureDraftShape(state.draft, context.paths.configPath)
   validateWorkspacePaths(draft, [])
+  if (options.sslCert !== undefined) {
+    applySslCertFlag(draft, options.sslCert)
+  }
   const explicitUserIds = (options.userId ?? [])
     .map((id) => id.trim())
     .filter(Boolean)
@@ -1355,31 +2045,25 @@ async function runSetupResume(
   }
 
   const alexa = record(draft['alexa'])
-  if (typeof alexa['endpointUrl'] === 'string') {
-    const result = AlexaEndpointUrlSchema.safeParse(alexa['endpointUrl'])
-    if (!result.success) {
-      throw new ConfigError(
-        'ENDPOINT_INVALID',
-        result.error.issues[0]?.message ??
-          'Invalid endpointUrl in setup state.',
-      )
-    }
-  }
-  if (typeof alexa['endpointUrl'] !== 'string') {
-    const endpoint = await context.prompt.text({
-      message: 'Public HTTPS endpoint ending in /alexa',
-      validate: (value: string) => {
-        const result = AlexaEndpointUrlSchema.safeParse(value.trim())
-        return result.success
-          ? undefined
-          : (result.error.issues[0]?.message ?? 'Invalid endpoint URL.')
-      },
-    })
-    if (endpoint === null) {
+  const endpoint = await ensureEndpointUrl({
+    ...(typeof alexa['endpointUrl'] === 'string'
+      ? { endpointUrl: alexa['endpointUrl'] }
+      : {}),
+    publicPort: Number(record(draft['server'])['port'] ?? 3456),
+    prompt: context.prompt,
+    interactive: context.interactive,
+    yes: context.options.yes === true,
+    ...(options.tunnelDetector !== undefined
+      ? { detectTunnel: options.tunnelDetector }
+      : {}),
+  })
+  if (!endpoint.ok) {
+    if ('cancelled' in endpoint) {
       return setupResult(context, 'cancelled', [], { changed: false })
     }
-    applyEndpointFlag(draft, endpoint)
+    throw new ConfigError(endpoint.code, endpoint.message)
   }
+  applyEndpointFlag(draft, endpoint.endpointUrl)
 
   await saveSetupStateOnly(
     context,

@@ -12,6 +12,7 @@ import {
   type SecurityMode,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
+import { isPlaceholderEndpointUrl } from '@any-agent-alexa/alexa-skill'
 import { LOCALE_CATALOG, localeLabel } from '../catalog/locales.js'
 import {
   AGENT_TEMPLATES,
@@ -26,6 +27,12 @@ import {
 } from '../catalog/agents.js'
 import type { PromptAdapter } from '../ui/clack.js'
 import { cloneRecord, ensureDraftShape, type JsonRecord } from './planner.js'
+import { PLACEHOLDER_ENDPOINT_MESSAGE } from './skill.js'
+import {
+  detectTunnelSuggestion,
+  type TunnelDetector,
+  type TunnelSuggestion,
+} from './tunnel.js'
 
 export type SetupSection =
   | 'Locales'
@@ -55,6 +62,8 @@ export interface SetupPromptOptions {
   applicationId?: string
   allowedUserIds: readonly string[]
   allowCreateDirectory?: boolean
+  tunnelDetector?: TunnelDetector
+  deploySkill?: boolean
 }
 
 export interface SetupPromptResult {
@@ -101,6 +110,9 @@ function validateLocaleInvocation(
 function validateEndpoint(value: string): string | undefined {
   if (value.trim() === '') {
     return undefined
+  }
+  if (isPlaceholderEndpointUrl(value)) {
+    return PLACEHOLDER_ENDPOINT_MESSAGE
   }
   const result = AlexaEndpointUrlSchema.safeParse(value.trim())
   if (result.success) {
@@ -936,14 +948,54 @@ async function promptInvocations(
 async function promptEndpoint(
   prompt: PromptAdapter,
   draft: JsonRecord,
+  tunnelDetector?: TunnelDetector,
 ): Promise<boolean> {
   const alexa = record(draft['alexa'])
   const current =
     typeof alexa['endpointUrl'] === 'string' ? alexa['endpointUrl'] : ''
+  const server = record(draft['server'])
+  const configuredPort =
+    typeof server['port'] === 'number' ? server['port'] : 3456
+  const detect = tunnelDetector ?? detectTunnelSuggestion
+  let tunnel: TunnelSuggestion | undefined
+  try {
+    tunnel = await detect(configuredPort)
+  } catch {
+    tunnel = undefined
+  }
+  if (tunnel !== undefined) {
+    if (tunnel.kind === 'tailscale') {
+      prompt.note(
+        [
+          `Tailscale MagicDNS: ${tunnel.suggestedEndpointUrl}`,
+          tunnel.funnelActive
+            ? 'Tailscale Funnel is already forwarding to this bridge.'
+            : `Start it with: ${tunnel.startCommand}`,
+          `Cloudflare fallback: ${tunnel.cloudflareFallbackCommand}`,
+        ].join('\n'),
+        'Tunnel suggestion',
+      )
+    } else {
+      prompt.note(
+        [
+          'No Tailscale MagicDNS endpoint was detected.',
+          `Start a tunnel first: ${tunnel.cloudflareFallbackCommand}`,
+          `Tailscale alternative: ${tunnel.tailscaleFallbackCommand}`,
+        ].join('\n'),
+        'Tunnel suggestion',
+      )
+    }
+  }
+  const suggested =
+    current !== ''
+      ? current
+      : tunnel?.kind === 'tailscale'
+        ? tunnel.suggestedEndpointUrl
+        : ''
   const answer = await prompt.text({
     message:
       'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
-    ...(current !== '' ? { defaultValue: current } : {}),
+    ...(suggested !== '' ? { defaultValue: suggested } : {}),
     validate: (value: string) => validateEndpoint(value),
   })
   if (answer === null) {
@@ -952,7 +1004,18 @@ async function promptEndpoint(
   if (answer.trim() === '') {
     delete alexa['endpointUrl']
   } else {
-    alexa['endpointUrl'] = answer.trim()
+    const result = AlexaEndpointUrlSchema.safeParse(answer.trim())
+    if (isPlaceholderEndpointUrl(answer)) {
+      prompt.log.error(PLACEHOLDER_ENDPOINT_MESSAGE)
+      return false
+    }
+    if (!result.success) {
+      prompt.log.error(
+        result.error.issues[0]?.message ?? 'Invalid endpoint URL.',
+      )
+      return false
+    }
+    alexa['endpointUrl'] = result.data
   }
   draft['alexa'] = alexa
   return true
@@ -1012,7 +1075,9 @@ export async function runSetupPromptJourney(
 
   prompt.intro('AATA setup')
   prompt.log.info(
-    'AATA reviews local changes before applying them. Amazon account changes remain manual.',
+    options.deploySkill === true
+      ? 'AATA reviews local changes before applying them. The Alexa skill can then be deployed automatically via ask-cli.'
+      : 'AATA reviews local changes before applying them. Afterward you can deploy the Alexa skill via ask-cli or use the manual console steps.',
   )
 
   let sections: SetupSection[] = [...SETUP_SECTIONS]
@@ -1096,7 +1161,10 @@ export async function runSetupPromptJourney(
       cancelled: true,
     }
   }
-  if (sections.includes('Endpoint') && !(await promptEndpoint(prompt, draft))) {
+  if (
+    sections.includes('Endpoint') &&
+    !(await promptEndpoint(prompt, draft, options.tunnelDetector))
+  ) {
     return {
       draft,
       allowedUserIds: [...options.allowedUserIds],

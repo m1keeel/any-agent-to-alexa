@@ -6,6 +6,8 @@ import type { SupportedLocale } from '../contracts/index.js'
 import { ConfigError } from '../errors.js'
 import {
   AlexaEndpointUrlSchema,
+  AlexaPublishingConfigSchema,
+  AlexaSslCertificateTypeSchema,
   InvocationNamesSchema,
   SupportedLocaleListSchema,
   SupportedLocaleSchema,
@@ -13,6 +15,8 @@ import {
 
 export {
   AlexaEndpointUrlSchema,
+  AlexaPublishingConfigSchema,
+  AlexaSslCertificateTypeSchema,
   DEFAULT_INVOCATION_NAMES,
   InvocationNameSchema,
   InvocationNamesSchema,
@@ -25,6 +29,8 @@ export {
   normalizeInvocationName,
   validateInvocationName,
   validateInvocationNameForLocale,
+  type AlexaPublishingConfig,
+  type AlexaSslCertificateType,
 } from './alexa.js'
 
 export const SecurityModeSchema = z.enum(['read-only', 'confirm-write', 'auto'])
@@ -294,6 +300,8 @@ export const AlexaConfigSchema = z
     enabledLocales: SupportedLocaleListSchema.optional(),
     invocationNames: InvocationNamesSchema,
     endpointUrl: AlexaEndpointUrlSchema.optional(),
+    sslCertificateType: AlexaSslCertificateTypeSchema.default('Wildcard'),
+    publishing: AlexaPublishingConfigSchema.optional(),
     syncBudgetMs: z.number().int().min(1000).max(6500).default(5000),
     devBypassSignature: z.boolean().default(false),
     progressiveResponse: ProgressiveResponseConfigSchema.prefault({}),

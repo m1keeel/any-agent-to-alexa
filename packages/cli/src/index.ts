@@ -44,6 +44,13 @@ import {
   runEchoDevices,
   runEchoSpeak,
 } from './commands/echo.js'
+import {
+  runSkillAuth,
+  runSkillDeploy,
+  runSkillStatus,
+  type SkillCommandOptions,
+  type SkillDeployCommandOptions,
+} from './commands/skill.js'
 import { runSetup, type SetupCommandOptions } from './commands/setup.js'
 import type { GlobalCliOptions } from './commands/common.js'
 
@@ -172,6 +179,14 @@ export function buildProgram(): Command {
     .option('--mode <mode>', 'default security mode')
     .option('--pin <digits>', '4-digit verbal PIN for confirm-write')
     .option('--endpoint-url <url>', 'public HTTPS URL ending in /alexa')
+    .option(
+      '--ssl-cert <type>',
+      'Alexa endpoint certificate type: Wildcard or Trusted',
+    )
+    .option(
+      '--deploy-skill',
+      'deploy the Alexa skill with ask-cli during setup',
+    )
     .option(
       '--invocation <locale=phrase>',
       'invocation name override (repeatable)',
@@ -528,6 +543,51 @@ export function buildProgram(): Command {
       })
     })
 
+  const skill = program
+    .command('skill')
+    .description('Authenticate, deploy and inspect the Alexa skill via ask-cli')
+  skill
+    .command('auth')
+    .description('Authenticate ask-cli and list Amazon developer vendors')
+    .option('--profile <name>', 'ask-cli profile')
+    .option('--binary <path>', 'ask executable')
+    .option('--no-browser', 'pass --no-browser to ask configure')
+    .action(async (options: SkillCommandOptions) => {
+      process.exitCode = await runSkillAuth({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
+  skill
+    .command('deploy')
+    .description('Create or update the development-stage Alexa skill')
+    .option('--endpoint-url <url>', 'public HTTPS URL ending in /alexa')
+    .option(
+      '--ssl-cert <type>',
+      'Alexa endpoint certificate type: Wildcard or Trusted',
+    )
+    .option('--vendor-id <id>', 'Amazon developer vendor ID')
+    .option('--skill-id <id>', 'existing Alexa skill ID to update')
+    .option('--profile <name>', 'ask-cli profile')
+    .option('--binary <path>', 'ask executable')
+    .action(async (options: SkillDeployCommandOptions) => {
+      process.exitCode = await runSkillDeploy({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
+  skill
+    .command('status')
+    .description('Compare the remote development skill with local settings')
+    .option('--profile <name>', 'ask-cli profile')
+    .option('--binary <path>', 'ask executable')
+    .action(async (options: SkillCommandOptions) => {
+      process.exitCode = await runSkillStatus({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
+
   return program
 }
 
@@ -599,3 +659,8 @@ export {
   runEchoDevices,
   runEchoSpeak,
 } from './commands/echo.js'
+export {
+  runSkillAuth,
+  runSkillDeploy,
+  runSkillStatus,
+} from './commands/skill.js'

@@ -127,8 +127,9 @@ export const RESTART_REMINDER =
   "Restart 'aata start' for the changes to take effect."
 
 export const MANUAL_ALEXA_REMINDER = [
-  'The local skill package was updated, but Amazon has not been changed.',
-  'In Alexa Developer Console, open the affected locale(s), paste the updated JSON',
-  'in CUSTOM → Interaction Model → JSON Editor, then choose Save Model and Build Model.',
+  'The local skill package was updated.',
+  "Run 'aata skill deploy' to sync Amazon automatically via ask-cli.",
+  'Manual fallback: in Alexa Developer Console, open the affected locale(s), paste',
+  'the updated JSON in CUSTOM → Interaction Model → JSON Editor, then choose Save Model and Build Model.',
   RESTART_REMINDER,
 ]

@@ -30,6 +30,7 @@ export {
   SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
   SkillPackageProjector,
   buildSkillPackageFiles,
+  isPlaceholderEndpointUrl,
   validateInteractionModel,
   validateSkillPackageFiles,
   writeSkillPackageFiles,
@@ -38,3 +39,4 @@ export {
   type SkillPackageSettings,
   type ValidatedSkillPackage,
 } from './skill-package.js'
+export * from './publisher/index.js'

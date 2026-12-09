@@ -21,16 +21,18 @@ persists jobs and sessions in SQLite, and returns either a spoken answer or a
 pending acknowledgement that can be followed up with status and result intents.
 
 Current scope includes the bridge daemon, seven drivers, the Alexa skill package,
-the `aata-agents` CLI, four Alexa locales, a four-digit verbal PIN gate for
-`confirm-write`, live progress narration, Echo-first outbound notifications
-through `alexacli`, generic signed webhooks, and reverse `Agent → Alexa` control
-through `aata echo` plus the shipped `skills/aata-echo` Agent Skill.
+automated development-stage Alexa skill deployment through the official ASK CLI
+v2 (`aata skill`), the `aata-agents` CLI, four Alexa locales, a four-digit verbal
+PIN gate for `confirm-write`, live progress narration, Echo-first outbound
+notifications through `alexacli`, generic signed webhooks, and reverse
+`Agent → Alexa` control through `aata echo` plus the shipped `skills/aata-echo`
+Agent Skill.
 
-Planned later phases:
+Remaining later phases:
 
-- **Phase 4:** optional centralized WebSocket Relay and OAuth 2.0 account
-  linking for a universal published Alexa skill, plus an optional `alexa-mcp`
-  wrapper.
+- **Phase 4 remainder:** optional centralized WebSocket Relay and OAuth 2.0
+  account linking for a universal published Alexa skill, plus an optional
+  `alexa-mcp` wrapper.
 
 ---
 
@@ -54,6 +56,13 @@ Do not revisit or contradict these decisions without explicit user confirmation.
    timestamp verification, exact `applicationId`, strict `allowedUserIds`
    allowlist). Execution policy is configurable per `(agent, workspace)`:
    `read-only`, `confirm-write`, or `auto`.
+6. **Amazon account changes:** AATA modifies a user's Amazon developer account
+   only on explicit opt-in with confirmation via `ask-cli` (`aata skill deploy`
+   or the opt-in prompt during `aata setup`). Non-interactive `--yes` mode in
+   `aata setup` never installs binaries, launches browser authentication, or
+   calls SMAPI unless `--deploy-skill` is explicitly passed. The manual console
+   workflow remains supported as a fallback. Only the `development` stage is
+   managed: no skill deletion, Store submission, or `live`-stage changes.
 
 ---
 
@@ -63,7 +72,7 @@ Do not revisit or contradict these decisions without explicit user confirmation.
 packages/
 ├── core/            # contracts, config, SQLite, router, policy, jobs, voice
 ├── drivers/         # acp, claude-code, codex, hermes, opencode, http-agent, generic-cli
-├── alexa-skill/     # verifier, ASK handlers, progressive responses, skill-package/
+├── alexa-skill/     # verifier, handlers, progressive responses, skill-package, publisher
 ├── bridge-server/   # Fastify public webhook + loopback admin/approvals API
 └── cli/             # `aata-agents` package and `aata` executable
 ```
@@ -84,25 +93,29 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 
 Layer responsibilities:
 
-- **`core`:** `AgentDriver` / `BridgeGateway` contracts, strict Zod config loading,
-  the agent workspace router with aliases and fuzzy matching, Wait-with-Budget job
-  orchestration, SQLite persistence (`jobs`, `sessions`, `user_context`,
-  `pending_approvals`, audit logs), the policy engine with the 4-digit PIN gate,
-  the Level-0 / Level-1 `VoiceFormatter`, and the outbound contracts,
-  `AlexacliOutboundProvider`, Echo/webhook notification channels, and
+- **`core`:** `AgentDriver` / `BridgeGateway` contracts, strict Zod config loading
+  (including `alexa.sslCertificateType` and optional `alexa.publishing` for the
+  ASK CLI provider), the agent workspace router with aliases and fuzzy matching,
+  Wait-with-Budget job orchestration, SQLite persistence (`jobs`, `sessions`,
+  `user_context`, `pending_approvals`, audit logs), the policy engine with the
+  4-digit PIN gate, the Level-0 / Level-1 `VoiceFormatter`, and the outbound
+  contracts, `AlexacliOutboundProvider`, Echo/webhook notification channels, and
   `NotificationDispatcher`.
 - **`drivers`:** protocol-specific `AgentDriver` implementations that normalize
   output into `session_bound`, `progress`, `needs_approval`, `completed`, and
   `error` events.
 - **`alexa-skill`:** signature/timestamp verification, ASK intent handlers,
-  localized speech, Alexa Progressive Response delivery, and ASK `deviceId`
-  extraction.
+  localized speech, Alexa Progressive Response delivery, ASK `deviceId`
+  extraction, `sslCertificateType` skill-package projection, and the
+  `AlexaSkillPublisher` contract with the `AskCliSkillPublisher` subprocess
+  provider plus deploy/status orchestrators.
 - **`bridge-server`:** the public `POST /alexa` and `GET /healthz` listener plus a
   separate loopback-only `/api/*` listener for status, cancellation, approvals,
   and the last observed ASK device. The bridge runtime wires the outbound
   provider and notification dispatcher into `JobManager`.
 - **`cli`:** reviewed, re-runnable setup; typed config management; `start`;
-  `doctor`; `aata echo`; safety checks, backups, and skill-package projection.
+  `doctor`; `aata echo`; `aata skill auth|deploy|status`; read-only Tailscale and
+  Cloudflare tunnel hints; safety checks, backups, and skill-package projection.
   Configuration changes require restarting the daemon.
 
 ---
@@ -200,6 +213,13 @@ export interface NotificationChannel {
 fire only for asynchronous jobs that exceeded `syncBudgetMs`, are delivered
 fire-and-forget, and are audited with the `notification.dispatch` action.
 
+Skill publishing uses a separate subprocess-provider contract in
+`packages/alexa-skill/src/publisher/`. `AskCliSkillPublisher` invokes
+`ask smapi ...` with explicit argument arrays and `shell: false`; AATA never
+reads or stores Amazon LWA tokens or `~/.ask/cli_config`. Deployments are limited
+to `development`-stage create, manifest/model update, build polling, and
+enablement; the manual `skill-package/` workflow remains the fallback.
+
 Protocol constraints and version floors are enforced fail-closed. Do not loosen
 them to make an integration work.
 
@@ -227,6 +247,11 @@ them to make an integration work.
   asynchronous and audited. Never log webhook secrets, `Authorization` headers,
   or Amazon tokens. A failing Echo or webhook must never fail a job, delay
   `POST /alexa`, or crash the daemon.
+- **Skill publishing isolation:** Amazon account mutations happen only through
+  `ask-cli` after explicit opt-in. Never read, store, or log LWA tokens,
+  `~/.ask/cli_config`, or bearer tokens. SMAPI manifest/model temp files use an
+  isolated `mkdtempSync` directory, mode `0o600` for files, and are deleted in a
+  `finally` block.
 
 ### Engineering conventions
 
