@@ -671,12 +671,10 @@ export async function runSkillDeploy(
     } catch (error) {
       return skillError(
         context,
-        error instanceof ConfigError
-          ? error
-          : new ConfigError(
-              'SKILL_PERSIST_FAILED',
-              `The skill was deployed, but local files could not be updated: ${(error as Error).message}`,
-            ),
+        new ConfigError(
+          error instanceof ConfigError ? error.code : 'SKILL_PERSIST_FAILED',
+          `The skill ${result.skillId} was deployed, but local files could not be updated: ${(error as Error).message}`,
+        ),
       )
     }
 

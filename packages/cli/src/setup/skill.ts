@@ -891,7 +891,7 @@ export async function maybeDeploySkillForSetup(
     return {
       kind: 'failed',
       code: error instanceof ConfigError ? error.code : 'SKILL_PERSIST_FAILED',
-      message: (error as Error).message,
+      message: `The skill ${result.skillId} was deployed, but local files could not be updated: ${(error as Error).message}`,
       failClosed,
     }
   }
