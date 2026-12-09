@@ -19,6 +19,7 @@ import {
 } from '@any-agent-alexa/drivers'
 import {
   SkillPublisherError,
+  isPlaceholderEndpointUrl,
   type DeploySkillResult,
   type SignatureVerifierLike,
   type TimestampVerifierLike,
@@ -451,6 +452,12 @@ function applyEndpointFlag(
 ): void {
   if (endpointUrl === undefined) {
     return
+  }
+  if (isPlaceholderEndpointUrl(endpointUrl)) {
+    throw new ConfigError(
+      'ENDPOINT_INVALID',
+      'Replace the placeholder endpoint with your public HTTPS URL ending in /alexa.',
+    )
   }
   const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
   if (!result.success) {
@@ -1291,6 +1298,7 @@ async function runNonInteractiveDeploySetup(
       setupState: state,
       applicationId: result.skillId,
       files,
+      createDirectories: [...directoriesToCreate],
     })
   } catch (error) {
     return emitResult(
@@ -1407,6 +1415,59 @@ async function maybeDeployBeforeFinalize(
     }
   }
 
+  if (!canPrompt || context.prompt === null) {
+    return await finalizeSetup(
+      context,
+      draft,
+      applicationId,
+      userIds,
+      existingState,
+      {
+        requireConfirmation: true,
+        directoriesToCreate: [...directoriesToCreate],
+        amazonMode: deployRequested ? 'deploy' : 'manual',
+      },
+    )
+  }
+
+  let planRaw: JsonRecord
+  try {
+    planRaw = assembleFinalConfig(cloneRecord(draft), applicationId, userIds)
+    context.store.validate(planRaw)
+  } catch (error) {
+    return emitResult(context.io, errorFromUnknown(context.paths, error), {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+  const settings = rawSettings(planRaw)
+  const files = projectPackage(settings)
+  const createDirectories = [
+    ...(!existsSync(context.paths.configDir) ? [context.paths.configDir] : []),
+    ...directoriesToCreate,
+  ]
+  const planLines = planSummaryLines(
+    context,
+    planRaw,
+    applicationId,
+    userIds,
+    files,
+    'final',
+    createDirectories,
+    'deploy',
+  )
+  const approved = await confirmPlan(
+    context.prompt,
+    planLines,
+    'Apply these changes and deploy the Alexa skill?',
+  )
+  if (approved !== true) {
+    return setupResult(context, 'cancelled', [], {
+      changed: false,
+      nextSteps: [],
+    })
+  }
+
   const ui = skillUiFor(
     context.prompt,
     context.io,
@@ -1420,18 +1481,10 @@ async function maybeDeployBeforeFinalize(
   )
   if (!preflight.ok) {
     if ('cancelled' in preflight) {
-      return await finalizeSetup(
-        context,
-        draft,
-        applicationId,
-        userIds,
-        existingState,
-        {
-          requireConfirmation: true,
-          directoriesToCreate: [...directoriesToCreate],
-          amazonMode: 'manual',
-        },
-      )
+      return setupResult(context, 'cancelled', [], {
+        changed: false,
+        nextSteps: [],
+      })
     }
     return await finalizeSetup(
       context,
@@ -1440,7 +1493,7 @@ async function maybeDeployBeforeFinalize(
       userIds,
       existingState,
       {
-        requireConfirmation: true,
+        requireConfirmation: false,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: 'manual',
         extraNextSteps: [
@@ -1469,7 +1522,7 @@ async function maybeDeployBeforeFinalize(
       userIds,
       existingState,
       {
-        requireConfirmation: true,
+        requireConfirmation: false,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: 'manual',
         extraNextSteps: [

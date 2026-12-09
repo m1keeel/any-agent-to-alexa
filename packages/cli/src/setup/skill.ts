@@ -783,6 +783,7 @@ export interface PersistSkillDeploymentOptions {
   setupState?: SetupState
   applicationId: string
   files: ReadonlyMap<string, string>
+  createDirectories?: string[]
 }
 
 export interface PersistedSkillDeployment {
@@ -828,9 +829,10 @@ export function persistSkillDeployment(
     setupStateText = serializeSetupState(state)
   }
 
-  const createDirectories = existsSync(options.paths.configDir)
-    ? []
-    : [options.paths.configDir]
+  const createDirectories = [
+    ...(existsSync(options.paths.configDir) ? [] : [options.paths.configDir]),
+    ...(options.createDirectories ?? []),
+  ]
   const plan = buildTransactionPlan({
     configPath: options.paths.configPath,
     ...(configText !== undefined

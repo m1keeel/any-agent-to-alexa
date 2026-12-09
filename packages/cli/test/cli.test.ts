@@ -16,6 +16,7 @@ import {
   verifyPin,
 } from '@any-agent-alexa/core'
 import {
+  SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
   SkillPublisherError,
   type AlexaSkillPublisher,
 } from '@any-agent-alexa/alexa-skill'
@@ -216,7 +217,13 @@ const noTunnel = async () => ({
   tailscaleFallbackCommand: 'tailscale funnel 3456',
 })
 
-function setupJourneyPrompt(deployAnswer: boolean | null) {
+function setupJourneyPrompt(
+  deployAnswer: boolean | null,
+  options: {
+    planAnswer?: boolean
+    onConfirm?: (message: string) => void
+  } = {},
+) {
   return scriptedPrompt({
     text: (options) => {
       if (options.message === 'CLI executable') {
@@ -237,27 +244,28 @@ function setupJourneyPrompt(deployAnswer: boolean | null) {
       }
       return options.defaultValue ?? null
     },
-    confirm: (options) => {
+    confirm: (confirmOptions) => {
+      options.onConfirm?.(confirmOptions.message)
       if (
-        options.message.startsWith(
+        confirmOptions.message.startsWith(
           'Deploy and enable your Alexa skill automatically',
         )
       ) {
         return deployAnswer
       }
       if (
-        options.message ===
+        confirmOptions.message ===
         'Do you already know your Alexa Skill ID and user ID?'
       ) {
         return false
       }
-      if (options.message === 'Apply these changes?') {
-        return true
+      if (confirmOptions.message.startsWith('Apply these changes')) {
+        return options.planAnswer ?? true
       }
-      if (options.message === 'Add a workspace?') {
+      if (confirmOptions.message === 'Add a workspace?') {
         return false
       }
-      return options.initialValue ?? false
+      return confirmOptions.initialValue ?? false
     },
     select: <T extends string>(options: {
       message: string
@@ -1895,6 +1903,81 @@ describe('setup', () => {
     expect(loadSetupState(join(dir, 'setup.json'))).toBeNull()
   })
 
+  it('creates requested workspace directories when pairing is deferred', async () => {
+    const dir = tempDir()
+    const workspacePath = join(dir, 'new-workspace')
+    const env = fakeAskEnv(dir)
+    const publisher = fakeSkillPublisher()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      workspace: [workspacePath],
+      createDirectory: true,
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(1)
+    expect(publisher.calls).toContain('create')
+    expect(statSync(workspacePath).isDirectory()).toBe(true)
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state?.applicationId).toBe('amzn1.ask.skill.deployed')
+    expect(state?.draft).toMatchObject({
+      workspaces: {
+        'new-workspace': { path: workspacePath },
+      },
+    })
+
+    const resumed = captureIo()
+    const resumeCode = await runSetup({
+      configPath: join(dir, 'config.json'),
+      resume: true,
+      userId: ['amzn1.ask.account.test'],
+      json: true,
+      io: resumed.io,
+      interactive: false,
+    })
+    expect(resumeCode).toBe(0)
+    expect(parseJson(resumed.out)).toMatchObject({ status: 'ready' })
+    const config = readConfig(join(dir, 'config.json')) as {
+      workspaces: Record<string, { path: string }>
+    }
+    expect(config.workspaces['new-workspace']?.path).toBe(workspacePath)
+  })
+
+  it('rejects a placeholder endpoint without --deploy-skill', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.test',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ENDPOINT_INVALID' },
+    })
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
+
   it('honors --yes --deploy-skill with an explicit --user-id and finalizes config.json', async () => {
     const dir = tempDir()
     const env = fakeAskEnv(dir, {
@@ -2110,7 +2193,25 @@ describe('setup', () => {
         enabled: true,
       },
     })
-    const publisher = fakeSkillPublisher()
+    let listVendorsCalls = 0
+    const publisher = fakeSkillPublisher({
+      listVendors: async () => {
+        listVendorsCalls += 1
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
+    })
+    const confirmMessages: string[] = []
+    let callsAtPlan: string[] | undefined
+    let listVendorsAtPlan = 0
+    const prompt = setupJourneyPrompt(true, {
+      onConfirm: (message) => {
+        confirmMessages.push(message)
+        if (message.startsWith('Apply these changes and deploy')) {
+          callsAtPlan = [...publisher.calls]
+          listVendorsAtPlan = listVendorsCalls
+        }
+      },
+    })
     const capture = captureIo()
     const code = await runSetup({
       configPath: join(dir, 'config.json'),
@@ -2121,7 +2222,7 @@ describe('setup', () => {
       endpointUrl: 'https://voice.example.test/alexa',
       json: true,
       io: capture.io,
-      prompt: setupJourneyPrompt(true),
+      prompt,
       interactive: true,
       tunnelDetector: noTunnel,
       skillEnv: env,
@@ -2131,6 +2232,12 @@ describe('setup', () => {
       skillNow: () => 0,
     })
     expect(code).toBe(0)
+    expect(confirmMessages).toContain(
+      'Apply these changes and deploy the Alexa skill?',
+    )
+    expect(callsAtPlan).toEqual([])
+    expect(listVendorsAtPlan).toBe(0)
+    expect(listVendorsCalls).toBe(2)
     expect(publisher.calls).toContain('update')
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
     const config = readConfig(join(dir, 'config.json')) as {
@@ -2138,6 +2245,93 @@ describe('setup', () => {
     }
     expect(config.alexa.applicationId).toBe('amzn1.ask.skill.existing')
     expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.test'])
+  })
+
+  it('confirms the full plan before an explicit --deploy-skill changes Amazon', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir)
+    let listVendorsCalls = 0
+    const publisher = fakeSkillPublisher({
+      listVendors: async () => {
+        listVendorsCalls += 1
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
+    })
+    const confirmMessages: string[] = []
+    let callsAtPlan: string[] | undefined
+    let listVendorsAtPlan = 0
+    const prompt = setupJourneyPrompt(true, {
+      onConfirm: (message) => {
+        confirmMessages.push(message)
+        if (message.startsWith('Apply these changes and deploy')) {
+          callsAtPlan = [...publisher.calls]
+          listVendorsAtPlan = listVendorsCalls
+        }
+      },
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.existing',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: noTunnel,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(0)
+    expect(confirmMessages).toContain(
+      'Apply these changes and deploy the Alexa skill?',
+    )
+    expect(callsAtPlan).toEqual([])
+    expect(listVendorsAtPlan).toBe(0)
+    expect(publisher.calls).toContain('update')
+    expect(existsSync(join(dir, 'config.json'))).toBe(true)
+  })
+
+  it('declines the deploy plan before any Amazon or local mutation', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir)
+    let listVendorsCalls = 0
+    const publisher = fakeSkillPublisher({
+      listVendors: async () => {
+        listVendorsCalls += 1
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.existing',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      json: true,
+      io: capture.io,
+      prompt: setupJourneyPrompt(true, { planAnswer: false }),
+      interactive: true,
+      tunnelDetector: noTunnel,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    expect(publisher.calls).toEqual([])
+    expect(listVendorsCalls).toBe(0)
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
   })
 
   it('once again skips the Skill ID prompt when resuming with an applicationId and completes pairing', async () => {
