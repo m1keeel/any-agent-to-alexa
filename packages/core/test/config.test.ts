@@ -102,6 +102,68 @@ describe('BridgeConfigSchema', () => {
     expect(BridgeConfigSchema.safeParse(tooManyAttempts).success).toBe(false)
   })
 
+  it('defaults sslCertificateType and leaves publishing optional', () => {
+    const config = parseConfig(baseConfigInput(), {})
+    expect(config.alexa.sslCertificateType).toBe('Wildcard')
+    expect(config.alexa.publishing).toBeUndefined()
+
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['sslCertificateType'] =
+      'Trusted'
+    const trusted = parseConfig(input, {})
+    expect(trusted.alexa.sslCertificateType).toBe('Trusted')
+  })
+
+  it('validates the ask-cli publishing block', () => {
+    const input = baseConfigInput()
+    ;(input['alexa'] as Record<string, unknown>)['publishing'] = {
+      profile: 'aata',
+      vendorId: 'VENDOR_1',
+      buildPollIntervalMs: 5000,
+      buildTimeoutMs: 120000,
+    }
+    const published = parseConfig(input, {})
+    expect(published.alexa.publishing).toEqual({
+      provider: 'ask-cli',
+      binary: 'ask',
+      profile: 'aata',
+      vendorId: 'VENDOR_1',
+      buildPollIntervalMs: 5000,
+      buildTimeoutMs: 120000,
+    })
+  })
+
+  it('rejects invalid ssl certificate and publishing values', () => {
+    const invalidSsl = baseConfigInput()
+    ;(invalidSsl['alexa'] as Record<string, unknown>)['sslCertificateType'] =
+      'SelfSigned'
+    expect(BridgeConfigSchema.safeParse(invalidSsl).success).toBe(false)
+
+    const emptyBinary = baseConfigInput()
+    ;(emptyBinary['alexa'] as Record<string, unknown>)['publishing'] = {
+      binary: '   ',
+    }
+    expect(BridgeConfigSchema.safeParse(emptyBinary).success).toBe(false)
+
+    const emptyProfile = baseConfigInput()
+    ;(emptyProfile['alexa'] as Record<string, unknown>)['publishing'] = {
+      profile: '',
+    }
+    expect(BridgeConfigSchema.safeParse(emptyProfile).success).toBe(false)
+
+    const tooFast = baseConfigInput()
+    ;(tooFast['alexa'] as Record<string, unknown>)['publishing'] = {
+      buildPollIntervalMs: 100,
+    }
+    expect(BridgeConfigSchema.safeParse(tooFast).success).toBe(false)
+
+    const tooShort = baseConfigInput()
+    ;(tooShort['alexa'] as Record<string, unknown>)['publishing'] = {
+      buildTimeoutMs: 1000,
+    }
+    expect(BridgeConfigSchema.safeParse(tooShort).success).toBe(false)
+  })
+
   it('accepts the Phase 2 progressive response and LLM summarizer settings', () => {
     const input = baseConfigInput()
     ;(input['alexa'] as Record<string, unknown>)['progressiveResponse'] = {

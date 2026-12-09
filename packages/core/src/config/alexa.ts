@@ -10,6 +10,21 @@ export const SUPPORTED_LOCALES = ['es-ES', 'es-MX', 'es-US', 'en-US'] as const
 
 export const SupportedLocaleSchema = z.enum(SUPPORTED_LOCALES)
 
+export const AlexaSslCertificateTypeSchema = z.enum(['Wildcard', 'Trusted'])
+export type AlexaSslCertificateType = z.infer<
+  typeof AlexaSslCertificateTypeSchema
+>
+
+export const AlexaPublishingConfigSchema = z.object({
+  provider: z.literal('ask-cli').default('ask-cli'),
+  binary: z.string().trim().min(1).default('ask'),
+  profile: z.string().trim().min(1).default('default'),
+  vendorId: z.string().trim().min(1).optional(),
+  buildPollIntervalMs: z.number().int().min(500).max(30000).default(3000),
+  buildTimeoutMs: z.number().int().min(10000).max(300000).default(180000),
+})
+export type AlexaPublishingConfig = z.infer<typeof AlexaPublishingConfigSchema>
+
 export const DEFAULT_INVOCATION_NAMES: Readonly<
   Record<SupportedLocale, string>
 > = {
