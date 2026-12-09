@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import {
+  buildSkillPackageFiles,
+  validateSkillPackageFiles,
+  type SkillPackageSettings,
+} from '../src/index.js'
 
 interface InteractionModel {
   interactionModel: {
@@ -45,6 +50,67 @@ describe('skill-package manifest', () => {
       'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa',
     )
     expect(apis.custom.endpoint.sslCertificateType).toBe('Wildcard')
+  })
+})
+
+describe('skill-package sslCertificateType projection', () => {
+  function settings(
+    overrides: Partial<SkillPackageSettings> = {},
+  ): SkillPackageSettings {
+    return {
+      enabledLocales: ['en-US'],
+      defaultLocale: 'en-US',
+      invocationNames: {},
+      endpointUrl: 'https://voice.example.test/alexa',
+      ...overrides,
+    }
+  }
+
+  it('projects and validates both Wildcard and Trusted certificates', () => {
+    for (const sslCertificateType of ['Wildcard', 'Trusted'] as const) {
+      const files = buildSkillPackageFiles(settings({ sslCertificateType }))
+      const manifest = JSON.parse(files.get('skill.json') ?? 'null') as {
+        apis: { custom: { endpoint: { sslCertificateType: string } } }
+      }
+      expect(manifest.apis.custom.endpoint.sslCertificateType).toBe(
+        sslCertificateType,
+      )
+      const validated = validateSkillPackageFiles(
+        files,
+        settings({ sslCertificateType }),
+      )
+      expect(validated.manifest).toMatchObject({
+        apis: {
+          custom: {
+            endpoint: { sslCertificateType },
+          },
+        },
+      })
+    }
+  })
+
+  it('defaults to Wildcard and rejects mismatched or invalid values', () => {
+    const files = buildSkillPackageFiles(settings())
+    const manifest = JSON.parse(files.get('skill.json') ?? 'null') as {
+      apis: { custom: { endpoint: { sslCertificateType: string } } }
+    }
+    expect(manifest.apis.custom.endpoint.sslCertificateType).toBe('Wildcard')
+
+    manifest.apis.custom.endpoint.sslCertificateType = 'Trusted'
+    files.set('skill.json', `${JSON.stringify(manifest, null, 2)}\n`)
+    expect(() => validateSkillPackageFiles(files, settings())).toThrow(
+      /sslCertificateType/i,
+    )
+
+    expect(() =>
+      buildSkillPackageFiles(
+        settings({
+          sslCertificateType: 'Invalid' as unknown as NonNullable<
+            SkillPackageSettings['sslCertificateType']
+          >,
+        }),
+      ),
+    ).toThrow(/sslCertificateType/i)
   })
 })
 

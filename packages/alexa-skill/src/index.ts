@@ -38,3 +38,4 @@ export {
   type SkillPackageSettings,
   type ValidatedSkillPackage,
 } from './skill-package.js'
+export * from './publisher/index.js'
