@@ -1866,6 +1866,7 @@ describe('setup', () => {
     const code = await runSetup({
       configPath,
       resume: true,
+      sslCert: 'Trusted',
       pairingTimeoutMs: 60,
       json: true,
       io: capture.io,
@@ -1874,9 +1875,11 @@ describe('setup', () => {
     })
     expect(code).toBe(0)
     expect(textPrompts).not.toContain('Alexa Skill ID (applicationId)')
-    expect(loadSetupState(join(dir, 'setup.json'))?.applicationId).toBe(
-      'amzn1.ask.skill.existing',
-    )
+    const resumedState = loadSetupState(join(dir, 'setup.json'))
+    expect(resumedState?.applicationId).toBe('amzn1.ask.skill.existing')
+    expect(resumedState?.draft).toMatchObject({
+      alexa: { sslCertificateType: 'Trusted' },
+    })
   })
 })
 

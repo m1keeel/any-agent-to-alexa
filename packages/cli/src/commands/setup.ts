@@ -1479,6 +1479,9 @@ async function runSetupResume(
 
   const draft = ensureDraftShape(state.draft, context.paths.configPath)
   validateWorkspacePaths(draft, [])
+  if (options.sslCert !== undefined) {
+    applySslCertFlag(draft, options.sslCert)
+  }
   const explicitUserIds = (options.userId ?? [])
     .map((id) => id.trim())
     .filter(Boolean)
