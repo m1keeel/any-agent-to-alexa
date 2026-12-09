@@ -14,6 +14,7 @@ import {
   captureIo,
   readConfig,
   scriptedPrompt,
+  stubSelect,
   tempDir,
   writeCliConfig,
 } from './helpers.js'
@@ -266,7 +267,7 @@ describe('aata echo bind', () => {
     const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
     const capture = captureIo()
     const prompt = scriptedPrompt({
-      select: () => 'Kitchen',
+      select: stubSelect('Kitchen'),
     })
     expect(
       await runEchoBind({

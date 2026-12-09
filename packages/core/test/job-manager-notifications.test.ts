@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
   JobManager,
@@ -110,32 +110,21 @@ function fakeDriver(
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitFor(
-  predicate: () => boolean,
-  timeoutMs = 5000,
-  intervalMs = 20,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      return
-    }
-    await sleep(intervalMs)
-  }
-  throw new Error('Timed out waiting for condition')
-}
-
 afterEach(async () => {
-  for (const manager of managers.splice(0)) {
-    await manager.shutdown()
+  try {
+    for (const manager of managers.splice(0)) {
+      await manager.shutdown()
+    }
+    for (const store of stores.splice(0)) {
+      store.close()
+    }
+  } finally {
+    vi.useRealTimers()
   }
-  for (const store of stores.splice(0)) {
-    store.close()
-  }
+})
+
+beforeEach(() => {
+  vi.useFakeTimers()
 })
 
 describe('JobManager outbound notifications', () => {
@@ -148,11 +137,13 @@ describe('JobManager outbound notifications', () => {
     })
     const { manager, dispatcher, events } = setup({ driver })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'check the tests',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const result = await resultPromise
     expect(result.outcome).toBe('completed')
     await dispatcher.flush()
     expect(events).toHaveLength(0)
@@ -170,15 +161,18 @@ describe('JobManager outbound notifications', () => {
       syncBudgetMs: 1000,
     })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'es-ES',
       query: 'check the tests',
       deviceId: 'amzn1.ask.device.office',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
-    await waitFor(() => events.length === 1)
+    await vi.advanceTimersByTimeAsync(100)
     await dispatcher.flush()
+    expect(events).toHaveLength(1)
 
     const event = events[0]!
     expect(event.event).toBe('job.completed')
@@ -219,14 +213,17 @@ describe('JobManager outbound notifications', () => {
       syncBudgetMs: 1000,
     })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'check the tests',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
-    await waitFor(() => events.length === 1)
+    await vi.advanceTimersByTimeAsync(100)
     await dispatcher.flush()
+    expect(events).toHaveLength(1)
     expect(events[0]?.event).toBe('job.failed')
     expect(events[0]?.error).toMatchObject({ code: 'DRIVER_FAILED' })
   })
@@ -254,14 +251,17 @@ describe('JobManager outbound notifications', () => {
       },
     })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'edit the file',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
-    await waitFor(() => events.length === 1)
+    await vi.advanceTimersByTimeAsync(200)
     await dispatcher.flush()
+    expect(events).toHaveLength(1)
     expect(events[0]?.event).toBe('job.needs_approval')
     expect(events[0]?.message.spokenText).toContain('needs your approval')
     expect(events[0]?.approval).toMatchObject({
@@ -292,11 +292,13 @@ describe('JobManager outbound notifications', () => {
       },
     })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'edit the file',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const result = await resultPromise
     expect(result.outcome).toBe('needs_approval')
     await dispatcher.flush()
     expect(events).toHaveLength(0)
@@ -344,13 +346,16 @@ describe('JobManager outbound notifications', () => {
     stores.push(store)
     managers.push(manager)
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'check the tests',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
-    await sleep(1300)
+    await vi.advanceTimersByTimeAsync(300)
+    await dispatcher.flush()
     expect(store.getJob(result.jobId ?? '')?.status).toBe('completed')
   })
 })
@@ -383,20 +388,25 @@ describe('JobManager notification anti-duplication', () => {
       },
     })
 
-    const first = await manager.ask({
+    const firstPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'edit the file',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const first = await firstPromise
     expect(first.outcome).toBe('pending')
-    await waitFor(() => events.length === 1)
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
     expect(events[0]?.event).toBe('job.needs_approval')
 
-    const confirmed = await manager.confirmPin({
+    const confirmedPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const confirmed = await confirmedPromise
     expect(confirmed.outcome).toBe('completed')
     await dispatcher.flush()
     expect(events).toHaveLength(1)

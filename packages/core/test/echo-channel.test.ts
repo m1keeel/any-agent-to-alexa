@@ -137,8 +137,6 @@ describe('buildNotificationMessage', () => {
       event: 'job.needs_approval',
       locale: 'es-ES',
       agentDisplayName: 'Claude',
-      resultText: undefined,
-      errorMessage: undefined,
       maxSpokenChars: 300,
       includeResultText: true,
     })

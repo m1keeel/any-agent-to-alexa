@@ -134,7 +134,9 @@ async function createOpenCodeServer(
           response?: string
         }
         if (permission !== undefined) {
-          permission.response = body.response
+          if (body.response !== undefined) {
+            permission.response = body.response
+          }
         }
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end('{}')

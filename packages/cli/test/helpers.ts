@@ -28,6 +28,13 @@ export function tempDir(): string {
   return dir
 }
 
+export function stubSelect(
+  value: string | null,
+): <T extends string>(options: SelectPromptOptions<T>) => T | null {
+  return <T extends string>(_options: SelectPromptOptions<T>): T | null =>
+    value as T | null
+}
+
 export function captureIo(): {
   io: CliIo
   out: string[]

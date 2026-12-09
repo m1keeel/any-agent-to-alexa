@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
   JobManager,
@@ -18,25 +18,6 @@ import { makeConfig } from './helpers.js'
 
 const managers: JobManager[] = []
 const stores: SqliteStore[] = []
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitFor(
-  predicate: () => boolean,
-  timeoutMs = 7000,
-  intervalMs = 10,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      return
-    }
-    await sleep(intervalMs)
-  }
-  throw new Error('Timed out waiting for condition')
-}
 
 interface SetupOptions {
   driver: AgentDriver
@@ -119,6 +100,8 @@ function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
     agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'do it',
     securityMode: 'confirm-write',
     status: 'needs_approval',
@@ -137,12 +120,20 @@ function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
 }
 
 afterEach(async () => {
-  for (const manager of managers.splice(0)) {
-    await manager.shutdown()
+  try {
+    for (const manager of managers.splice(0)) {
+      await manager.shutdown()
+    }
+    for (const store of stores.splice(0)) {
+      store.close()
+    }
+  } finally {
+    vi.useRealTimers()
   }
-  for (const store of stores.splice(0)) {
-    store.close()
-  }
+})
+
+beforeEach(() => {
+  vi.useFakeTimers()
 })
 
 describe('Pre-flight confirm-write approval', () => {
@@ -364,11 +355,13 @@ describe('Mid-run approval', () => {
     })
     expect(ask.outcome).toBe('needs_approval')
 
-    const preflight = await manager.confirmPin({
+    const preflightPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const preflight = await preflightPromise
     expect(preflight.outcome).toBe('needs_approval')
     expect(approvalRequested).toBe(true)
     expect(preflight.approvalId).toBeDefined()
@@ -404,11 +397,13 @@ describe('Mid-run approval', () => {
     }, true)
 
     const { manager, store } = setup({ driver, securityMode: 'read-only' })
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'write',
     })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
     expect(result.outcome).toBe('error')
     expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
     expect(store.getJob(result.jobId ?? '')?.status).toBe('failed')
@@ -561,11 +556,13 @@ describe('Admin approval resolution', () => {
     })
     expect(ask.outcome).toBe('needs_approval')
 
-    const midrun = await manager.confirmPin({
+    const midrunPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const midrun = await midrunPromise
     expect(midrun.outcome).toBe('needs_approval')
     const approvalId = midrun.approvalId ?? ''
 
@@ -661,14 +658,16 @@ describe('Live progress narration', () => {
     const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
 
     const progressInfos: string[] = []
-    const ask = await manager.ask({
+    const askPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'check the tests',
       onProgress: (info) => progressInfos.push(info.speechText),
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
     expect(ask.outcome).toBe('pending')
-    await waitFor(() => store.getJob(ask.jobId ?? '')?.toolCallCount === 2)
+    expect(store.getJob(ask.jobId ?? '')?.toolCallCount).toBe(2)
 
     const status = await manager.getStatus('u1', 'en-US')
     expect(status.status).toBe('running')
@@ -678,7 +677,8 @@ describe('Live progress narration', () => {
     expect(progressInfos[0]).toBe('Asking Claude Code, one moment.')
     expect(progressInfos[1]).toBe('Claude Code is running a terminal command')
 
-    await waitFor(() => store.getJob(ask.jobId ?? '')?.status === 'completed')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(store.getJob(ask.jobId ?? '')?.status).toBe('completed')
   })
 
   it('speaks a localized approval request from StatusIntent', async () => {

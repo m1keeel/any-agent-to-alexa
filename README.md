@@ -530,8 +530,9 @@ Package coverage:
   onboarding and auto-bind, redaction, plans/backups/conflicts, setup-state
   persistence, and English next steps.
 
-`packages/*/tsconfig.json` covers `src/` only, so `pnpm typecheck` does not
-typecheck test files; Vitest transpiles them without typechecking.
+`pnpm typecheck` runs `tsc -p tsconfig.typecheck.json --noEmit` and covers
+`packages/*/src`, `packages/*/test`, `vitest.config.ts`, and `vitest.setup.ts`.
+`pnpm build` (`tsc -b`) still builds `src/` only.
 
 ### Publishing
 

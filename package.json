@@ -12,9 +12,9 @@
   "packageManager": "pnpm@12.6.0",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "pnpm -r exec tsc --noEmit",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
     "format": "prettier --write \"**/*.{ts,mjs,js,json}\"",
     "format:check": "prettier --check \"**/*.{ts,mjs,js,json}\"",
     "test": "vitest run",
@@ -22,14 +22,10 @@
     "clean": "pnpm -r exec rm -rf dist *.tsbuildinfo"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.5",
     "@types/node": "^22.20.7",
-    "eslint": "^9.39.5",
-    "eslint-config-prettier": "^10.1.9",
-    "globals": "^17.15.0",
+    "oxlint": "^1.97.0",
     "prettier": "^3.10.2",
     "typescript": "^5.7.0",
-    "typescript-eslint": "^8.74.0",
     "vitest": "^3.2.0"
   }
 }

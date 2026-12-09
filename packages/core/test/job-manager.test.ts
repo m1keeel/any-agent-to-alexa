@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
   DriverError,
@@ -95,6 +95,8 @@ function insertJob(
     agentId: 'claude',
     workspaceId: null,
     externalSessionId: null,
+    deviceId: null,
+    locale: null,
     prompt: 'active job',
     securityMode: 'read-only',
     status,
@@ -113,32 +115,21 @@ function insertJob(
   return job
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitFor(
-  predicate: () => boolean,
-  timeoutMs = 7000,
-  intervalMs = 25,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      return
-    }
-    await sleep(intervalMs)
-  }
-  throw new Error('Timed out waiting for condition')
-}
-
 afterEach(async () => {
-  for (const manager of managers.splice(0)) {
-    await manager.shutdown()
+  try {
+    for (const manager of managers.splice(0)) {
+      await manager.shutdown()
+    }
+    for (const store of stores.splice(0)) {
+      store.close()
+    }
+  } finally {
+    vi.useRealTimers()
   }
-  for (const store of stores.splice(0)) {
-    store.close()
-  }
+})
+
+beforeEach(() => {
+  vi.useFakeTimers()
 })
 
 describe('JobManager', () => {
@@ -156,11 +147,13 @@ describe('JobManager', () => {
     })
     const { manager, store } = setup({ driver })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'check the tests',
     })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
 
     expect(result.outcome).toBe('completed')
     expect(result.jobId).toBeDefined()
@@ -182,18 +175,19 @@ describe('JobManager', () => {
     })
     const { manager, store } = setup({ driver, syncBudgetMs: 1000 })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'slow task',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
     expect(result.jobId).toBeDefined()
     expect(result.speechText).toContain('working')
 
-    await waitFor(
-      () => store.getJob(result.jobId ?? '')?.status === 'completed',
-    )
+    await vi.advanceTimersByTimeAsync(150)
+    expect(store.getJob(result.jobId ?? '')?.status).toBe('completed')
 
     const status = await manager.getStatus('u1', 'en-US')
     expect(status.found).toBe(true)
@@ -217,7 +211,7 @@ describe('JobManager', () => {
       locale: 'en-US',
       query: 'first',
     })
-    await sleep(50)
+    await vi.advanceTimersByTimeAsync(50)
     const second = await manager.ask({
       userId: 'u1',
       locale: 'en-US',
@@ -226,6 +220,7 @@ describe('JobManager', () => {
     expect(second.outcome).toBe('already_running')
     expect(second.errorCode).toBeUndefined()
 
+    await vi.advanceTimersByTimeAsync(950)
     const first = await firstPromise
     expect(first.outcome).toBe('pending')
     expect(second.jobId).toBe(first.jobId)
@@ -249,11 +244,13 @@ describe('JobManager', () => {
     })
     const { manager, store } = setup({ driver })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'write a file',
     })
+    await vi.advanceTimersByTimeAsync(20)
+    const result = await resultPromise
     expect(result.outcome).toBe('error')
     expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
     const job = store.getJob(result.jobId ?? '')
@@ -346,7 +343,7 @@ describe('JobManager', () => {
       locale: 'en-US',
       query: 'long task',
     })
-    await sleep(50)
+    await vi.advanceTimersByTimeAsync(50)
     const cancelResult = await manager.cancel('u1', 'en-US')
     expect(cancelResult.cancelled).toBe(true)
     expect(cancelCalls).toBe(1)
@@ -372,22 +369,21 @@ describe('JobManager', () => {
       jobTimeoutMs: 5000,
     })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'en-US',
       query: 'never finishes',
     })
+    await vi.advanceTimersByTimeAsync(1000)
+    const result = await resultPromise
     expect(result.outcome).toBe('pending')
 
-    await waitFor(
-      () => store.getJob(result.jobId ?? '')?.status === 'failed',
-      7000,
-    )
+    await vi.advanceTimersByTimeAsync(5000)
     const job = store.getJob(result.jobId ?? '')
     expect(job?.status).toBe('failed')
     expect(job?.errorCode).toBe('JOB_TIMEOUT')
     expect(cancelCalls).toBeGreaterThan(0)
-  }, 15000)
+  })
 
   it('reports driver errors and localized status', async () => {
     const driver = fakeDriver(async (_input, emit) => {
@@ -403,11 +399,13 @@ describe('JobManager', () => {
     })
     const { manager, store } = setup({ driver })
 
-    const result = await manager.ask({
+    const resultPromise = manager.ask({
       userId: 'u1',
       locale: 'es-ES',
       query: 'falla',
     })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
     expect(result.outcome).toBe('error')
     expect(result.errorCode).toBe('FAKE_ERROR')
     expect(result.speechText.length).toBeGreaterThan(0)
@@ -753,7 +751,7 @@ describe('JobManager', () => {
       locale: 'en-US',
       query: 'hang',
     })
-    await sleep(50)
+    await vi.advanceTimersByTimeAsync(50)
     await manager.shutdown()
     const result = await askPromise
     expect(result.outcome).toBe('error')

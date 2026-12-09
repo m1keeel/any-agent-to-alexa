@@ -9,7 +9,13 @@ import type {
 } from '@any-agent-alexa/core'
 import { runSetup } from '../src/commands/setup.js'
 import { maybeBindEcho, promptEchoOnboarding } from '../src/setup/echo.js'
-import { freePort, readConfig, scriptedPrompt, tempDir } from './helpers.js'
+import {
+  freePort,
+  readConfig,
+  scriptedPrompt,
+  stubSelect,
+  tempDir,
+} from './helpers.js'
 import type { JsonRecord } from '../src/setup/planner.js'
 
 const fixture = fileURLToPath(
@@ -68,7 +74,7 @@ describe('promptEchoOnboarding', () => {
     const result = await promptEchoOnboarding({
       prompt: scriptedPrompt({
         confirm: () => true,
-        select: () => 'device:Office',
+        select: stubSelect('device:Office'),
       }),
       draft,
       provider: fakeProvider(),
@@ -94,7 +100,7 @@ describe('promptEchoOnboarding', () => {
     await promptEchoOnboarding({
       prompt: scriptedPrompt({
         confirm: () => true,
-        select: () => 'announce',
+        select: stubSelect('announce'),
       }),
       draft,
       provider: fakeProvider(),
@@ -119,7 +125,7 @@ describe('promptEchoOnboarding', () => {
             : options.message.startsWith('Enable proactive')
               ? true
               : true,
-        select: () => 'device:Office',
+        select: stubSelect('device:Office'),
       }),
       draft,
       provider: fakeProvider({
@@ -160,7 +166,7 @@ describe('promptEchoOnboarding', () => {
           }
           return true
         },
-        select: () => 'device:Kitchen',
+        select: stubSelect('device:Kitchen'),
       }),
       draft,
       provider: fakeProvider(),
@@ -235,7 +241,7 @@ describe('maybeBindEcho', () => {
       outbound: { alexa: { enabled: true, binary: fixture, mode: 'speak' } },
     }
     const result = await maybeBindEcho({
-      prompt: scriptedPrompt({ select: () => 'Kitchen' }),
+      prompt: scriptedPrompt({ select: stubSelect('Kitchen') }),
       draft,
       deviceId: 'amzn1.ask.device.kitchen',
       isAvailable: () => true,

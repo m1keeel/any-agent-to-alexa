@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
@@ -24,6 +25,12 @@ export default defineConfig({
     testTimeout: 20000,
     hookTimeout: 20000,
     pool: 'forks',
+    poolOptions: {
+      forks: {
+        isolate: false,
+        maxForks: Math.max(2, availableParallelism() - 1),
+      },
+    },
     restoreMocks: true,
   },
 })
