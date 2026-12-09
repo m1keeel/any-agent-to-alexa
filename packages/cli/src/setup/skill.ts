@@ -10,12 +10,14 @@ import {
 } from '@any-agent-alexa/core'
 import {
   AskCliSkillPublisher,
-  SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
   SkillPublisherError,
   deploySkillPackage,
   buildSkillPackageFiles,
+  isPlaceholderEndpointUrl,
   type AlexaSkillPublisher,
   type DeploySkillResult,
+  type DeploySkillStep,
+  type SkillPackageSettings,
   type VendorSummary,
 } from '@any-agent-alexa/alexa-skill'
 import { isExecutableAvailable } from '@any-agent-alexa/drivers'
@@ -55,7 +57,7 @@ export const ASK_INSTALL_INSTRUCTIONS =
 export type SkillCommandRunner = (
   command: string,
   args: string[],
-  options?: { stdio?: 'inherit' | 'ignore' },
+  options?: { stdio?: 'inherit' | 'ignore'; env?: NodeJS.ProcessEnv },
 ) => Promise<number>
 
 export type SkillAvailabilityCheck = (
@@ -111,7 +113,7 @@ export function skillUiFor(
 export function runForegroundCommand(
   command: string,
   args: string[],
-  options: { stdio?: 'inherit' | 'ignore' } = {},
+  options: { stdio?: 'inherit' | 'ignore'; env?: NodeJS.ProcessEnv } = {},
 ): Promise<number> {
   return new Promise((resolve) => {
     let child
@@ -119,6 +121,7 @@ export function runForegroundCommand(
       child = spawn(command, args, {
         shell: false,
         stdio: options.stdio === 'inherit' ? 'inherit' : 'ignore',
+        env: options.env ?? process.env,
       })
     } catch {
       resolve(1)
@@ -240,7 +243,7 @@ async function readVendors(
         options.profile,
         ...(options.noBrowser === true ? ['--no-browser'] : []),
       ],
-      { stdio: 'inherit' },
+      { stdio: 'inherit', env: options.env },
     )
     if (configureCode !== 0) {
       return {
@@ -320,6 +323,7 @@ export async function ensureAskReady(
     options.ui?.info('Installing ask-cli')
     const installCode = await runCommand('npm', ['install', '-g', 'ask-cli'], {
       stdio: 'inherit',
+      env,
     })
     if (installCode !== 0) {
       return {
@@ -371,7 +375,7 @@ export async function ensureEndpointUrl(
   if (
     options.endpointUrl !== undefined &&
     options.endpointUrl.trim() !== '' &&
-    options.endpointUrl.trim() !== SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
+    !isPlaceholderEndpointUrl(options.endpointUrl)
   ) {
     const endpointUrl = parseEndpoint(options.endpointUrl)
     if (endpointUrl === undefined) {
@@ -529,6 +533,191 @@ export async function resolveVendorForDeploy(
     return { ok: false, cancelled: true }
   }
   return { ok: true, vendorId: selected }
+}
+
+export interface SkillDeployPreflightOptions {
+  draft: JsonRecord
+  prompt: PromptAdapter | null
+  interactive: boolean
+  yes: boolean
+  endpointUrl?: string
+  sslCertificateType?: AlexaSslCertificateType
+  env?: NodeJS.ProcessEnv
+  isAvailable?: SkillAvailabilityCheck
+  runCommand?: SkillCommandRunner
+  publisherFactory?: SkillPublisherFactory
+  detectTunnel?: TunnelDetector
+  ui: SkillUi
+}
+
+export interface PreparedSkillDeploy {
+  publisher: AlexaSkillPublisher
+  runtime: SkillPublishingRuntime
+  endpointUrl: string
+  sslCertificateType: AlexaSslCertificateType
+  vendorId: string
+  candidate: JsonRecord
+  settings: SkillPackageSettings
+}
+
+export type SkillDeployPreflightResult =
+  | { ok: true; prepared: PreparedSkillDeploy }
+  | { ok: false; cancelled: true }
+  | {
+      ok: false
+      code: string
+      message: string
+      vendors?: VendorSummary[]
+    }
+
+export async function preflightSkillDeploy(
+  options: SkillDeployPreflightOptions,
+): Promise<SkillDeployPreflightResult> {
+  let runtime: SkillPublishingRuntime
+  try {
+    runtime = resolvePublishingRuntime(options.draft)
+  } catch (error) {
+    return {
+      ok: false,
+      code:
+        error instanceof ConfigError ? error.code : 'SKILL_PUBLISHING_INVALID',
+      message: (error as Error).message,
+    }
+  }
+
+  const alexa = record(options.draft['alexa'])
+  const publicPort = Number(record(options.draft['server'])['port'] ?? 3456)
+  const endpoint = await ensureEndpointUrl({
+    ...(options.endpointUrl !== undefined
+      ? { endpointUrl: options.endpointUrl }
+      : typeof alexa['endpointUrl'] === 'string'
+        ? { endpointUrl: alexa['endpointUrl'] }
+        : {}),
+    publicPort: Number.isFinite(publicPort) ? publicPort : 3456,
+    prompt: options.prompt,
+    interactive: options.interactive,
+    yes: options.yes,
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.detectTunnel !== undefined
+      ? { detectTunnel: options.detectTunnel }
+      : {}),
+  })
+  if (!endpoint.ok) {
+    if ('cancelled' in endpoint) {
+      return { ok: false, cancelled: true }
+    }
+    return {
+      ok: false,
+      code: endpoint.code,
+      message: endpoint.message,
+    }
+  }
+
+  let sslCertificateType: AlexaSslCertificateType
+  try {
+    sslCertificateType = resolveSslCertificateType(
+      options.sslCertificateType ??
+        (typeof alexa['sslCertificateType'] === 'string'
+          ? alexa['sslCertificateType']
+          : undefined),
+    )
+  } catch (error) {
+    return {
+      ok: false,
+      code:
+        error instanceof ConfigError
+          ? error.code
+          : 'SKILL_SSL_CERTIFICATE_INVALID',
+      message: (error as Error).message,
+    }
+  }
+
+  const ready = await ensureAskReady({
+    binary: runtime.binary,
+    profile: runtime.profile,
+    env: options.env ?? process.env,
+    prompt: options.prompt,
+    interactive: options.interactive,
+    yes: options.yes,
+    ...(options.isAvailable !== undefined
+      ? { isAvailable: options.isAvailable }
+      : {}),
+    ...(options.runCommand !== undefined
+      ? { runCommand: options.runCommand }
+      : {}),
+    ...(options.publisherFactory !== undefined
+      ? { publisherFactory: options.publisherFactory }
+      : {}),
+    ui: options.ui,
+  })
+  if (!ready.ok) {
+    return {
+      ok: false,
+      code: ready.code,
+      message: ready.message,
+      ...(ready.vendors !== undefined ? { vendors: ready.vendors } : {}),
+    }
+  }
+
+  const vendor = await resolveVendorForDeploy({
+    vendors: ready.vendors,
+    ...(runtime.vendorId !== undefined ? { vendorId: runtime.vendorId } : {}),
+    prompt: options.prompt,
+    interactive: options.interactive,
+    yes: options.yes,
+  })
+  if (!vendor.ok) {
+    if ('cancelled' in vendor) {
+      return { ok: false, cancelled: true }
+    }
+    return {
+      ok: false,
+      code: vendor.code,
+      message: vendor.message,
+      ...(vendor.vendors !== undefined ? { vendors: vendor.vendors } : {}),
+    }
+  }
+
+  const candidate = cloneRecord(options.draft)
+  applyEndpointToRaw(candidate, endpoint.endpointUrl)
+  applySslCertificateToRaw(candidate, sslCertificateType)
+  return {
+    ok: true,
+    prepared: {
+      publisher: ready.publisher,
+      runtime,
+      endpointUrl: endpoint.endpointUrl,
+      sslCertificateType,
+      vendorId: vendor.vendorId,
+      candidate,
+      settings: rawSettings(candidate),
+    },
+  }
+}
+
+export interface ExecuteSkillDeployOptions {
+  existingSkillId?: string
+  onStep?: (step: DeploySkillStep) => void
+  sleep?: (milliseconds: number) => Promise<void>
+  now?: () => number
+}
+
+export async function executeSkillDeploy(
+  prepared: PreparedSkillDeploy,
+  options: ExecuteSkillDeployOptions = {},
+): Promise<DeploySkillResult> {
+  return deploySkillPackage(prepared.publisher, {
+    settings: prepared.settings,
+    vendorId: prepared.vendorId,
+    ...(options.existingSkillId !== undefined
+      ? { existingSkillId: options.existingSkillId }
+      : {}),
+    buildPollIntervalMs: prepared.runtime.buildPollIntervalMs,
+    buildTimeoutMs: prepared.runtime.buildTimeoutMs,
+    ...(options.onStep !== undefined ? { onStep: options.onStep } : {}),
+    ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  })
 }
 
 export function applyEndpointToRaw(raw: JsonRecord, endpointUrl: string): void {
@@ -706,6 +895,7 @@ export type SetupSkillDeployOutcome =
   | {
       kind: 'deployed'
       result: DeploySkillResult
+      candidate: JsonRecord
       actions: ConfigAction[]
       backupPaths: string[]
       skillPackagePath?: string
@@ -740,60 +930,18 @@ export async function maybeDeploySkillForSetup(
   }
 
   const failClosed = options.deployRequested && options.yes === true
-  const runtime = resolvePublishingRuntime(options.draft)
-  const alexa = record(options.draft['alexa'])
-  const publicPort = Number(record(options.draft['server'])['port'] ?? 3456)
-  const endpoint = await ensureEndpointUrl({
+  const preflight = await preflightSkillDeploy({
+    draft: options.draft,
+    prompt: options.prompt,
+    interactive: options.interactive,
+    yes: options.yes,
     ...(options.endpointUrl !== undefined
       ? { endpointUrl: options.endpointUrl }
-      : typeof alexa['endpointUrl'] === 'string'
-        ? { endpointUrl: alexa['endpointUrl'] }
-        : {}),
-    publicPort: Number.isFinite(publicPort) ? publicPort : 3456,
-    prompt: options.prompt,
-    interactive: options.interactive,
-    yes: options.yes,
-    ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(options.detectTunnel !== undefined
-      ? { detectTunnel: options.detectTunnel }
       : {}),
-  })
-  if (!endpoint.ok) {
-    if ('cancelled' in endpoint) {
-      return { kind: 'declined' }
-    }
-    return {
-      kind: 'failed',
-      code: endpoint.code,
-      message: endpoint.message,
-      failClosed,
-    }
-  }
-
-  let sslCertificateType: AlexaSslCertificateType
-  try {
-    sslCertificateType = resolveSslCertificateType(
-      options.sslCertificateType ??
-        (typeof alexa['sslCertificateType'] === 'string'
-          ? alexa['sslCertificateType']
-          : undefined),
-    )
-  } catch (error) {
-    return {
-      kind: 'failed',
-      code: (error as ConfigError).code,
-      message: (error as Error).message,
-      failClosed,
-    }
-  }
-
-  const ready = await ensureAskReady({
-    binary: runtime.binary,
-    profile: runtime.profile,
-    env: options.env ?? process.env,
-    prompt: options.prompt,
-    interactive: options.interactive,
-    yes: options.yes,
+    ...(options.sslCertificateType !== undefined
+      ? { sslCertificateType: options.sslCertificateType }
+      : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
     ...(options.isAvailable !== undefined
       ? { isAvailable: options.isAvailable }
       : {}),
@@ -803,50 +951,31 @@ export async function maybeDeploySkillForSetup(
     ...(options.publisherFactory !== undefined
       ? { publisherFactory: options.publisherFactory }
       : {}),
+    ...(options.detectTunnel !== undefined
+      ? { detectTunnel: options.detectTunnel }
+      : {}),
     ui,
   })
-  if (!ready.ok) {
-    return {
-      kind: 'failed',
-      code: ready.code,
-      message: ready.message,
-      failClosed,
-    }
-  }
-
-  const vendor = await resolveVendorForDeploy({
-    vendors: ready.vendors,
-    ...(runtime.vendorId !== undefined ? { vendorId: runtime.vendorId } : {}),
-    prompt: options.prompt,
-    interactive: options.interactive,
-    yes: options.yes,
-  })
-  if (!vendor.ok) {
-    if ('cancelled' in vendor) {
+  if (!preflight.ok) {
+    if ('cancelled' in preflight) {
       return { kind: 'declined' }
     }
     return {
       kind: 'failed',
-      code: vendor.code,
-      message: vendor.message,
+      code: preflight.code,
+      message: preflight.message,
       failClosed,
     }
   }
 
-  const candidate = cloneRecord(options.draft)
-  applyEndpointToRaw(candidate, endpoint.endpointUrl)
-  applySslCertificateToRaw(candidate, sslCertificateType)
-  ui.info(`Deploying Alexa skill with profile "${runtime.profile}"`)
+  const prepared = preflight.prepared
+  ui.info(`Deploying Alexa skill with profile "${prepared.runtime.profile}"`)
   let result: DeploySkillResult
   try {
-    result = await deploySkillPackage(ready.publisher, {
-      settings: rawSettings(candidate),
-      vendorId: vendor.vendorId,
+    result = await executeSkillDeploy(prepared, {
       ...(options.applicationId !== undefined
         ? { existingSkillId: options.applicationId }
         : {}),
-      buildPollIntervalMs: runtime.buildPollIntervalMs,
-      buildTimeoutMs: runtime.buildTimeoutMs,
       onStep: (step) => ui.info(step.message),
       ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
@@ -863,7 +992,8 @@ export async function maybeDeploySkillForSetup(
     }
   }
 
-  applyDeployResultToRaw(candidate, result, runtime)
+  const candidate = cloneRecord(prepared.candidate)
+  applyDeployResultToRaw(candidate, result, prepared.runtime)
   try {
     const files = buildSkillPackageFiles(rawSettings(candidate))
     const persisted = persistSkillDeployment({
@@ -881,6 +1011,7 @@ export async function maybeDeploySkillForSetup(
     return {
       kind: 'deployed',
       result,
+      candidate,
       actions: persisted.actions,
       backupPaths: persisted.backupPaths,
       ...(persisted.skillPackagePath !== undefined

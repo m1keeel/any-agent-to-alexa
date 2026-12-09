@@ -1792,7 +1792,7 @@ describe('setup', () => {
     expect(state?.applicationId).toBe('amzn1.ask.skill.deployed')
   })
 
-  it('fails closed for --yes --deploy-skill without an endpoint', async () => {
+  it('fails closed for --yes --deploy-skill without an endpoint and allows a corrected retry', async () => {
     const dir = tempDir()
     const capture = captureIo()
     const code = await runSetup({
@@ -1812,7 +1812,224 @@ describe('setup', () => {
     expect(parseJson(capture.out)).toMatchObject({
       error: { code: 'ENDPOINT_REQUIRED' },
     })
-    expect(loadSetupState(join(dir, 'setup.json'))).not.toBeNull()
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(loadSetupState(join(dir, 'setup.json'))).toBeNull()
+
+    const publisher = fakeSkillPublisher()
+    const retry = captureIo()
+    const retryCode = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: retry.io,
+      interactive: false,
+      tunnelDetector: noTunnel,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(retryCode).toBe(1)
+    expect(publisher.calls).toContain('create')
+    expect(loadSetupState(join(dir, 'setup.json'))?.applicationId).toBe(
+      'amzn1.ask.skill.deployed',
+    )
+  })
+
+  it('fails closed for --yes --deploy-skill without ask-cli and leaves no partial state', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => false,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_NOT_INSTALLED' },
+    })
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(loadSetupState(join(dir, 'setup.json'))).toBeNull()
+  })
+
+  it('fails closed for --yes --deploy-skill with unauthenticated ask-cli and leaves no partial state', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () =>
+        fakeSkillPublisher({
+          listVendors: async () => {
+            throw new SkillPublisherError(
+              'ASK_AUTH_REQUIRED',
+              'ask-cli authentication expired',
+            )
+          },
+        }),
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_AUTH_REQUIRED' },
+    })
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    expect(loadSetupState(join(dir, 'setup.json'))).toBeNull()
+  })
+
+  it('honors --yes --deploy-skill with an explicit --user-id and finalizes config.json', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const publisher = fakeSkillPublisher()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(0)
+    expect(publisher.calls).toContain('create')
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    const config = readConfig(join(dir, 'config.json')) as {
+      alexa: { applicationId: string; allowedUserIds: string[] }
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.deployed')
+    expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.test'])
+  })
+
+  it('re-syncs an existing config.json skill with --deploy-skill --yes', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.existing',
+      endpointUrl: 'https://voice.example.test/alexa',
+      enabledLocales: ['en-US'],
+      publishing: { binary: askFixture, profile: 'default' },
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath,
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(0)
+    const config = readConfig(configPath) as {
+      alexa: { applicationId: string; publishing?: Record<string, unknown> }
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.existing')
+    expect(config.alexa.publishing).toMatchObject({
+      profile: 'default',
+      vendorId: 'VENDOR_1',
+    })
+    const commands = readFileSync(join(dir, 'fake-ask-log.jsonl'), 'utf8')
+    expect(commands).toContain('update-skill-manifest')
+    expect(commands).not.toContain('create-skill-for-vendor')
+  })
+
+  it('does not invoke ask-cli in --dry-run with --deploy-skill', async () => {
+    const dir = tempDir()
+    let availabilityChecks = 0
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      dryRun: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => {
+        availabilityChecks += 1
+        return true
+      },
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(availabilityChecks).toBe(0)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
+
+  it('labels automated Amazon changes in the finalized setup plan', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir)
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => fakeSkillPublisher(),
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).toContain(
+      'Amazon changes: automated development-stage deployment via ask-cli',
+    )
+    expect(capture.err.join('\n')).not.toContain('Amazon changes: manual')
   })
 
   it('skips the Skill ID prompt during --resume when setup state has an applicationId', async () => {
@@ -1879,6 +2096,262 @@ describe('setup', () => {
     expect(resumedState?.applicationId).toBe('amzn1.ask.skill.existing')
     expect(resumedState?.draft).toMatchObject({
       alexa: { sslCertificateType: 'Trusted' },
+    })
+  })
+
+  it('deploys interactively when identity is already complete', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const publisher = fakeSkillPublisher()
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.existing',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      json: true,
+      io: capture.io,
+      prompt: setupJourneyPrompt(true),
+      interactive: true,
+      tunnelDetector: noTunnel,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(code).toBe(0)
+    expect(publisher.calls).toContain('update')
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    const config = readConfig(join(dir, 'config.json')) as {
+      alexa: { applicationId: string; allowedUserIds: string[] }
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.existing')
+    expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.test'])
+  })
+
+  it('once again skips the Skill ID prompt when resuming with an applicationId and completes pairing', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const port = await freePort()
+    const state = makeSetupState({
+      stage: 'console_ready',
+      applicationId: 'amzn1.ask.skill.existing',
+      allowedUserIds: [],
+      draft: {
+        version: 1,
+        server: { host: '127.0.0.1', port },
+        localApi: { enabled: true, host: '127.0.0.1', port: port + 1 },
+        alexa: {
+          defaultLocale: 'en-US',
+          enabledLocales: ['en-US'],
+          invocationNames: {},
+          endpointUrl: 'https://voice.example.test/alexa',
+        },
+        storage: { dbPath: join(dir, 'bridge.db') },
+        defaults: { securityMode: 'read-only', jobTimeoutMs: 300000 },
+        agents: {
+          claude: {
+            driver: 'generic-cli',
+            displayName: 'Claude',
+            aliases: ['claude'],
+            enabled: true,
+            driverConfig: {
+              command: process.execPath,
+              argsTemplate: [
+                '-e',
+                'console.log(process.argv[1])',
+                '{{prompt}}',
+              ],
+            },
+          },
+        },
+        workspaces: {},
+      },
+    })
+    writeFileSync(join(dir, 'setup.json'), serializeSetupState(state))
+    const fixtureUrl = new URL(
+      '../../../tests/fixtures/alexa/es-ES.json',
+      import.meta.url,
+    )
+    const fixture = JSON.parse(
+      readFileSync(fixtureUrl, 'utf8').replaceAll(
+        'amzn1.ask.skill.test',
+        'amzn1.ask.skill.existing',
+      ),
+    ) as Record<string, Record<string, unknown>>
+    const envelope = fixture['askAgent']!
+    ;(
+      envelope['context'] as { System: { user: { userId: string } } }
+    ).System.user.userId = 'amzn1.ask.account.paired'
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const textPrompts: string[] = []
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+      text: (options) => {
+        textPrompts.push(options.message)
+        return options.defaultValue ?? null
+      },
+    })
+    const capture = captureIo()
+    const flowPromise = runSetup({
+      configPath,
+      resume: true,
+      pairingTimeoutMs: 5000,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      pairingSignatureVerifier: { verify: async () => undefined },
+      pairingTimestampVerifier: { verify: async () => undefined },
+      onPairingListening: listening,
+    })
+    await ready
+    const response = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify(envelope),
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'pairing_required' })
+    expect(await flowPromise).toBe(0)
+    expect(textPrompts).not.toContain('Alexa Skill ID (applicationId)')
+    expect(existsSync(configPath)).toBe(true)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    const config = readConfig(configPath) as {
+      alexa: { applicationId: string; allowedUserIds: string[] }
+    }
+    expect(config.alexa.applicationId).toBe('amzn1.ask.skill.existing')
+    expect(config.alexa.allowedUserIds).toContain('amzn1.ask.account.paired')
+  })
+
+  it('shows a tunnel suggestion during --resume when the endpoint is missing', async () => {
+    const dir = tempDir()
+    const port = await freePort()
+    const state = makeSetupState({
+      stage: 'console_ready',
+      applicationId: 'amzn1.ask.skill.existing',
+      allowedUserIds: [],
+      draft: {
+        version: 1,
+        server: { host: '127.0.0.1', port },
+        localApi: { enabled: true, host: '127.0.0.1', port: port + 1 },
+        alexa: {
+          defaultLocale: 'en-US',
+          enabledLocales: ['en-US'],
+          invocationNames: {},
+        },
+        storage: { dbPath: join(dir, 'bridge.db') },
+        defaults: { securityMode: 'read-only', jobTimeoutMs: 300000 },
+        agents: {
+          claude: {
+            driver: 'generic-cli',
+            displayName: 'Claude',
+            aliases: ['claude'],
+            enabled: true,
+            driverConfig: {
+              command: process.execPath,
+              argsTemplate: [
+                '-e',
+                'console.log(process.argv[1])',
+                '{{prompt}}',
+              ],
+            },
+          },
+        },
+        workspaces: {},
+      },
+    })
+    writeFileSync(join(dir, 'setup.json'), serializeSetupState(state))
+    const textPrompts: string[] = []
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+      text: (options) => {
+        textPrompts.push(options.message)
+        return options.defaultValue ?? null
+      },
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      resume: true,
+      pairingTimeoutMs: 60,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: async () => ({
+        kind: 'tailscale',
+        suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
+        suggestedSslCertificateType: 'Wildcard',
+        funnelActive: false,
+        startCommand: 'tailscale funnel 3456',
+        cloudflareFallbackCommand:
+          'cloudflared tunnel --url http://127.0.0.1:3456',
+      }),
+    })
+    expect(code).toBe(0)
+    expect(textPrompts).toContain('Public HTTPS endpoint ending in /alexa')
+    expect(prompt.notes.join('\n')).toContain(
+      'Tailscale MagicDNS: https://my-mac.tail1234.ts.net/alexa',
+    )
+    expect(loadSetupState(join(dir, 'setup.json'))?.draft).toMatchObject({
+      alexa: { endpointUrl: 'https://my-mac.tail1234.ts.net/alexa' },
+    })
+  })
+
+  it('shows the Tailscale suggestion inside the setup endpoint prompt', async () => {
+    const dir = tempDir()
+    const prompt = setupJourneyPrompt(false)
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: async () => ({
+        kind: 'tailscale',
+        suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
+        suggestedSslCertificateType: 'Wildcard',
+        funnelActive: false,
+        startCommand: 'tailscale funnel 3456',
+        cloudflareFallbackCommand:
+          'cloudflared tunnel --url http://127.0.0.1:3456',
+      }),
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => fakeSkillPublisher(),
+    })
+    expect(code).toBe(0)
+    expect(prompt.notes.join('\n')).toContain(
+      'Tailscale MagicDNS: https://my-mac.tail1234.ts.net/alexa',
+    )
+    expect(prompt.logs.join('\n')).not.toContain(
+      'Amazon account changes remain manual',
+    )
+    expect(prompt.logs.join('\n')).toContain('ask-cli')
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state?.draft).toMatchObject({
+      alexa: { endpointUrl: 'https://my-mac.tail1234.ts.net/alexa' },
     })
   })
 })

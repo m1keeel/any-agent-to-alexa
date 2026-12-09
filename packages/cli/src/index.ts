@@ -185,7 +185,7 @@ export function buildProgram(): Command {
     )
     .option(
       '--deploy-skill',
-      'deploy the Alexa skill with ask-cli after writing local files',
+      'deploy the Alexa skill with ask-cli during setup',
     )
     .option(
       '--invocation <locale=phrase>',

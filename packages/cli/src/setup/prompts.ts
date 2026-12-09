@@ -61,6 +61,7 @@ export interface SetupPromptOptions {
   allowedUserIds: readonly string[]
   allowCreateDirectory?: boolean
   tunnelDetector?: TunnelDetector
+  deploySkill?: boolean
 }
 
 export interface SetupPromptResult {
@@ -1058,7 +1059,9 @@ export async function runSetupPromptJourney(
 
   prompt.intro('AATA setup')
   prompt.log.info(
-    'AATA reviews local changes before applying them. Amazon account changes remain manual.',
+    options.deploySkill === true
+      ? 'AATA reviews local changes before applying them. The Alexa skill can then be deployed automatically via ask-cli.'
+      : 'AATA reviews local changes before applying them. Afterward you can deploy the Alexa skill via ask-cli or use the manual console steps.',
   )
 
   let sections: SetupSection[] = [...SETUP_SECTIONS]

@@ -8,6 +8,7 @@ import {
   buildSkillPackageFiles,
   deploySkillPackage,
   inspectSkillStatus,
+  isPlaceholderEndpointUrl,
   type AlexaSkillPublisher,
   type DeploySkillResult,
   type SkillRemoteReport,
@@ -91,13 +92,19 @@ function isCommandResult(
   return 'status' in value
 }
 
-function loadSkillState(context: CommandContext): SkillState | CommandResult {
+function loadSkillState(
+  context: CommandContext,
+  options: { strictConfig?: boolean } = {},
+): SkillState | CommandResult {
   let loaded
   let configError: unknown
   try {
     loaded = context.store.load()
   } catch (error) {
     configError = error
+    if (options.strictConfig === true) {
+      return errorFromUnknown(context.paths, error)
+    }
   }
 
   if (loaded !== undefined && loaded.exists) {
@@ -111,6 +118,9 @@ function loadSkillState(context: CommandContext): SkillState | CommandResult {
       }
     } catch (error) {
       configError = error
+      if (options.strictConfig === true) {
+        return errorFromUnknown(context.paths, error)
+      }
     }
   }
 
@@ -197,8 +207,15 @@ export async function runSkillAuth(
   const context = createCommandContext(options)
   try {
     let raw: JsonRecord = {}
-    const state = loadSkillState(context)
-    if (!isCommandResult(state)) {
+    const state = loadSkillState(context, { strictConfig: true })
+    if (isCommandResult(state)) {
+      if (state.error?.code !== 'SKILL_SETUP_REQUIRED') {
+        return emitResult(context.io, state, {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        })
+      }
+    } else {
       raw = state.raw
     }
     const runtime = resolvePublishingRuntime(raw, {
@@ -350,6 +367,26 @@ export async function runSkillDeploy(
 
     if (context.options.dryRun === true) {
       if (providedEndpoint !== undefined && providedEndpoint.trim() !== '') {
+        if (isPlaceholderEndpointUrl(providedEndpoint)) {
+          return emitResult(
+            context.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: context.paths.configPath,
+              error: {
+                code: 'ENDPOINT_REQUIRED',
+                message:
+                  'The endpoint placeholder must be replaced with your public HTTPS URL ending in /alexa.',
+              },
+            },
+            {
+              json: context.options.json === true,
+              nonInteractive: !context.interactive,
+            },
+          )
+        }
         const endpointResult =
           AlexaEndpointUrlSchema.safeParse(providedEndpoint)
         if (!endpointResult.success) {
@@ -734,7 +771,10 @@ export async function runSkillDeploy(
   }
 }
 
-function statusLines(report: SkillRemoteReport): string[] {
+function statusLines(
+  report: SkillRemoteReport,
+  state: { built: boolean; failed: boolean },
+): string[] {
   const lines = [
     `Skill: ${report.skillId}`,
     `Manifest build: ${report.status.manifest.status}`,
@@ -758,9 +798,21 @@ function statusLines(report: SkillRemoteReport): string[] {
   lines.push(
     `Testing enablement: ${report.enabledForTesting ? 'enabled' : 'disabled'}`,
   )
+  if (state.failed) {
+    lines.push(
+      'Warning: one or more builds failed. Fix the errors, then run "aata skill deploy".',
+    )
+  } else if (!state.built) {
+    lines.push(
+      'Warning: one or more builds are still in progress or missing. Re-run "aata skill status" shortly or run "aata skill deploy".',
+    )
+  }
   if (report.drift.length === 0) {
     lines.push('Drift: none (local and remote are in sync)')
   } else {
+    lines.push(
+      'Warning: remote drift detected. Run "aata skill deploy" to sync the skill.',
+    )
     lines.push('Drift:')
     for (const item of report.drift) {
       lines.push(`  - ${item.message}`)
@@ -822,7 +874,7 @@ export async function runSkillStatus(
       settings.enabledLocales.every(
         (locale) => report.interactionModels[locale]?.status === 'SUCCEEDED',
       )
-    const code = failed || !built || !report.inSync ? 1 : 0
+    const code = failed ? 1 : 0
     const nextSteps = failed
       ? ['Fix the reported build errors, then run "aata skill deploy".']
       : !built
@@ -840,6 +892,7 @@ export async function runSkillStatus(
       data: {
         report,
         inSync: report.inSync,
+        built,
         enabledForTesting: report.enabledForTesting,
         failed,
       },
@@ -847,7 +900,7 @@ export async function runSkillStatus(
     }
     emitResult(context.io, result, {
       json: context.options.json === true,
-      humanLines: statusLines(report),
+      humanLines: statusLines(report, { built, failed }),
       nonInteractive: !context.interactive,
     })
     return code

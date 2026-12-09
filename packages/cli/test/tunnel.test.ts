@@ -142,4 +142,29 @@ if (args === 'status --json') {
       })
     },
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'times out a hung tailscale subprocess',
+    async () => {
+      const dir = tempDir()
+      const binary = join(dir, 'tailscale')
+      writeFileSync(
+        binary,
+        `#!/usr/bin/env node
+setInterval(() => {}, 1000)
+`,
+      )
+      chmodSync(binary, 0o755)
+      const started = Date.now()
+      const suggestion = await detectTunnelSuggestion(3456, {
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH ?? ''}`,
+        },
+        timeoutMs: 100,
+      })
+      expect(suggestion.kind).toBe('none')
+      expect(Date.now() - started).toBeLessThan(2000)
+    },
+  )
 })
