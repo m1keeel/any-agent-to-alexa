@@ -164,6 +164,32 @@ describe('BridgeConfigSchema', () => {
     expect(BridgeConfigSchema.safeParse(tooShort).success).toBe(false)
   })
 
+  it('enforces publishing upper bounds, provider and vendorId shape', () => {
+    const tooSlow = baseConfigInput()
+    ;(tooSlow['alexa'] as Record<string, unknown>)['publishing'] = {
+      buildPollIntervalMs: 30001,
+    }
+    expect(BridgeConfigSchema.safeParse(tooSlow).success).toBe(false)
+
+    const tooLong = baseConfigInput()
+    ;(tooLong['alexa'] as Record<string, unknown>)['publishing'] = {
+      buildTimeoutMs: 300001,
+    }
+    expect(BridgeConfigSchema.safeParse(tooLong).success).toBe(false)
+
+    const badProvider = baseConfigInput()
+    ;(badProvider['alexa'] as Record<string, unknown>)['publishing'] = {
+      provider: 'smapi',
+    }
+    expect(BridgeConfigSchema.safeParse(badProvider).success).toBe(false)
+
+    const emptyVendor = baseConfigInput()
+    ;(emptyVendor['alexa'] as Record<string, unknown>)['publishing'] = {
+      vendorId: '   ',
+    }
+    expect(BridgeConfigSchema.safeParse(emptyVendor).success).toBe(false)
+  })
+
   it('accepts the Phase 2 progressive response and LLM summarizer settings', () => {
     const input = baseConfigInput()
     ;(input['alexa'] as Record<string, unknown>)['progressiveResponse'] = {
