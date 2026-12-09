@@ -6,8 +6,8 @@ import {
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import {
-  SKILL_PACKAGE_ENDPOINT_PLACEHOLDER,
   buildSkillPackageFiles,
+  isPlaceholderEndpointUrl,
   type SkillPackageSettings,
 } from '../skill-package.js'
 import {
@@ -69,7 +69,7 @@ function validateEndpointUrl(endpointUrl: string | undefined): string {
   if (
     endpointUrl === undefined ||
     endpointUrl.trim() === '' ||
-    endpointUrl === SKILL_PACKAGE_ENDPOINT_PLACEHOLDER
+    isPlaceholderEndpointUrl(endpointUrl)
   ) {
     throw new SkillPublisherError(
       'ENDPOINT_REQUIRED',
@@ -368,6 +368,7 @@ export async function inspectSkillStatus(
   for (const [locale, snapshot] of Object.entries(status.interactionModels)) {
     interactionModels[locale] = { ...snapshot }
   }
+  const drift: SkillDriftItem[] = []
   for (const locale of input.settings.enabledLocales) {
     if (!manifest.locales.includes(locale)) {
       continue
@@ -384,9 +385,15 @@ export async function inspectSkillStatus(
       ...snapshot,
       ...(invocationName !== undefined ? { invocationName } : {}),
     }
+    if (invocationName === undefined) {
+      drift.push({
+        kind: 'interactionModel',
+        locale,
+        message: `Interaction model for ${locale} is missing remotely; run "aata skill deploy" to upload it.`,
+      })
+    }
   }
 
-  const drift: SkillDriftItem[] = []
   if (!endpointsMatch(input.settings.endpointUrl, manifest.endpointUrl)) {
     drift.push({
       kind: 'endpointUrl',

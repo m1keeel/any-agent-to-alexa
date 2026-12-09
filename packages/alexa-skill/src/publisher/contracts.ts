@@ -122,6 +122,7 @@ export type SkillDriftKind =
   | 'sslCertificateType'
   | 'missingLocale'
   | 'extraLocale'
+  | 'interactionModel'
   | 'invocationName'
   | 'enablement'
 

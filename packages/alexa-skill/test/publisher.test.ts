@@ -85,6 +85,14 @@ function calls(env: NodeJS.ProcessEnv): FakeCall[] {
     .map((line) => JSON.parse(line) as FakeCall)
 }
 
+function fakeState(env: NodeJS.ProcessEnv): Record<string, unknown> {
+  const path = env['AATA_FAKE_ASK_STATE']
+  if (path === undefined || !existsSync(path)) {
+    return {}
+  }
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+}
+
 function settings(
   overrides: Partial<SkillPackageSettings> = {},
 ): SkillPackageSettings {
@@ -150,6 +158,19 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
       enabledForTesting: true,
     })
     expect(result.enabledLocales).toEqual(['en-US', 'es-ES'])
+
+    const statusLog = fakeState(env)['statusLog'] as Array<{
+      manifest: string
+      interactionModel: Record<string, string>
+    }>
+    expect(statusLog.map((entry) => entry.manifest)).toContain('IN_PROGRESS')
+    expect(statusLog.map((entry) => entry.manifest)).toContain('SUCCEEDED')
+    expect(statusLog.map((entry) => entry.interactionModel['en-US'])).toContain(
+      'IN_PROGRESS',
+    )
+    expect(statusLog.map((entry) => entry.interactionModel['en-US'])).toContain(
+      'SUCCEEDED',
+    )
 
     const recorded = calls(env)
     const commands = recorded.map((call) => call.args[1])
@@ -379,12 +400,142 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
   })
 })
 
+describe('AskCliSkillPublisher edge cases', () => {
+  it('reports healthcheck version and missing binaries', async () => {
+    const dir = tempDir()
+    const healthy = await publisherFor(fakeEnv(dir)).healthcheck()
+    expect(healthy).toMatchObject({ ok: true, version: '2.30.0' })
+
+    const failedEnv = fakeEnv(dir, { scenario: 'version-fail' })
+    const failed = await publisherFor(failedEnv).healthcheck()
+    expect(failed.ok).toBe(false)
+
+    const missing = await new AskCliSkillPublisher({
+      binary: join(dir, 'missing-ask'),
+      profile: 'default',
+      env: process.env,
+    }).healthcheck()
+    expect(missing.ok).toBe(false)
+  })
+
+  it('times out a hung subprocess with COMMAND_FAILED', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'hang' })
+    const publisher = new AskCliSkillPublisher({
+      binary: fixture,
+      profile: 'default',
+      timeoutMs: 100,
+      env,
+    })
+    await expectPublisherError(publisher.listVendors(), 'COMMAND_FAILED')
+  })
+
+  it('rejects unparseable stdout JSON', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'invalid-json' })
+    await expectPublisherError(
+      publisherFor(env).listVendors(),
+      'COMMAND_FAILED',
+    )
+
+    const statusEnv = fakeEnv(dir, { scenario: 'invalid-status-json' })
+    await expectPublisherError(
+      publisherFor(statusEnv).getSkillStatus('amzn1.ask.skill.fake'),
+      'COMMAND_FAILED',
+    )
+  })
+
+  it('rejects a non-matching explicit vendor ID', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir)
+    const error = await expectPublisherError(
+      deploySkillPackage(publisherFor(env), {
+        settings: settings(),
+        vendorId: 'VENDOR_MISSING',
+        ...deployOptions(),
+      }),
+      'VENDOR_AMBIGUOUS',
+    )
+    expect(error.vendors?.map((vendor) => vendor.id)).toEqual(['VENDOR_1'])
+  })
+
+  it('does not treat a non-auth "configure" error as an auth failure', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'configure-error' })
+    await expectPublisherError(
+      publisherFor(env).createSkill('VENDOR_1', '{}'),
+      'COMMAND_FAILED',
+    )
+  })
+
+  it('scrubs JSON-quoted LWA tokens and secrets from errors', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'lwa-json-error' })
+    const error = await expectPublisherError(
+      publisherFor(env).listVendors(),
+      'COMMAND_FAILED',
+    )
+    const message = error.message
+    expect(message).not.toContain('Atza|')
+    expect(message).not.toContain('shh')
+    expect(message).not.toContain('id-token')
+    expect(message).toContain('[redacted]')
+  })
+
+  it('reads enabled, disabled and compatibility enablement responses', async () => {
+    const dir = tempDir()
+    const empty = fakeEnv(dir, {
+      scenario: 'enablement-empty',
+      state: { enabled: true },
+    })
+    expect(
+      await publisherFor(empty).getEnablementStatus('amzn1.ask.skill.fake'),
+    ).toBe(true)
+
+    const notFound = fakeEnv(dir, {
+      scenario: 'enablement-404',
+      state: { enabled: false },
+    })
+    expect(
+      await publisherFor(notFound).getEnablementStatus('amzn1.ask.skill.fake'),
+    ).toBe(false)
+
+    const compatibility = fakeEnv(dir, {
+      scenario: 'enablement-status-only',
+      state: { enabled: true },
+    })
+    expect(
+      await publisherFor(compatibility).getEnablementStatus(
+        'amzn1.ask.skill.fake',
+      ),
+    ).toBe(true)
+
+    const auth = fakeEnv(dir, { scenario: 'auth-fail' })
+    await expectPublisherError(
+      publisherFor(auth).getEnablementStatus('amzn1.ask.skill.fake'),
+      'ASK_AUTH_REQUIRED',
+    )
+  })
+
+  it('returns undefined when a remote interaction model is missing', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'model-404' })
+    expect(
+      await publisherFor(env).getInteractionModelInvocationName(
+        'amzn1.ask.skill.fake',
+        'en-US',
+      ),
+    ).toBeUndefined()
+  })
+})
+
 describe('inspectSkillStatus', () => {
   it('reports an in-sync remote skill', async () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {
       state: {
-        statusPolls: 0,
+        manifestPolls: 0,
+        modelPolls: 0,
         manifestPendingPolls: 0,
         modelPendingPolls: 0,
         locales: ['en-US'],
@@ -408,11 +559,36 @@ describe('inspectSkillStatus', () => {
     })
   })
 
+  it('reports a missing remote interaction model as drift', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'model-404',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const report = await inspectSkillStatus(publisherFor(env), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(report.inSync).toBe(false)
+    expect(report.drift.map((item) => item.kind)).toContain('interactionModel')
+  })
+
   it('detects missing local locales', async () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {
       state: {
-        statusPolls: 0,
+        manifestPolls: 0,
+        modelPolls: 0,
         manifestPendingPolls: 0,
         modelPendingPolls: 0,
         locales: ['en-US'],
@@ -437,7 +613,8 @@ describe('inspectSkillStatus', () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {
       state: {
-        statusPolls: 0,
+        manifestPolls: 0,
+        modelPolls: 0,
         manifestPendingPolls: 0,
         modelPendingPolls: 0,
         locales: ['en-US', 'es-ES'],

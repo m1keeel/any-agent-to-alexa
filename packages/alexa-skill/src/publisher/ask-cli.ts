@@ -82,9 +82,10 @@ function scrubSecrets(value: string): string {
     .replace(/authorization\s*:\s*\S+/gi, 'authorization: [redacted]')
     .replace(/\bbearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(
-      /\b(token|cookie|refresh_token|access_token|password|secret)\s*[=:]\s*\S+/gi,
+      /(?<![A-Za-z0-9_])["']?(authorization|token|cookie|refresh_token|access_token|id_token|client_secret|password|secret)["']?\s*[=:]\s*["']?[^"'\s,}]+["']?/gi,
       '$1=[redacted]',
     )
+    .replace(/\bAtz[ar]\|[A-Za-z0-9._~+/=-]+/gi, '[redacted-lwa-token]')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -250,7 +251,19 @@ function extractSkillId(payload: unknown): string {
 }
 
 function looksLikeAuthFailure(value: string): boolean {
-  return /\b(401|403)\b|unauthori[sz]ed|forbidden|not authenticated|unauthenticated|authentication|credentials|token.{0,40}(expired|invalid)|profile.{0,40}(not found|not configured|missing)|lwa|login|sign[ -]?in|reauthenticate|configure/i.test(
+  return /\b(401|403)\b|unauthori[sz]ed|forbidden|not authenticated|unauthenticated|authentication|credentials|token.{0,40}(expired|invalid)|profile.{0,40}(not found|not configured|missing)|lwa|login|sign[ -]?in|reauthenticate|ask configure/i.test(
+    value,
+  )
+}
+
+function looksLikeNotFound(value: string): boolean {
+  return /\b404\b|not found|does not exist|no such (resource|model|skill|enablement)|enablement.{0,40}(not found|not enabled)/i.test(
+    value,
+  )
+}
+
+function looksLikeUnknownCommand(value: string): boolean {
+  return /(unknown|unrecognized|invalid|unsupported).{0,30}(command|subcommand|operation)|command.{0,30}(not found|not recognized)|no such command|not a valid (command|subcommand|operation)/i.test(
     value,
   )
 }
@@ -395,20 +408,65 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   }
 
   async getEnablementStatus(skillId: string): Promise<boolean> {
-    const payload = await this.runSmapiJson([
+    const baseArgs = ['--skill-id', skillId, '--stage', 'development']
+    const commands = [
       'get-skill-enablement',
-      '--skill-id',
-      skillId,
-      '--stage',
-      'development',
-    ])
-    const root = record(payload)
-    const direct = root['enabled']
-    if (typeof direct === 'boolean') {
-      return direct
+      'get-skill-enablement-status',
+    ] as const
+    let lastError: SkillPublisherError | undefined
+    for (const [index, command] of commands.entries()) {
+      const result = await this.runSmapiCommand([command, ...baseArgs])
+      const output = `${result.stderr}\n${result.stdout}`
+      if (result.exitCode === 0) {
+        const trimmed = stripAnsi(result.stdout).trim()
+        if (trimmed === '') {
+          return true
+        }
+        const payload = parseJsonOutput(result.stdout)
+        if (payload === undefined) {
+          throw new SkillPublisherError(
+            'COMMAND_FAILED',
+            `ask smapi ${command} did not return valid JSON`,
+          )
+        }
+        const root = record(payload)
+        const direct = root['enabled']
+        if (typeof direct === 'boolean') {
+          return direct
+        }
+        const nested = record(root['enablement'])['enabled']
+        if (typeof nested === 'boolean') {
+          return nested
+        }
+        return true
+      }
+      const mapped = this.commandError([command], result)
+      if (
+        mapped.code === 'ASK_AUTH_REQUIRED' ||
+        mapped.code === 'AMAZON_TOS_REQUIRED' ||
+        mapped.code === 'ASK_NOT_INSTALLED'
+      ) {
+        throw mapped
+      }
+      if (index === 0 && looksLikeUnknownCommand(output)) {
+        lastError = mapped
+        continue
+      }
+      if (looksLikeUnknownCommand(output)) {
+        throw mapped
+      }
+      if (looksLikeNotFound(output)) {
+        return false
+      }
+      throw mapped
     }
-    const nested = record(root['enablement'])['enabled']
-    return nested === true
+    throw (
+      lastError ??
+      new SkillPublisherError(
+        'COMMAND_FAILED',
+        'Could not read the skill enablement status',
+      )
+    )
   }
 
   async getManifestSummary(
@@ -444,7 +502,7 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     skillId: string,
     locale: SupportedLocale,
   ): Promise<string | undefined> {
-    const payload = await this.runSmapiJson([
+    const result = await this.runSmapiCommand([
       'get-interaction-model',
       '--skill-id',
       skillId,
@@ -453,6 +511,32 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
       '--locale',
       locale,
     ])
+    if (result.exitCode !== 0) {
+      const output = `${result.stderr}\n${result.stdout}`
+      const mapped = this.commandError(['get-interaction-model'], result)
+      if (
+        mapped.code === 'ASK_AUTH_REQUIRED' ||
+        mapped.code === 'AMAZON_TOS_REQUIRED' ||
+        mapped.code === 'ASK_NOT_INSTALLED'
+      ) {
+        throw mapped
+      }
+      if (looksLikeNotFound(output)) {
+        return undefined
+      }
+      throw mapped
+    }
+    const trimmed = stripAnsi(result.stdout).trim()
+    if (trimmed === '') {
+      return undefined
+    }
+    const payload = parseJsonOutput(result.stdout)
+    if (payload === undefined) {
+      throw new SkillPublisherError(
+        'COMMAND_FAILED',
+        'ask smapi get-interaction-model did not return valid JSON',
+      )
+    }
     const root = record(payload)
     const languageModel = recordAt(root, ['interactionModel', 'languageModel'])
     if (languageModel === null) {
@@ -477,8 +561,12 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     }
   }
 
+  private runSmapiCommand(args: string[]): Promise<RunResult> {
+    return this.run(['smapi', ...args, '--profile', this.profile])
+  }
+
   private async runSmapiJson(args: string[]): Promise<unknown> {
-    const result = await this.run(['smapi', ...args, '--profile', this.profile])
+    const result = await this.runSmapiCommand(args)
     if (result.exitCode !== 0) {
       throw this.commandError(args, result)
     }
@@ -493,7 +581,7 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   }
 
   private async runSmapi(args: string[]): Promise<void> {
-    const result = await this.run(['smapi', ...args, '--profile', this.profile])
+    const result = await this.runSmapiCommand(args)
     if (result.exitCode !== 0) {
       throw this.commandError(args, result)
     }

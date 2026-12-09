@@ -15,6 +15,28 @@ import { getSkillPackageDir } from './skill-package-path.js'
 export const SKILL_PACKAGE_ENDPOINT_PLACEHOLDER =
   'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa'
 
+const PLACEHOLDER_ENDPOINT_HOSTNAME = 'REPLACE_WITH_YOUR_TUNNEL_URL'
+
+export function isPlaceholderEndpointUrl(value: string | undefined): boolean {
+  if (value === undefined) {
+    return false
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return false
+  }
+  if (trimmed === SKILL_PACKAGE_ENDPOINT_PLACEHOLDER) {
+    return true
+  }
+  try {
+    return (
+      new URL(trimmed).hostname.toUpperCase() === PLACEHOLDER_ENDPOINT_HOSTNAME
+    )
+  } catch {
+    return false
+  }
+}
+
 export interface SkillPackageSettings {
   enabledLocales: SupportedLocale[]
   defaultLocale: SupportedLocale

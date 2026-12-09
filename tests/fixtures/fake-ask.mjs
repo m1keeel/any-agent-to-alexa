@@ -26,9 +26,11 @@ const defaultState = {
   endpointUrl: 'https://voice.example.test/alexa',
   sslCertificateType: 'Wildcard',
   enabled: true,
-  statusPolls: 0,
+  manifestPolls: 0,
+  modelPolls: 0,
   manifestPendingPolls: 1,
   modelPendingPolls: 1,
+  statusLog: [],
 }
 
 function readState() {
@@ -83,11 +85,24 @@ log({
   scenario,
 })
 
+if (scenario === 'hang') {
+  await new Promise(() => {})
+}
+
 if (scenario === 'auth-fail') {
   fail('401 Unauthorized: profile is not configured')
 }
 
+if (scenario === 'lwa-json-error') {
+  fail(
+    '{"access_token":"Atza|abc.def","client_secret":"shh","id_token":"id-token"}',
+  )
+}
+
 if (args.includes('--version')) {
+  if (scenario === 'version-fail') {
+    fail('ask-cli version check failed')
+  }
   process.stdout.write('ask-cli 2.30.0\n')
   process.exit(0)
 }
@@ -113,6 +128,10 @@ function statusSnapshot(status, errors = []) {
 
 switch (command) {
   case 'get-vendor-list': {
+    if (scenario === 'invalid-json') {
+      process.stdout.write('not json\n')
+      process.exit(0)
+    }
     if (scenario === 'tos-fail') {
       print({ _links: {}, vendors: [] })
       break
@@ -128,6 +147,9 @@ switch (command) {
     break
   }
   case 'create-skill-for-vendor': {
+    if (scenario === 'configure-error') {
+      fail('Cannot configure this interface')
+    }
     if (scenario === 'create-fail') {
       fail('SMAPI rejected the manifest')
     }
@@ -153,18 +175,20 @@ switch (command) {
     break
   }
   case 'get-skill-status': {
-    state.statusPolls = (state.statusPolls ?? 0) + 1
-    saveState()
-    const polls = state.statusPolls
+    if (scenario === 'invalid-status-json') {
+      process.stdout.write('not json\n')
+      process.exit(0)
+    }
+    state.manifestPolls = (state.manifestPolls ?? 0) + 1
     const manifestDone =
       scenario !== 'timeout' &&
       scenario !== 'manifest-fail' &&
-      polls > (state.manifestPendingPolls ?? 1)
-    const modelsDone =
-      scenario !== 'timeout' &&
-      scenario !== 'manifest-fail' &&
-      scenario !== 'model-fail' &&
-      polls > (state.manifestPendingPolls ?? 1) + (state.modelPendingPolls ?? 1)
+      state.manifestPolls > (state.manifestPendingPolls ?? 1)
+    let modelsDone = false
+    if (manifestDone && scenario !== 'model-fail') {
+      state.modelPolls = (state.modelPolls ?? 0) + 1
+      modelsDone = state.modelPolls > (state.modelPendingPolls ?? 1)
+    }
     const manifest =
       scenario === 'manifest-fail'
         ? statusSnapshot('FAILED', ['Manifest build failed'])
@@ -176,10 +200,36 @@ switch (command) {
           ? statusSnapshot('FAILED', [`Model build failed for ${locale}`])
           : statusSnapshot(modelsDone ? 'SUCCEEDED' : 'IN_PROGRESS')
     }
+    state.statusLog = [
+      ...(state.statusLog ?? []),
+      {
+        manifest: manifest.lastUpdateRequest.status,
+        interactionModel: Object.fromEntries(
+          Object.entries(interactionModel).map(([locale, value]) => [
+            locale,
+            value.lastUpdateRequest.status,
+          ]),
+        ),
+      },
+    ]
+    saveState()
     print({ manifest, interactionModel })
     break
   }
-  case 'get-skill-enablement': {
+  case 'get-skill-enablement':
+  case 'get-skill-enablement-status': {
+    if (scenario === 'enablement-empty') {
+      process.exit(0)
+    }
+    if (scenario === 'enablement-404') {
+      fail('404 Not Found')
+    }
+    if (scenario === 'enablement-status-only') {
+      if (command === 'get-skill-enablement') {
+        fail('unknown command: get-skill-enablement')
+      }
+      process.exit(0)
+    }
     print({ enabled: state.enabled === true })
     break
   }
@@ -204,12 +254,14 @@ switch (command) {
     break
   }
   case 'get-interaction-model': {
+    if (scenario === 'model-404') {
+      fail('404 Not Found')
+    }
     const locale = flag('--locale') ?? state.locales[0]
     print({
       interactionModel: {
         languageModel: {
-          invocationName:
-            state.invocationNames[locale] ?? 'my agent',
+          invocationName: state.invocationNames[locale] ?? 'my agent',
         },
       },
     })
