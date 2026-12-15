@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -74,7 +75,14 @@ describe('AATA CLI program', () => {
       'command',
       'ask',
       'bind',
+      'setup',
     ])
+    const echoSetup = echo?.commands.find(
+      (command) => command.name() === 'setup',
+    )
+    expect(echoSetup?.options.map((option) => option.long)).toContain(
+      '--binary',
+    )
     const skill = program.commands.find((command) => command.name() === 'skill')
     expect(skill?.commands.map((command) => command.name())).toEqual([
       'auth',
@@ -185,6 +193,52 @@ describe('AATA CLI program', () => {
       process.exitCode = previousExitCode
       writeSpy.mockRestore()
     }
+  })
+
+  it('dispatches echo setup through main and reports interactive requirement', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        'echo',
+        'setup',
+        '--config',
+        configPath,
+        '--json',
+      ])
+      expect(code).toBe(1)
+      const result = JSON.parse(chunks.join('')) as {
+        status: string
+        error: { code: string; message: string }
+      }
+      expect(result.status).toBe('error')
+      expect(result.error.code).toBe('ECHO_SETUP_INTERACTIVE_REQUIRED')
+      expect(result.error.message).toContain('TTY')
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+    }
+  })
+
+  it('does not emit SQLite warnings when printing --help', () => {
+    const cliPath = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+    const result = spawnSync(process.execPath, [cliPath, '--help'], {
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Usage: aata')
+    expect(result.stderr).not.toContain('ExperimentalWarning')
+    expect(result.stderr).not.toContain('SQLite')
   })
 
   it('returns 1 through main for an invalid config', async () => {

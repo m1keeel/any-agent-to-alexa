@@ -95,7 +95,12 @@ function publishingFor(
   }
 }
 
-function askCalls(env: NodeJS.ProcessEnv): Array<{ args: string[] }> {
+interface AskCall {
+  args: string[]
+  tempFiles: Array<{ contents?: string }>
+}
+
+function askCalls(env: NodeJS.ProcessEnv): AskCall[] {
   const path = env['AATA_FAKE_ASK_LOG']
   if (path === undefined || !existsSync(path)) {
     return []
@@ -103,7 +108,7 @@ function askCalls(env: NodeJS.ProcessEnv): Array<{ args: string[] }> {
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as { args: string[] })
+    .map((line) => JSON.parse(line) as AskCall)
 }
 
 function deployOptions(
@@ -296,6 +301,43 @@ describe('aata skill auth', () => {
     expect(capture.out.join('\n')).toContain('VENDOR_1')
   })
 
+  it('offers ask configure when ask-cli reports a missing cli_config file', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'cli-config-missing' })
+    const configPath = writeCliConfig(dir, { publishing: publishingFor() })
+    const calls: string[][] = []
+    const confirmations: string[] = []
+    const capture = captureIo()
+    const code = await runSkillAuth({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt: scriptedPrompt({
+        confirm: (options) => {
+          confirmations.push(options.message)
+          return true
+        },
+      }),
+      interactive: true,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillRunCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(code).toBe(1)
+    expect(confirmations.join('\n')).toContain(
+      'ask configure --profile default',
+    )
+    expect(calls).toEqual([[fixture, 'configure', '--profile', 'default']])
+    const payload = parseJson(capture.out) as {
+      error: { code: string; message: string }
+    }
+    expect(payload.error.code).toBe('ASK_AUTH_REQUIRED')
+    expect(payload.error.message).not.toContain('\n    at ')
+  })
+
   it('reports pending Amazon Developer ToS registration', async () => {
     const dir = testDir()
     const env = fakeAskEnv(dir, { scenario: 'tos-fail' })
@@ -481,9 +523,19 @@ describe('aata skill deploy', () => {
       vendorId: 'VENDOR_1',
       binary: fixture,
     })
-    const commands = askCalls(env).map((call) => call.args[1])
+    const recorded = askCalls(env)
+    const commands = recorded.map((call) => call.args[1])
     expect(commands).toContain('update-skill-manifest')
+    expect(commands).toContain('set-interaction-model')
+    expect(commands).not.toContain('update-interaction-model')
     expect(commands).not.toContain('create-skill-for-vendor')
+    const updateCall = recorded.find(
+      (call) => call.args[1] === 'update-skill-manifest',
+    )
+    const updatePayload = JSON.parse(
+      updateCall?.tempFiles[0]?.contents ?? 'null',
+    ) as { manifest: { manifestVersion: string } }
+    expect(updatePayload.manifest.manifestVersion).toBe('1.0')
     const skillPackage = JSON.parse(
       readFileSync(join(dir, 'skill-package', 'skill.json'), 'utf8'),
     ) as {
@@ -540,6 +592,15 @@ describe('aata skill deploy', () => {
     })
     expect(existsSync(join(dir, 'skill-package', 'skill.json'))).toBe(true)
     expect(existsSync(join(dir, 'config.json'))).toBe(false)
+    const createCall = askCalls(env).find(
+      (call) => call.args[1] === 'create-skill-for-vendor',
+    )
+    expect(createCall?.args).not.toContain('--vendor-id')
+    const createPayload = JSON.parse(
+      createCall?.tempFiles[0]?.contents ?? 'null',
+    ) as { vendorId: string; manifest: { manifestVersion: string } }
+    expect(createPayload.vendorId).toBe('VENDOR_1')
+    expect(createPayload.manifest.manifestVersion).toBe('1.0')
   })
 
   it('prints a plan for --dry-run without SMAPI or disk writes', async () => {
@@ -1170,5 +1231,53 @@ describe('endpoint validation', () => {
       ok: true,
       endpointUrl: 'https://voice.example.test/alexa',
     })
+  })
+
+  it('passes a visible placeholder and accepts the default on empty Enter', async () => {
+    const suggested = 'https://my-mac.tail1234.ts.net/alexa'
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        expect(options.placeholder).toBe(suggested)
+        expect(options.defaultValue).toBe(suggested)
+        expect(options.validate?.('')).toBeUndefined()
+        return options.defaultValue ?? ''
+      },
+    })
+    const result = await ensureEndpointUrl({
+      publicPort: 3456,
+      prompt,
+      interactive: true,
+      yes: false,
+      detectTunnel: async () => ({
+        kind: 'tailscale',
+        suggestedEndpointUrl: suggested,
+        suggestedSslCertificateType: 'Wildcard',
+        funnelActive: false,
+        startCommand: 'tailscale funnel 3456',
+        cloudflareFallbackCommand:
+          'cloudflared tunnel --url http://127.0.0.1:3456',
+      }),
+    })
+    expect(result).toMatchObject({ ok: true, endpointUrl: suggested })
+
+    let placeholder: string | undefined
+    const fallbackPrompt = scriptedPrompt({
+      text: (options) => {
+        placeholder = options.placeholder
+        return 'https://voice.example.test/alexa'
+      },
+    })
+    const fallback = await ensureEndpointUrl({
+      publicPort: 3456,
+      prompt: fallbackPrompt,
+      interactive: true,
+      yes: false,
+      detectTunnel: noTunnel,
+    })
+    expect(fallback).toMatchObject({
+      ok: true,
+      endpointUrl: 'https://voice.example.test/alexa',
+    })
+    expect(placeholder).toBe('https://your-host.example/alexa')
   })
 })

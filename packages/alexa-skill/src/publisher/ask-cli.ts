@@ -15,6 +15,7 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_BUFFER_BYTES = 1024 * 1024
+const MAX_ERROR_SUMMARY_CHARS = 300
 
 const AMAZON_TOS_MESSAGE =
   'No Amazon developer vendor profile was found. Open https://developer.amazon.com/ once to accept the Amazon Developer Services Agreement, then run "aata skill auth" again.'
@@ -251,7 +252,7 @@ function extractSkillId(payload: unknown): string {
 }
 
 function looksLikeAuthFailure(value: string): boolean {
-  return /\b(401|403)\b|unauthori[sz]ed|forbidden|not authenticated|unauthenticated|authentication|credentials|token.{0,40}(expired|invalid)|profile.{0,40}(not found|not configured|missing)|lwa|login|sign[ -]?in|reauthenticate|ask configure/i.test(
+  return /\b(401|403)\b|unauthori[sz]ed|forbidden|not authenticated|unauthenticated|authentication|credentials|token.{0,40}(expired|invalid)|profile.{0,40}(not found|not configured|not exists|does not exist|missing)|cannot resolve profile|cli_config.{0,40}(not exists|does not exist|enoent|not found)|enoent.{0,120}cli_config|CliFileNotFoundError|lwa|login|sign[ -]?in|reauthenticate|ask configure/i.test(
     value,
   )
 }
@@ -260,6 +261,17 @@ function looksLikeNotFound(value: string): boolean {
   return /\b404\b|not found|does not exist|no such (resource|model|skill|enablement)|enablement.{0,40}(not found|not enabled)/i.test(
     value,
   )
+}
+
+function parseLocalJsonPayload(contents: string, label: string): unknown {
+  try {
+    return JSON.parse(contents) as unknown
+  } catch {
+    throw new SkillPublisherError(
+      'COMMAND_FAILED',
+      `The local ${label} is not valid JSON`,
+    )
+  }
 }
 
 function looksLikeUnknownCommand(value: string): boolean {
@@ -272,6 +284,102 @@ function looksLikeTosFailure(value: string): boolean {
   return /developer services agreement|terms of service|\btos\b|accept.{0,40}agreement|vendor.{0,60}(not (found|registered)|register|missing|empty)|no vendor/i.test(
     value,
   )
+}
+
+function uniqueNonEmpty(values: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const value of values) {
+    const trimmed = value.trim()
+    if (trimmed === '' || seen.has(trimmed)) {
+      continue
+    }
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function collectJsonErrorMessages(root: JsonRecord): string[] {
+  const messages: string[] = []
+  const pushValue = (value: unknown): void => {
+    if (typeof value === 'string' && value.trim() !== '') {
+      messages.push(value.trim())
+    }
+  }
+  const pushObject = (value: unknown): void => {
+    if (!isRecord(value)) {
+      return
+    }
+    pushValue(value['message'])
+    const violations = value['violations']
+    if (Array.isArray(violations)) {
+      for (const entry of violations) {
+        if (typeof entry === 'string') {
+          pushValue(entry)
+        } else if (isRecord(entry)) {
+          pushValue(entry['message'])
+        }
+      }
+    }
+  }
+
+  pushObject(root)
+  const response = root['response']
+  pushObject(response)
+  const detail = root['detail']
+  if (typeof detail === 'string') {
+    pushValue(detail)
+  } else {
+    pushObject(detail)
+    if (isRecord(detail)) {
+      const detailResponse = detail['response']
+      if (typeof detailResponse === 'string') {
+        pushValue(detailResponse)
+      } else {
+        pushObject(detailResponse)
+      }
+    }
+  }
+  const error = root['error']
+  if (typeof error === 'string') {
+    pushValue(error)
+  } else {
+    pushObject(error)
+  }
+  return uniqueNonEmpty(messages)
+}
+
+function capSummary(value: string): string {
+  if (value.length <= MAX_ERROR_SUMMARY_CHARS) {
+    return value
+  }
+  return `${value.slice(0, MAX_ERROR_SUMMARY_CHARS - 3).trimEnd()}...`
+}
+
+function summarizeAskError(raw: string): string {
+  const cleaned = stripAnsi(raw).trim()
+  if (cleaned === '') {
+    return ''
+  }
+  let payload = parseJsonOutput(cleaned)
+  if (!isRecord(payload)) {
+    const objectStart = cleaned.indexOf('{')
+    if (objectStart > 0) {
+      payload = parseJsonOutput(cleaned.slice(objectStart))
+    }
+  }
+  if (isRecord(payload)) {
+    const messages = collectJsonErrorMessages(payload)
+    if (messages.length > 0) {
+      return capSummary(scrubSecrets(messages.join('; ')))
+    }
+  }
+  const withoutStacks = cleaned
+    .split(/\r?\n/)
+    .filter((line) => !/^\s+at\s+/.test(line))
+    .join(' ')
+  return capSummary(scrubSecrets(withoutStacks))
 }
 
 /**
@@ -332,11 +440,15 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     vendorId: string,
     manifestJson: string,
   ): Promise<{ skillId: string }> {
-    const payload = await this.withTempJsonFile(manifestJson, (path) =>
+    const parsed = parseLocalJsonPayload(manifestJson, 'skill manifest')
+    const manifest =
+      isRecord(parsed) && isRecord(parsed['manifest'])
+        ? parsed['manifest']
+        : parsed
+    const contents = JSON.stringify({ vendorId, manifest })
+    const payload = await this.withTempJsonFile(contents, (path) =>
       this.runSmapiJson([
         'create-skill-for-vendor',
-        '--vendor-id',
-        vendorId,
         '--manifest',
         `file:${path}`,
       ]),
@@ -345,7 +457,13 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   }
 
   async updateManifest(skillId: string, manifestJson: string): Promise<void> {
-    await this.withTempJsonFile(manifestJson, (path) =>
+    const parsed = parseLocalJsonPayload(manifestJson, 'skill manifest')
+    const contents = JSON.stringify(
+      isRecord(parsed) && isRecord(parsed['manifest'])
+        ? parsed
+        : { manifest: parsed },
+    )
+    await this.withTempJsonFile(contents, (path) =>
       this.runSmapi([
         'update-skill-manifest',
         '--skill-id',
@@ -365,7 +483,7 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   ): Promise<void> {
     await this.withTempJsonFile(modelJson, (path) =>
       this.runSmapi([
-        'update-interaction-model',
+        'set-interaction-model',
         '--skill-id',
         skillId,
         '--stage',
@@ -410,8 +528,8 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   async getEnablementStatus(skillId: string): Promise<boolean> {
     const baseArgs = ['--skill-id', skillId, '--stage', 'development']
     const commands = [
-      'get-skill-enablement',
       'get-skill-enablement-status',
+      'get-skill-enablement',
     ] as const
     let lastError: SkillPublisherError | undefined
     for (const [index, command] of commands.entries()) {
@@ -424,10 +542,7 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
         }
         const payload = parseJsonOutput(result.stdout)
         if (payload === undefined) {
-          throw new SkillPublisherError(
-            'COMMAND_FAILED',
-            `ask smapi ${command} did not return valid JSON`,
-          )
+          return true
         }
         const root = record(payload)
         const direct = root['enabled']
@@ -588,7 +703,8 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
   }
 
   private commandError(args: string[], result: RunResult): SkillPublisherError {
-    const output = scrubSecrets(`${result.stderr}\n${result.stdout}`)
+    const rawOutput = `${result.stderr}\n${result.stdout}`
+    const output = scrubSecrets(rawOutput)
     const command = args[0] ?? 'command'
     if (looksLikeTosFailure(output)) {
       return new SkillPublisherError('AMAZON_TOS_REQUIRED', AMAZON_TOS_MESSAGE)
@@ -596,11 +712,12 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     if (looksLikeAuthFailure(output)) {
       return new SkillPublisherError('ASK_AUTH_REQUIRED', ASK_AUTH_MESSAGE)
     }
+    const summary = summarizeAskError(rawOutput)
     return new SkillPublisherError(
       'COMMAND_FAILED',
-      output === ''
+      summary === ''
         ? `ask smapi ${command} exited with code ${String(result.exitCode)}`
-        : `ask smapi ${command} failed: ${output}`,
+        : `ask smapi ${command} failed: ${summary}`,
     )
   }
 

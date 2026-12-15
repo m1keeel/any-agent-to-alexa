@@ -176,27 +176,37 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
     const commands = recorded.map((call) => call.args[1])
     expect(commands).toContain('create-skill-for-vendor')
     expect(commands).not.toContain('update-skill-manifest')
+    expect(commands).not.toContain('update-interaction-model')
     expect(
-      commands.filter((command) => command === 'update-interaction-model'),
+      commands.filter((command) => command === 'set-interaction-model'),
     ).toHaveLength(2)
     expect(commands).toContain('set-skill-enablement')
 
     const createCall = recorded.find(
       (call) => call.args[1] === 'create-skill-for-vendor',
     )
-    const manifest = JSON.parse(
+    expect(createCall?.args).not.toContain('--vendor-id')
+    const createPayload = JSON.parse(
       createCall?.tempFiles[0]?.contents ?? 'null',
     ) as {
-      apis: {
-        custom: {
-          endpoint: { uri: string; sslCertificateType: string }
+      vendorId: string
+      manifest: {
+        manifestVersion: string
+        apis: {
+          custom: {
+            endpoint: { uri: string; sslCertificateType: string }
+          }
         }
       }
     }
-    expect(manifest.apis.custom.endpoint.uri).toBe(
+    expect(createPayload.vendorId).toBe('VENDOR_1')
+    expect(createPayload.manifest.manifestVersion).toBe('1.0')
+    expect(createPayload.manifest.apis.custom.endpoint.uri).toBe(
       'https://voice.example.test/alexa',
     )
-    expect(manifest.apis.custom.endpoint.sslCertificateType).toBe('Wildcard')
+    expect(createPayload.manifest.apis.custom.endpoint.sslCertificateType).toBe(
+      'Wildcard',
+    )
 
     const tempFiles = recorded.flatMap((call) => call.tempFiles)
     expect(tempFiles.length).toBeGreaterThan(0)
@@ -227,9 +237,25 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
     expect(result.action).toBe('updated')
     expect(result.skillId).toBe('amzn1.ask.skill.existing')
     expect(result.sslCertificateType).toBe('Trusted')
-    const commands = calls(env).map((call) => call.args[1])
+    const recorded = calls(env)
+    const commands = recorded.map((call) => call.args[1])
     expect(commands).toContain('update-skill-manifest')
     expect(commands).not.toContain('create-skill-for-vendor')
+    const updateCall = recorded.find(
+      (call) => call.args[1] === 'update-skill-manifest',
+    )
+    const updatePayload = JSON.parse(
+      updateCall?.tempFiles[0]?.contents ?? 'null',
+    ) as {
+      manifest: {
+        manifestVersion: string
+        apis: { custom: { endpoint: { sslCertificateType: string } } }
+      }
+    }
+    expect(updatePayload.manifest.manifestVersion).toBe('1.0')
+    expect(updatePayload.manifest.apis.custom.endpoint.sslCertificateType).toBe(
+      'Trusted',
+    )
   })
 
   it('fails closed for a missing binary', async () => {
@@ -258,6 +284,105 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
       }),
       'ASK_AUTH_REQUIRED',
     )
+  })
+
+  it('maps a missing ask-cli config file to ASK_AUTH_REQUIRED', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'cli-config-missing' })
+    await expectPublisherError(
+      deploySkillPackage(publisherFor(env), {
+        settings: settings(),
+        ...deployOptions(),
+      }),
+      'ASK_AUTH_REQUIRED',
+    )
+    const error = await expectPublisherError(
+      publisherFor(env).listVendors(),
+      'ASK_AUTH_REQUIRED',
+    )
+    expect(error.message).toContain('aata skill auth')
+  })
+
+  it('propagates local ask-cli option errors as COMMAND_FAILED', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'unknown-option' })
+    const error = await expectPublisherError(
+      deploySkillPackage(publisherFor(env), {
+        settings: settings(),
+        ...deployOptions(),
+      }),
+      'COMMAND_FAILED',
+    )
+    expect(error.message).not.toContain('Amazon rejected')
+    expect(error.message).not.toContain('MANIFEST_UPDATE_FAILED')
+  })
+
+  it('propagates local interaction model CLI errors as COMMAND_FAILED', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'interaction-model-unknown-option',
+      state: { locales: ['en-US'] },
+    })
+    const error = await expectPublisherError(
+      deploySkillPackage(publisherFor(env), {
+        settings: settings(),
+        existingSkillId: 'amzn1.ask.skill.existing',
+        ...deployOptions(),
+      }),
+      'COMMAND_FAILED',
+    )
+    expect(error.message).not.toContain('MODEL_BUILD_FAILED')
+  })
+
+  it('propagates local enablement CLI errors as COMMAND_FAILED', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'enablement-unknown-option',
+      state: { locales: ['en-US'] },
+    })
+    const error = await expectPublisherError(
+      deploySkillPackage(publisherFor(env), {
+        settings: settings(),
+        ...deployOptions(),
+      }),
+      'COMMAND_FAILED',
+    )
+    expect(error.message).not.toContain('ENABLEMENT_FAILED')
+    expect(error.message).not.toContain('Could not enable')
+  })
+
+  it('propagates local ask-cli timeouts without blaming Amazon', async () => {
+    const publisher = {
+      kind: 'fake-timeout',
+      healthcheck: async () => ({ ok: true }),
+      listVendors: async () => [{ id: 'VENDOR_1', name: 'Vendor', roles: [] }],
+      createSkill: async () => {
+        throw new SkillPublisherError(
+          'COMMAND_FAILED',
+          'ask command timed out after 30000 ms',
+        )
+      },
+      updateManifest: async () => undefined,
+      updateInteractionModel: async () => undefined,
+      getSkillStatus: async () => ({
+        manifest: { status: 'SUCCEEDED' as const, errors: [] },
+        interactionModels: {},
+      }),
+      enableForTesting: async () => undefined,
+      getEnablementStatus: async () => true,
+      getManifestSummary: async () => ({
+        locales: [],
+      }),
+      getInteractionModelInvocationName: async () => undefined,
+    }
+    const error = await expectPublisherError(
+      deploySkillPackage(publisher, {
+        settings: settings(),
+        ...deployOptions(),
+      }),
+      'COMMAND_FAILED',
+    )
+    expect(error.message).not.toContain('Amazon rejected')
   })
 
   it('maps missing vendor registration to the Amazon ToS error', async () => {
@@ -482,6 +607,28 @@ describe('AskCliSkillPublisher edge cases', () => {
     expect(message).toContain('[redacted]')
   })
 
+  it('summarizes structured ask-cli error payloads without stack frames', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'structured-error' })
+    const error = await expectPublisherError(
+      publisherFor(env).listVendors(),
+      'COMMAND_FAILED',
+    )
+    const message = error.message
+    expect(message).toContain('SMAPI request failed')
+    expect(message).toContain('HTTP 400 Bad Request')
+    expect(message).toContain('Endpoint is invalid')
+    expect(message).toContain('Nested detail response')
+    expect(message).toContain('Missing locale')
+    expect(message).not.toContain('doThing')
+    expect(message).not.toContain('CliError')
+    expect(message).not.toContain('<stack>')
+    expect(message).not.toContain('super-secret')
+    expect(message).not.toContain('abcdef')
+    expect(message).not.toContain('Atza|')
+    expect(message).toContain('[redacted]')
+  })
+
   it('reads enabled, disabled and compatibility enablement responses', async () => {
     const dir = tempDir()
     const empty = fakeEnv(dir, {
@@ -491,6 +638,24 @@ describe('AskCliSkillPublisher edge cases', () => {
     expect(
       await publisherFor(empty).getEnablementStatus('amzn1.ask.skill.fake'),
     ).toBe(true)
+
+    const plainSuccess = fakeEnv(dir, {
+      scenario: 'enablement-plain-success',
+      state: { enabled: true },
+    })
+    expect(
+      await publisherFor(plainSuccess).getEnablementStatus(
+        'amzn1.ask.skill.fake',
+      ),
+    ).toBe(true)
+
+    const disabled = fakeEnv(dir, {
+      scenario: 'enablement-disabled',
+      state: { enabled: true },
+    })
+    expect(
+      await publisherFor(disabled).getEnablementStatus('amzn1.ask.skill.fake'),
+    ).toBe(false)
 
     const notFound = fakeEnv(dir, {
       scenario: 'enablement-404',
@@ -509,6 +674,19 @@ describe('AskCliSkillPublisher edge cases', () => {
         'amzn1.ask.skill.fake',
       ),
     ).toBe(true)
+
+    const legacyDir = tempDir()
+    const legacy = fakeEnv(legacyDir, {
+      scenario: 'enablement-legacy-only',
+      state: { enabled: true },
+    })
+    expect(
+      await publisherFor(legacy).getEnablementStatus('amzn1.ask.skill.fake'),
+    ).toBe(true)
+    expect(calls(legacy).map((call) => call.args[1])).toEqual([
+      'get-skill-enablement-status',
+      'get-skill-enablement',
+    ])
 
     const auth = fakeEnv(dir, { scenario: 'auth-fail' })
     await expectPublisherError(

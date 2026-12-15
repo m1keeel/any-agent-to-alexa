@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import {
   runEchoBind,
   runEchoCommand,
   runEchoDevices,
+  runEchoSetup,
   runEchoSpeak,
 } from '../src/commands/echo.js'
 import {
@@ -227,6 +228,339 @@ describe('aata echo speak/command/ask', () => {
       ['command', 'turn off the lights', '-d', 'Kitchen'],
       ['ask', 'what time is it', '-d', 'Kitchen', '--json'],
     ])
+  })
+})
+
+describe('aata echo setup', () => {
+  it('reconfigures Echo outbound settings interactively', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false, defaultDevice: 'Office' }),
+      notifications: { enabled: false, channels: [] },
+    })
+    const capture = captureIo()
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Apply these changes')) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: stubSelect('device:Kitchen'),
+    })
+    const code = await runEchoSetup({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    const result = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      nextSteps: string[]
+    }
+    expect(result.status).toBe('updated')
+    expect(result.changed).toBe(true)
+    expect(result.nextSteps).toContain(
+      "Restart 'aata start' for Echo settings to take effect.",
+    )
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { enabled: boolean; defaultDevice: string } }
+      notifications: {
+        enabled: boolean
+        channels: Array<{ id: string; type: string }>
+      }
+    }
+    expect(config.outbound.alexa).toMatchObject({
+      enabled: true,
+      defaultDevice: 'Kitchen',
+      mode: 'speak',
+    })
+    expect(config.notifications).toMatchObject({
+      enabled: true,
+      channels: [expect.objectContaining({ id: 'echo-default' })],
+    })
+    expect(prompt.notes.join('\n')).not.toContain('5-second synchronous budget')
+  })
+
+  it('supports disabling proactive announcements', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+      notifications: { enabled: false, channels: [] },
+    })
+    const capture = captureIo()
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Announce long-running task')) {
+          return false
+        }
+        if (options.message.startsWith('Apply these changes')) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: stubSelect('device:Office'),
+    })
+    const code = await runEchoSetup({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { enabled: boolean } }
+      notifications: { enabled: boolean; channels: unknown[] }
+    }
+    expect(config.outbound.alexa.enabled).toBe(true)
+    expect(config.notifications).toEqual({ enabled: false, channels: [] })
+    expect(prompt.logs.join('\n')).toContain('reverse control')
+  })
+
+  it('plans changes for --dry-run without writing config.json', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+      notifications: { enabled: false, channels: [] },
+    })
+    const before = readFileSync(configPath, 'utf8')
+    const capture = captureIo()
+    const code = await runEchoSetup({
+      configPath,
+      dryRun: true,
+      json: true,
+      io: capture.io,
+      prompt: scriptedPrompt({
+        confirm: () => true,
+        select: stubSelect('device:Office'),
+      }),
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+  })
+
+  it('plans --dry-run in a TTY without an explicit interactive override', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+      notifications: { enabled: false, channels: [] },
+    })
+    const before = readFileSync(configPath, 'utf8')
+    const capture = captureIo()
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Announce long-running task')) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: stubSelect('device:Office'),
+    })
+    const code = await runEchoSetup({
+      configPath,
+      dryRun: true,
+      io: capture.io,
+      prompt,
+      stdin: { isTTY: true } as unknown as NodeJS.ReadStream,
+      stdout: { isTTY: true } as unknown as NodeJS.WriteStream,
+      stderr: { isTTY: true } as unknown as NodeJS.WriteStream,
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).toContain(
+      'Configure Echo outbound announcements and reverse control.',
+    )
+    expect(capture.err.join('\n')).toContain('Write config')
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+  })
+
+  it('applies --yes on a TTY after prompting without plan confirmation', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+      notifications: { enabled: false, channels: [] },
+    })
+    const capture = captureIo()
+    let planConfirmed = false
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Apply these changes')) {
+          planConfirmed = true
+          return false
+        }
+        if (options.message.startsWith('Announce long-running task')) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: stubSelect('device:Office'),
+    })
+    const code = await runEchoSetup({
+      configPath,
+      yes: true,
+      io: capture.io,
+      prompt,
+      stdin: { isTTY: true } as unknown as NodeJS.ReadStream,
+      stdout: { isTTY: true } as unknown as NodeJS.WriteStream,
+      stderr: { isTTY: true } as unknown as NodeJS.WriteStream,
+    })
+    expect(code).toBe(0)
+    expect(capture.out.join('\n')).toContain('Echo settings updated.')
+    expect(planConfirmed).toBe(false)
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { enabled: boolean } }
+    }
+    expect(config.outbound.alexa.enabled).toBe(true)
+  })
+
+  it('still fails closed for --dry-run without a TTY', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+    })
+    const capture = captureIo()
+    const code = await runEchoSetup({
+      configPath,
+      dryRun: true,
+      io: capture.io,
+      stdin: { isTTY: false } as unknown as NodeJS.ReadStream,
+      stdout: { isTTY: false } as unknown as NodeJS.WriteStream,
+      stderr: { isTTY: false } as unknown as NodeJS.WriteStream,
+    })
+    expect(code).toBe(1)
+    expect(capture.err.join('\n')).toContain('ECHO_SETUP_INTERACTIVE_REQUIRED')
+  })
+
+  it('treats Ctrl+C at the alexacli auth prompt as a clean cancellation', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+    })
+    const before = readFileSync(configPath, 'utf8')
+    process.env.AATA_ALEXACLI_SCENARIO = 'auth-fail'
+    const capture = captureIo()
+    const prompt = scriptedPrompt({
+      confirm: (options) =>
+        options.message.startsWith('alexacli authentication') ? null : true,
+    })
+    const code = await runEchoSetup({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'cancelled',
+      changed: false,
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+    expect(prompt.logs.filter((line) => line.startsWith('warn:'))).toEqual([])
+  })
+
+  it('warns only once when the user declines alexacli auth', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+    })
+    process.env.AATA_ALEXACLI_SCENARIO = 'auth-fail'
+    const capture = captureIo()
+    const prompt = scriptedPrompt({
+      confirm: (options) =>
+        options.message.startsWith('alexacli authentication') ? false : true,
+    })
+    const code = await runEchoSetup({
+      configPath,
+      io: capture.io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(1)
+    const errorOutput = capture.err.join('\n')
+    const warning = 'Echo onboarding skipped: alexacli is not authenticated.'
+    expect(errorOutput.split(warning).length - 1).toBe(1)
+    expect(prompt.logs.filter((line) => line.startsWith('warn:'))).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'treats Ctrl+C at the Homebrew install prompt as a clean cancellation',
+    async () => {
+      const dir = tempDir()
+      const configPath = writeCliConfig(dir, {
+        outboundAlexa: outbound({
+          enabled: false,
+          binary: join(dir, 'missing-alexacli'),
+        }),
+      })
+      const before = readFileSync(configPath, 'utf8')
+      const binDir = tempDir()
+      const brewPath = join(binDir, 'brew')
+      writeFileSync(brewPath, '#!/bin/sh\nexit 0\n')
+      chmodSync(brewPath, 0o755)
+      const originalPath = process.env.PATH
+      process.env.PATH = `${binDir}:${originalPath ?? ''}`
+      try {
+        const capture = captureIo()
+        const prompt = scriptedPrompt({
+          confirm: (options) =>
+            options.message.startsWith('alexacli is not installed')
+              ? null
+              : true,
+        })
+        const code = await runEchoSetup({
+          configPath,
+          json: true,
+          io: capture.io,
+          prompt,
+          interactive: true,
+        })
+        expect(code).toBe(0)
+        expect(parseJson(capture.out)).toMatchObject({
+          status: 'cancelled',
+          changed: false,
+        })
+        expect(readFileSync(configPath, 'utf8')).toBe(before)
+      } finally {
+        process.env.PATH = originalPath
+      }
+    },
+  )
+
+  it('requires an interactive terminal and an existing config', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: outbound({ enabled: false }),
+    })
+    const nonInteractive = captureIo()
+    const code = await runEchoSetup({
+      configPath,
+      json: true,
+      io: nonInteractive.io,
+      interactive: false,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(nonInteractive.out)).toMatchObject({
+      error: { code: 'ECHO_SETUP_INTERACTIVE_REQUIRED' },
+    })
+
+    const missing = captureIo()
+    expect(
+      await runEchoSetup({
+        configPath: join(dir, 'missing.json'),
+        json: true,
+        io: missing.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(missing.out)).toMatchObject({
+      error: { code: 'CONFIG_NOT_FOUND' },
+    })
   })
 })
 

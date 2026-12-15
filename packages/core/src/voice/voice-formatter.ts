@@ -1,5 +1,6 @@
 import type { LlmSummarizerConfig } from '../config/index.js'
 import type { VoiceConfig } from '../config/index.js'
+import { normalizeLocaleTag, primaryLanguageSubtag } from './catalog.js'
 import { formatterText, message } from './messages.js'
 
 export interface VoiceFormatterOptions {
@@ -78,6 +79,7 @@ export class VoiceFormatter {
     if (text === '') {
       return message(locale, 'emptyAgentResponse')
     }
+    text = normalizeTechnicalTokensForSpeech(text, locale)
 
     const sentenceMatches = text.split(/(?<=[.!?])\s+/u)
     const sentences = sentenceMatches
@@ -208,6 +210,28 @@ export function voiceFormatterFromConfig(
       ? { fetchImpl: options.fetchImpl }
       : {}),
   })
+}
+
+function normalizeTechnicalTokensForSpeech(
+  text: string,
+  locale: string,
+): string {
+  if (primaryLanguageSubtag(normalizeLocaleTag(locale)) !== 'es') {
+    return text
+  }
+  return text
+    .replace(
+      /(?<![\w./-])(v)?(\d+)\.(\d+)\.(\d+)(?![\w-]|\.\w)/g,
+      (_match, prefix: string | undefined, major, minor, patch) =>
+        `${prefix !== undefined ? 'versión ' : ''}${String(major)} punto ${String(minor)} punto ${String(patch)}`,
+    )
+    .replace(
+      /(?<![\w/-])([A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,})(?![\w/])/g,
+      (match) => match.replaceAll('-', ' '),
+    )
+    .replace(/(?<![\w/])([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+)(?![\w/])/g, (match) =>
+      match.replaceAll('_', ' '),
+    )
 }
 
 function basename(value: string): string {

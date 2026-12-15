@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import type {
   ApprovalStatus,
   AuditLogInput,
@@ -11,6 +12,20 @@ import type {
   SessionRecord,
   UserContextRecord,
 } from '../contracts/index.js'
+
+interface SqliteModule {
+  DatabaseSync: new (path: string) => DatabaseSyncType
+}
+
+let cachedSqliteModule: SqliteModule | undefined
+
+function loadSqliteModule(): SqliteModule {
+  if (cachedSqliteModule === undefined) {
+    const require = createRequire(import.meta.url)
+    cachedSqliteModule = require('node:sqlite') as SqliteModule
+  }
+  return cachedSqliteModule
+}
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -196,7 +211,7 @@ function rowToApproval(row: Record<string, unknown>): PendingApprovalRecord {
  * which also makes the "one active job per user+agent" check race-free.
  */
 export class SqliteStore {
-  private readonly db: DatabaseSync
+  private readonly db: DatabaseSyncType
   private readonly now: () => string
   private closed = false
 
@@ -206,6 +221,7 @@ export class SqliteStore {
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true })
     }
+    const { DatabaseSync } = loadSqliteModule()
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL;')
     this.db.exec('PRAGMA foreign_keys = ON;')

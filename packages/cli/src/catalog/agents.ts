@@ -2,6 +2,10 @@ import { DRIVER_KINDS, type DriverKind } from '@any-agent-alexa/drivers'
 
 export type AgentFieldKind = 'text' | 'secret' | 'boolean' | 'enum' | 'json'
 
+export interface AgentPromptContext {
+  detectedOpenCodeMajor?: number
+}
+
 export interface AgentInteractiveField {
   /** Dot path inside driverConfig (e.g. `auth.bearerToken`). */
   key: string
@@ -11,6 +15,23 @@ export interface AgentInteractiveField {
   required?: boolean
   options?: readonly string[]
   hint?: string
+  when?: (
+    config: Record<string, unknown>,
+    context: AgentPromptContext,
+  ) => boolean
+}
+
+export function needsOpenCodeHttp(
+  config: Record<string, unknown>,
+  context: AgentPromptContext = {},
+): boolean {
+  if (config['version'] === '2' || config['transport'] === 'acp') {
+    return false
+  }
+  if (config['version'] === '1' || config['transport'] === 'http') {
+    return true
+  }
+  return context.detectedOpenCodeMajor !== 2
 }
 
 export interface AgentTemplate {
@@ -61,7 +82,6 @@ export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
     defaultAliases: ['open code', 'opencode'],
     defaultConfig: {
       opencodeBinary: 'opencode',
-      baseUrl: 'http://127.0.0.1:4096',
       version: 'auto',
       transport: 'auto',
     },
@@ -72,12 +92,6 @@ export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
         label: 'OpenCode executable',
         kind: 'text',
         defaultValue: 'opencode',
-      },
-      {
-        key: 'baseUrl',
-        label: 'OpenCode 1.x HTTP base URL',
-        kind: 'text',
-        defaultValue: 'http://127.0.0.1:4096',
       },
       {
         key: 'version',
@@ -94,19 +108,29 @@ export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
         options: ['auto', 'http', 'acp'],
       },
       {
+        key: 'baseUrl',
+        label: 'OpenCode 1.x HTTP base URL',
+        kind: 'text',
+        defaultValue: 'http://127.0.0.1:4096',
+        when: (config, context) => needsOpenCodeHttp(config, context),
+      },
+      {
         key: 'auth.username',
         label: 'Optional OpenCode HTTP username',
         kind: 'text',
+        when: (config, context) => needsOpenCodeHttp(config, context),
       },
       {
         key: 'auth.password',
         label: 'Optional OpenCode HTTP password',
         kind: 'secret',
+        when: (config, context) => needsOpenCodeHttp(config, context),
       },
       {
         key: 'auth.bearerToken',
         label: 'Optional OpenCode HTTP bearer token',
         kind: 'secret',
+        when: (config, context) => needsOpenCodeHttp(config, context),
       },
     ],
   },
@@ -171,8 +195,9 @@ export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
       },
       {
         key: 'http.baseUrl',
-        label: 'Optional Hermes HTTP base URL (when transport=http)',
+        label: 'Hermes HTTP base URL',
         kind: 'text',
+        when: (config) => config['transport'] === 'http',
       },
     ],
   },

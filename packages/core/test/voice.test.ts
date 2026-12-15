@@ -134,6 +134,65 @@ describe('VoiceFormatter.formatForSpeech', () => {
       'did not return',
     )
   })
+
+  it.each(['es-US', 'es-ES'])(
+    'normalizes technical slugs and versions for speaking in %s',
+    (locale) => {
+      const formatter = new VoiceFormatter()
+      expect(
+        formatter.formatForSpeech(
+          'Revisa first-svelte-app, i-can-see-you y my_service_worker.',
+          undefined,
+          locale,
+        ),
+      ).toBe('Revisa first svelte app, i can see you y my service worker.')
+      expect(
+        formatter.formatForSpeech(
+          'Actualiza a 24.13.0 y v2.0.14.',
+          undefined,
+          locale,
+        ),
+      ).toBe('Actualiza a 24 punto 13 punto 0 y versión 2 punto 0 punto 14.')
+    },
+  )
+
+  it('leaves Spanish compounds, decimals, IPs and filenames intact', () => {
+    const formatter = new VoiceFormatter()
+    const raw = 'Es teórico-práctico, 3.14 en 127.0.0.1 y app.ts.'
+    expect(formatter.formatForSpeech(raw, undefined, 'es-ES')).toBe(raw)
+  })
+
+  it('keeps archives and CLI flags intact while normalizing sentence-final versions', () => {
+    const formatter = new VoiceFormatter()
+    expect(
+      formatter.formatForSpeech(
+        'Revisa 1.2.3.tar.gz y ejecuta --no-verify-ssl con v2.0.14.',
+        undefined,
+        'es-ES',
+      ),
+    ).toBe(
+      'Revisa 1.2.3.tar.gz y ejecuta --no-verify-ssl con versión 2 punto 0 punto 14.',
+    )
+  })
+
+  it('keeps English technical formatting unchanged', () => {
+    const formatter = new VoiceFormatter()
+    const raw = 'Check first-svelte-app and my_service_worker for 24.13.0.'
+    expect(formatter.formatForSpeech(raw, undefined, 'en-US')).toBe(raw)
+  })
+
+  it('provides explicit Spanish prompt guidance for technical identifiers', () => {
+    const raw = JSON.parse(
+      readFileSync(
+        new URL('../src/voice/locales/es.json', import.meta.url),
+        'utf8',
+      ),
+    ) as unknown
+    expect(VoiceLocaleCatalogSchema.safeParse(raw).success).toBe(true)
+    const instruction = formatterText('es', 'promptInstruction')
+    expect(instruction).toContain('voz alta')
+    expect(instruction).toContain('versión 24 punto 13')
+  })
 })
 
 const LOCALES_DIR = new URL('../src/voice/locales/', import.meta.url)

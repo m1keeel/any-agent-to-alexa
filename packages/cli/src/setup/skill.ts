@@ -439,19 +439,22 @@ export async function ensureEndpointUrl(
     )
   }
 
+  const suggested =
+    tunnel.kind === 'tailscale' ? tunnel.suggestedEndpointUrl : undefined
   const answer = await prompt.text({
     message: 'Public HTTPS endpoint ending in /alexa',
-    ...(tunnel.kind === 'tailscale'
-      ? { defaultValue: tunnel.suggestedEndpointUrl }
-      : {}),
+    ...(suggested !== undefined ? { defaultValue: suggested } : {}),
+    placeholder: suggested ?? 'https://your-host.example/alexa',
     validate: (value: string) => {
-      if (value.trim() === '') {
+      const effective =
+        value.trim() === '' && suggested !== undefined ? suggested : value
+      if (effective.trim() === '') {
         return 'The endpoint is required.'
       }
-      if (isPlaceholderEndpointUrl(value)) {
+      if (isPlaceholderEndpointUrl(effective)) {
         return PLACEHOLDER_ENDPOINT_MESSAGE
       }
-      return parseEndpoint(value) === undefined
+      return parseEndpoint(effective) === undefined
         ? 'Enter an HTTPS URL ending in /alexa, without credentials, query, or fragment.'
         : undefined
     },
@@ -459,14 +462,16 @@ export async function ensureEndpointUrl(
   if (answer === null) {
     return { ok: false, cancelled: true }
   }
-  if (isPlaceholderEndpointUrl(answer)) {
+  const resolvedAnswer =
+    answer.trim() === '' && suggested !== undefined ? suggested : answer
+  if (isPlaceholderEndpointUrl(resolvedAnswer)) {
     return {
       ok: false,
       code: 'ENDPOINT_REQUIRED',
       message: PLACEHOLDER_ENDPOINT_MESSAGE,
     }
   }
-  const endpointUrl = parseEndpoint(answer)
+  const endpointUrl = parseEndpoint(resolvedAnswer)
   if (endpointUrl === undefined) {
     return {
       ok: false,

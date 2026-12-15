@@ -2,19 +2,22 @@ import { readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type {
-  AlexaOutboundProvider,
-  EchoDevice,
-  EchoSpeakOptions,
+import {
+  AlexacliProviderError,
+  type AlexaOutboundProvider,
+  type EchoDevice,
+  type EchoSpeakOptions,
 } from '@any-agent-alexa/core'
 import { runSetup } from '../src/commands/setup.js'
 import { maybeBindEcho, promptEchoOnboarding } from '../src/setup/echo.js'
+import { SETUP_SECTIONS, runSetupPromptJourney } from '../src/setup/prompts.js'
 import {
   freePort,
   readConfig,
   scriptedPrompt,
   stubSelect,
   tempDir,
+  writeCliConfig,
 } from './helpers.js'
 import type { JsonRecord } from '../src/setup/planner.js'
 
@@ -95,6 +98,118 @@ describe('promptEchoOnboarding', () => {
     })
   })
 
+  it('explains alexacli and preselects opt-in when already enabled', async () => {
+    let initialValue: boolean | undefined
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Enable proactive Echo')) {
+          initialValue = options.initialValue
+          return false
+        }
+        return options.initialValue ?? false
+      },
+    })
+    const result = await promptEchoOnboarding({
+      prompt,
+      draft: { ...emptyDraft(), outbound: { alexa: { enabled: true } } },
+      provider: fakeProvider(),
+      isAvailable: () => true,
+    })
+    expect(result).toEqual({ configured: false })
+    expect(initialValue).toBe(true)
+    expect(prompt.notes.join('\n')).toContain('5-second synchronous budget')
+    expect(prompt.notes.join('\n')).toContain('aata echo')
+
+    const freshPrompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('Enable proactive Echo')) {
+          initialValue = options.initialValue
+          return false
+        }
+        return false
+      },
+    })
+    await promptEchoOnboarding({
+      prompt: freshPrompt,
+      draft: emptyDraft(),
+      provider: fakeProvider(),
+      isAvailable: () => true,
+    })
+    expect(initialValue).toBe(false)
+  })
+
+  it('supports disabling proactive announcements while keeping reverse control', async () => {
+    const draft = emptyDraft()
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (
+          options.message ===
+          'Announce long-running task results and approval requests automatically on Echo?'
+        ) {
+          return false
+        }
+        return true
+      },
+      select: stubSelect('device:Office'),
+    })
+    const result = await promptEchoOnboarding({
+      prompt,
+      draft,
+      provider: fakeProvider(),
+      isAvailable: () => true,
+    })
+    expect(result.configured).toBe(true)
+    expect(draft['outbound']).toMatchObject({
+      alexa: { enabled: true, defaultDevice: 'Office' },
+    })
+    expect(draft['notifications']).toMatchObject({
+      enabled: false,
+      channels: [],
+    })
+    expect(prompt.logs.join('\n')).toContain('reverse control')
+    expect(prompt.logs.join('\n')).toContain(
+      'proactive announcements are disabled',
+    )
+  })
+
+  it('preserves other notification channels when proactive announcements are disabled', async () => {
+    const draft: JsonRecord = {
+      version: 1,
+      outbound: {},
+      notifications: {
+        enabled: true,
+        channels: [
+          {
+            id: 'webhook',
+            type: 'webhook',
+            enabled: true,
+            url: 'https://example.test/hook',
+          },
+          { id: 'echo-default', type: 'alexa-echo', enabled: true },
+        ],
+      },
+    }
+    const result = await promptEchoOnboarding({
+      prompt: scriptedPrompt({
+        confirm: (options) => {
+          if (options.message.startsWith('Announce long-running task')) {
+            return false
+          }
+          return true
+        },
+        select: stubSelect('device:Office'),
+      }),
+      draft,
+      provider: fakeProvider(),
+      isAvailable: () => true,
+    })
+    expect(result.configured).toBe(true)
+    expect(draft['notifications']).toMatchObject({
+      enabled: true,
+      channels: [{ id: 'webhook', type: 'webhook', enabled: true }],
+    })
+  })
+
   it('supports announce-only onboarding', async () => {
     const draft = emptyDraft()
     await promptEchoOnboarding({
@@ -117,16 +232,17 @@ describe('promptEchoOnboarding', () => {
   it('runs alexacli auth only after explicit confirmation', async () => {
     const draft = emptyDraft()
     const calls: string[][] = []
-    const result = await promptEchoOnboarding({
-      prompt: scriptedPrompt({
-        confirm: (options) =>
-          options.message.startsWith('alexacli authentication')
+    const prompt = scriptedPrompt({
+      confirm: (options) =>
+        options.message.startsWith('alexacli authentication')
+          ? true
+          : options.message.startsWith('Enable proactive')
             ? true
-            : options.message.startsWith('Enable proactive')
-              ? true
-              : true,
-        select: stubSelect('device:Office'),
-      }),
+            : true,
+      select: stubSelect('device:Office'),
+    })
+    const result = await promptEchoOnboarding({
+      prompt,
       draft,
       provider: fakeProvider({
         healthResults: [{ ok: false, detail: 'expired' }, { ok: true }],
@@ -139,6 +255,176 @@ describe('promptEchoOnboarding', () => {
     })
     expect(calls).toEqual([['alexacli', 'auth']])
     expect(result.configured).toBe(true)
+    expect(prompt.notes.join('\n')).toContain('http://127.0.0.1:8080')
+    expect(prompt.notes.join('\n')).toContain('--country')
+  })
+
+  it('recovers from an expired session while listing devices', async () => {
+    const draft = emptyDraft()
+    const calls: string[][] = []
+    let listAttempts = 0
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (options.message.startsWith('alexacli authentication')) {
+          return true
+        }
+        return true
+      },
+      select: stubSelect('device:Kitchen'),
+    })
+    const result = await promptEchoOnboarding({
+      prompt,
+      draft,
+      provider: fakeProvider({
+        listDevices: async () => {
+          listAttempts += 1
+          if (listAttempts === 1) {
+            throw new AlexacliProviderError(
+              'ALEXACLI_AUTH_EXPIRED',
+              'alexacli authentication expired; run "alexacli auth"',
+            )
+          }
+          return DEVICES
+        },
+      }),
+      isAvailable: () => true,
+      runCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(result.configured).toBe(true)
+    expect(calls).toEqual([['alexacli', 'auth']])
+    expect(listAttempts).toBe(2)
+    expect(prompt.notes.join('\n')).toContain('http://127.0.0.1:8080')
+    expect(draft['outbound']).toMatchObject({
+      alexa: { defaultDevice: 'Kitchen' },
+    })
+  })
+
+  it('offers auth at most once when the device list still reports expiry', async () => {
+    const draft = emptyDraft()
+    const calls: string[][] = []
+    let authPrompts = 0
+    const result = await promptEchoOnboarding({
+      prompt: scriptedPrompt({
+        confirm: (options) => {
+          if (options.message.startsWith('alexacli authentication')) {
+            authPrompts += 1
+            return true
+          }
+          return true
+        },
+      }),
+      draft,
+      provider: fakeProvider({
+        listDevices: async () => {
+          throw new AlexacliProviderError(
+            'ALEXACLI_AUTH_EXPIRED',
+            'alexacli authentication expired; run "alexacli auth"',
+          )
+        },
+      }),
+      isAvailable: () => true,
+      runCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(result.configured).toBe(false)
+    expect(result.warning).toContain('Cannot list Echo devices')
+    expect(authPrompts).toBe(1)
+    expect(calls).toEqual([['alexacli', 'auth']])
+  })
+
+  it('shows auth troubleshooting hints when alexacli auth fails', async () => {
+    const draft = emptyDraft()
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+    })
+    const result = await promptEchoOnboarding({
+      prompt,
+      draft,
+      provider: fakeProvider({
+        healthResults: [{ ok: false, detail: 'expired' }],
+      }),
+      isAvailable: () => true,
+      runCommand: async () => 1,
+    })
+    expect(result.configured).toBe(false)
+    expect(result.warning).toContain('alexacli auth did not complete')
+    expect(prompt.notes.join('\n')).toContain('private/incognito')
+    expect(prompt.notes.join('\n')).toContain('Atnr')
+  })
+
+  it('treats Ctrl+C at the install confirmation as cancellation without a warning', async () => {
+    const draft = emptyDraft()
+    const calls: string[][] = []
+    const result = await promptEchoOnboarding({
+      prompt: scriptedPrompt({
+        confirm: (options) =>
+          options.message.startsWith('alexacli is not installed') ? null : true,
+      }),
+      draft,
+      provider: fakeProvider(),
+      isAvailable: (binary) => binary === 'brew',
+      skipOptInConfirm: true,
+      runCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(result).toEqual({ configured: false })
+    expect(calls).toEqual([])
+    expect(draft['outbound']).toEqual({})
+  })
+
+  it('treats Ctrl+C at the auth confirmation as cancellation without a warning', async () => {
+    const draft = emptyDraft()
+    const calls: string[][] = []
+    const result = await promptEchoOnboarding({
+      prompt: scriptedPrompt({
+        confirm: (options) =>
+          options.message.startsWith('alexacli authentication') ? null : true,
+      }),
+      draft,
+      provider: fakeProvider({
+        healthResults: [{ ok: false, detail: 'expired' }],
+      }),
+      isAvailable: () => true,
+      skipOptInConfirm: true,
+      runCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(result).toEqual({ configured: false })
+    expect(calls).toEqual([])
+  })
+
+  it('treats Ctrl+C during auth recovery after device-list expiry as cancellation', async () => {
+    const draft = emptyDraft()
+    let listAttempts = 0
+    const result = await promptEchoOnboarding({
+      prompt: scriptedPrompt({
+        confirm: (options) =>
+          options.message.startsWith('alexacli authentication') ? null : true,
+      }),
+      draft,
+      provider: fakeProvider({
+        listDevices: async () => {
+          listAttempts += 1
+          throw new AlexacliProviderError(
+            'ALEXACLI_AUTH_EXPIRED',
+            'alexacli authentication expired; run "alexacli auth"',
+          )
+        },
+      }),
+      isAvailable: () => true,
+      skipOptInConfirm: true,
+    })
+    expect(result).toEqual({ configured: false })
+    expect(listAttempts).toBe(1)
   })
 
   it('degrades with install instructions when alexacli and brew are missing', async () => {
@@ -264,6 +550,188 @@ describe('maybeBindEcho', () => {
     })
     expect(result).toEqual({ bound: false })
     expect(draft['outbound']).toEqual({ alexa: { enabled: false } })
+  })
+})
+
+describe('Echo setup section selection', () => {
+  it('includes Echo in setup sections and summarizes its current status', async () => {
+    expect(SETUP_SECTIONS).toContain('Echo')
+    const draft = writeCliConfig(tempDir(), {
+      outboundAlexa: {
+        enabled: true,
+        provider: 'alexacli',
+        binary: fixture,
+        mode: 'speak',
+        defaultDevice: 'Office',
+      },
+    })
+    const config = readConfig(draft)
+    const prompt = scriptedPrompt({
+      multiselect: () => null,
+    })
+    const result = await runSetupPromptJourney({
+      prompt,
+      draft: config,
+      configPath: draft,
+      existingConfig: true,
+      detectedAgents: new Set(),
+      allowedUserIds: [],
+    })
+    expect(result.cancelled).toBe(true)
+    expect(result.selectedSections).toContain('Echo')
+    expect(prompt.notes.join('\n')).toContain(
+      'Echo: enabled (speak, default device: Office)',
+    )
+  })
+
+  it('runs Echo onboarding when only the Echo section is selected', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: {
+        enabled: false,
+        provider: 'alexacli',
+        binary: fixture,
+        mode: 'speak',
+        defaultDevice: 'Office',
+      },
+      notifications: { enabled: false, channels: [] },
+    })
+    const prompt = scriptedPrompt({
+      confirm: (options) => {
+        if (
+          options.message.startsWith('Enable proactive Echo') ||
+          options.message.startsWith('Announce long-running task') ||
+          options.message.startsWith('Apply these changes')
+        ) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: (options) =>
+        options.message === 'Default Echo device'
+          ? ('device:Kitchen' as never)
+          : (options.initialValue ?? options.options[0]?.value ?? null),
+      multiselect: (options) =>
+        options.message === 'Which sections do you want to review?'
+          ? (['Echo'] as never)
+          : options.options.map((option) => option.value),
+    })
+    const io = { out: () => undefined, err: () => undefined }
+    const code = await runSetup({
+      configPath,
+      json: true,
+      io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { enabled: boolean; defaultDevice: string } }
+      notifications: { enabled: boolean; channels: unknown[] }
+    }
+    expect(config.outbound.alexa).toMatchObject({
+      enabled: true,
+      defaultDevice: 'Kitchen',
+    })
+    expect(config.notifications.enabled).toBe(true)
+  })
+
+  it('skips Echo onboarding when the Echo section is unchecked', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      outboundAlexa: {
+        enabled: false,
+        provider: 'alexacli',
+        binary: fixture,
+        mode: 'speak',
+        defaultDevice: 'Office',
+      },
+      notifications: { enabled: false, channels: [] },
+    })
+    let echoPrompted = false
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        if (options.message === 'CLI executable') {
+          return process.execPath
+        }
+        if (options.message.startsWith('Argument template')) {
+          return JSON.stringify([
+            '-e',
+            'console.log(process.argv[1])',
+            '{{prompt}}',
+          ])
+        }
+        if (options.message === 'Invocation name for en-US') {
+          return 'my agent'
+        }
+        if (options.message.startsWith('Public HTTPS endpoint')) {
+          return ''
+        }
+        if (options.message === 'Alexa Skill ID (applicationId)') {
+          return 'amzn1.ask.skill.test'
+        }
+        if (options.message === 'Allowed Alexa user IDs (comma-separated)') {
+          return 'amzn1.ask.account.test'
+        }
+        return options.defaultValue ?? null
+      },
+      confirm: (options) => {
+        if (options.message.startsWith('Enable proactive Echo')) {
+          echoPrompted = true
+        }
+        if (
+          options.message ===
+            'Do you already know your Alexa Skill ID and user ID?' ||
+          options.message.startsWith('Apply these changes')
+        ) {
+          return true
+        }
+        return options.initialValue ?? false
+      },
+      select: (options) => {
+        if (options.message === 'Default Echo device') {
+          echoPrompted = true
+        }
+        if (options.message === 'Default Alexa locale') {
+          return 'en-US' as never
+        }
+        if (options.message === 'Default agent') {
+          return 'claude' as never
+        }
+        if (options.message === 'Default security mode') {
+          return 'read-only' as never
+        }
+        return options.initialValue ?? options.options[0]?.value ?? null
+      },
+      multiselect: (options) => {
+        if (options.message === 'Which sections do you want to review?') {
+          return SETUP_SECTIONS.filter(
+            (section) => section !== 'Echo',
+          ).slice() as never
+        }
+        if (options.message === 'Alexa locales to enable') {
+          return ['en-US'] as never
+        }
+        if (options.message === 'Agent drivers to enable') {
+          return ['generic-cli'] as never
+        }
+        return options.options.map((option) => option.value)
+      },
+    })
+    const io = { out: () => undefined, err: () => undefined }
+    const code = await runSetup({
+      configPath,
+      json: true,
+      io,
+      prompt,
+      interactive: true,
+    })
+    expect(code).toBe(0)
+    expect(echoPrompted).toBe(false)
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { enabled: boolean } }
+    }
+    expect(config.outbound.alexa.enabled).toBe(false)
   })
 })
 

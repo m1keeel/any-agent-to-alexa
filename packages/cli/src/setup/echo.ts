@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process'
 import type { AlexaOutboundProvider, EchoDevice } from '@any-agent-alexa/core'
-import { AlexacliOutboundProvider } from '@any-agent-alexa/core'
+import {
+  AlexacliOutboundProvider,
+  AlexacliProviderError,
+} from '@any-agent-alexa/core'
 import { isExecutableAvailable } from '@any-agent-alexa/drivers'
 import type { PromptAdapter } from '../ui/clack.js'
 import type { JsonRecord } from './planner.js'
@@ -13,6 +16,7 @@ export interface EchoOnboardingOptions {
   isAvailable?: (binary: string, env: NodeJS.ProcessEnv) => boolean
   provider?: AlexaOutboundProvider
   runCommand?: (command: string, args: string[]) => Promise<number>
+  skipOptInConfirm?: boolean
 }
 
 export interface EchoOnboardingResult {
@@ -38,6 +42,14 @@ export interface EchoBindResult {
 const INSTALL_INSTRUCTIONS =
   'Install alexacli with "brew install buddyh/tap/alexacli" or "go install github.com/buddyh/alexa-cli/cmd/alexa@latest", then re-run aata setup.'
 
+const ALEXACLI_AUTH_HINTS = [
+  'Open http://127.0.0.1:8080 in a private/incognito browser window and ignore the initial "Error: Please open ... / null" line printed by alexa-cookie-cli.',
+  'For non-US Amazon accounts, run `alexacli auth --country <ES|MX|...>` or pass an `Atnr|...` token directly via `alexacli auth <token>`.',
+].join('\n')
+
+const ECHO_WHY_ALEXACLI =
+  'Alexa skills cannot push unsolicited messages after the 5-second synchronous budget expires; without alexacli, long tasks finish silently until you ask for the result.\nWith alexacli, your Echo can announce completed tasks and approval requests automatically, and agents can control Echo devices via `aata echo`.'
+
 function record(value: unknown): JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
@@ -58,7 +70,12 @@ function shortDeviceId(deviceId: string): string {
 
 function setEchoConfig(
   draft: JsonRecord,
-  options: { mode: 'speak' | 'announce'; device?: string; binary: string },
+  options: {
+    mode: 'speak' | 'announce'
+    device?: string
+    binary: string
+    proactiveNotifications: boolean
+  },
 ): void {
   const outbound = record(draft['outbound'])
   const alexa = record(outbound['alexa'])
@@ -68,6 +85,8 @@ function setEchoConfig(
   alexa['mode'] = options.mode
   if (options.device !== undefined) {
     alexa['defaultDevice'] = options.device
+  } else {
+    delete alexa['defaultDevice']
   }
   outbound['alexa'] = alexa
   draft['outbound'] = outbound
@@ -78,8 +97,17 @@ function setEchoConfig(
         .map((channel) => record(channel))
         .filter((channel) => channel['id'] !== 'echo-default')
     : []
-  channels.push({ id: 'echo-default', type: 'alexa-echo', enabled: true })
-  notifications['enabled'] = true
+  if (options.proactiveNotifications) {
+    channels.push({ id: 'echo-default', type: 'alexa-echo', enabled: true })
+    notifications['enabled'] = true
+  } else {
+    const hasOtherEnabled = channels.some(
+      (channel) => channel['enabled'] !== false,
+    )
+    if (!hasOtherEnabled) {
+      notifications['enabled'] = false
+    }
+  }
   notifications['channels'] = channels
   draft['notifications'] = notifications
 }
@@ -99,13 +127,17 @@ export async function promptEchoOnboarding(
     ((binary, envValue) => isExecutableAvailable(binary, envValue))
   let binary = options.binary?.trim() || 'alexacli'
 
-  const accepted = await prompt.confirm({
-    message:
-      'Enable proactive Echo announcements and reverse Echo control (`aata echo`)? (Optional, requires `alexacli`)',
-    initialValue: false,
-  })
-  if (accepted !== true) {
-    return { configured: false }
+  if (options.skipOptInConfirm !== true) {
+    const outboundAlexa = record(record(options.draft['outbound'])['alexa'])
+    prompt.note(ECHO_WHY_ALEXACLI, 'Why alexacli?')
+    const accepted = await prompt.confirm({
+      message:
+        'Enable proactive Echo announcements and reverse Echo control (`aata echo`)? (Optional, requires `alexacli`)',
+      initialValue: outboundAlexa['enabled'] === true,
+    })
+    if (accepted !== true) {
+      return { configured: false }
+    }
   }
 
   if (!isAvailable(binary, env)) {
@@ -116,6 +148,9 @@ export async function promptEchoOnboarding(
       message: 'alexacli is not installed. Install it with Homebrew now?',
       initialValue: false,
     })
+    if (install === null) {
+      return { configured: false }
+    }
     if (install !== true) {
       return { configured: false, warning: INSTALL_INSTRUCTIONS }
     }
@@ -141,34 +176,62 @@ export async function promptEchoOnboarding(
   const provider =
     options.provider ??
     new AlexacliOutboundProvider({ binary, timeoutMs: 15000, env })
-  let health = await provider.healthcheck()
-  if (!health.ok) {
+  const runCommand = options.runCommand ?? runForeground
+  let authAttempted = false
+
+  const authenticateAlexacli = async (): Promise<{
+    ok: boolean
+    warning?: string
+  }> => {
+    if (authAttempted) {
+      return {
+        ok: false,
+        warning: 'Echo onboarding skipped: alexacli is not authenticated.',
+      }
+    }
+    authAttempted = true
     const authenticate = await prompt.confirm({
       message:
         'alexacli authentication is missing or expired. Run `alexacli auth` now?',
       initialValue: true,
     })
+    if (authenticate === null) {
+      return { ok: false }
+    }
     if (authenticate !== true) {
       return {
-        configured: false,
+        ok: false,
         warning: 'Echo onboarding skipped: alexacli is not authenticated.',
       }
     }
-    const runCommand = options.runCommand ?? runForeground
+    prompt.note(ALEXACLI_AUTH_HINTS, 'alexacli auth tips')
     const code = await runCommand(binary, ['auth'])
     if (code !== 0) {
+      prompt.note(ALEXACLI_AUTH_HINTS, 'alexacli auth tips')
       return {
-        configured: false,
+        ok: false,
         warning: 'alexacli auth did not complete. Echo onboarding was skipped.',
       }
     }
-    health = await provider.healthcheck()
+    const health = await provider.healthcheck()
     if (!health.ok) {
       return {
-        configured: false,
+        ok: false,
         warning:
           health.detail ??
           'alexacli authentication is still not valid. Echo onboarding was skipped.',
+      }
+    }
+    return { ok: true }
+  }
+
+  const health = await provider.healthcheck()
+  if (!health.ok) {
+    const auth = await authenticateAlexacli()
+    if (!auth.ok) {
+      return {
+        configured: false,
+        ...(auth.warning !== undefined ? { warning: auth.warning } : {}),
       }
     }
   }
@@ -177,9 +240,31 @@ export async function promptEchoOnboarding(
   try {
     devices = await provider.listDevices()
   } catch (error) {
-    return {
-      configured: false,
-      warning: `Cannot list Echo devices: ${(error as Error).message}`,
+    if (
+      error instanceof AlexacliProviderError &&
+      error.code === 'ALEXACLI_AUTH_EXPIRED' &&
+      !authAttempted
+    ) {
+      const auth = await authenticateAlexacli()
+      if (!auth.ok) {
+        return {
+          configured: false,
+          ...(auth.warning !== undefined ? { warning: auth.warning } : {}),
+        }
+      }
+      try {
+        devices = await provider.listDevices()
+      } catch (retryError) {
+        return {
+          configured: false,
+          warning: `Cannot list Echo devices: ${(retryError as Error).message}`,
+        }
+      }
+    } else {
+      return {
+        configured: false,
+        warning: `Cannot list Echo devices: ${(error as Error).message}`,
+      }
     }
   }
   if (devices.length === 0) {
@@ -204,8 +289,21 @@ export async function promptEchoOnboarding(
     return { configured: false }
   }
 
+  const enableProactive = await prompt.confirm({
+    message:
+      'Announce long-running task results and approval requests automatically on Echo?',
+    initialValue: true,
+  })
+  if (enableProactive === null) {
+    return { configured: false }
+  }
+
   if (selected === 'announce') {
-    setEchoConfig(options.draft, { mode: 'announce', binary })
+    setEchoConfig(options.draft, {
+      mode: 'announce',
+      binary,
+      proactiveNotifications: enableProactive,
+    })
   } else {
     const name = selected.startsWith('device:')
       ? selected.slice('device:'.length)
@@ -221,9 +319,14 @@ export async function promptEchoOnboarding(
       mode: 'speak',
       device: device.name,
       binary,
+      proactiveNotifications: enableProactive,
     })
   }
-  prompt.log.success('Echo announcements and reverse control are enabled.')
+  prompt.log.success(
+    enableProactive
+      ? 'Echo announcements and reverse control are enabled.'
+      : 'Echo reverse control is enabled; proactive announcements are disabled.',
+  )
   return { configured: true }
 }
 

@@ -65,6 +65,18 @@ function isActionablePublisherError(
   )
 }
 
+function isLocalAskCliFailure(error: unknown): error is SkillPublisherError {
+  if (
+    !(error instanceof SkillPublisherError) ||
+    error.code !== 'COMMAND_FAILED'
+  ) {
+    return false
+  }
+  return /unknown option|unknown command|unrecognized command|command not recognized|timed out|terminated by|did not return a skillId|did not return valid JSON|not valid JSON|unexpected command/i.test(
+    error.message,
+  )
+}
+
 function validateEndpointUrl(endpointUrl: string | undefined): string {
   if (
     endpointUrl === undefined ||
@@ -272,7 +284,7 @@ export async function deploySkillPackage(
       await publisher.updateManifest(skillId, manifestJson)
     }
   } catch (error) {
-    if (isActionablePublisherError(error)) {
+    if (isActionablePublisherError(error) || isLocalAskCliFailure(error)) {
       throw error
     }
     throw new SkillPublisherError(
@@ -306,7 +318,7 @@ export async function deploySkillPackage(
     try {
       await publisher.updateInteractionModel(skillId, locale, modelJson)
     } catch (error) {
-      if (isActionablePublisherError(error)) {
+      if (isActionablePublisherError(error) || isLocalAskCliFailure(error)) {
         throw error
       }
       throw new SkillPublisherError(
@@ -333,7 +345,7 @@ export async function deploySkillPackage(
   try {
     await publisher.enableForTesting(skillId)
   } catch (error) {
-    if (isActionablePublisherError(error)) {
+    if (isActionablePublisherError(error) || isLocalAskCliFailure(error)) {
       throw error
     }
     throw new SkillPublisherError(

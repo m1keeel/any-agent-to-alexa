@@ -42,6 +42,7 @@ import {
   runEchoBind,
   runEchoCommand,
   runEchoDevices,
+  runEchoSetup,
   runEchoSpeak,
 } from './commands/echo.js'
 import {
@@ -542,6 +543,16 @@ export function buildProgram(): Command {
         ...options,
       })
     })
+  echo
+    .command('setup')
+    .description('Configure Echo outbound announcements and reverse control')
+    .option('--binary <path>', 'alexacli executable')
+    .action(async (options: { binary?: string }) => {
+      process.exitCode = await runEchoSetup({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
 
   const skill = program
     .command('skill')
@@ -657,6 +668,7 @@ export {
   runEchoBind,
   runEchoCommand,
   runEchoDevices,
+  runEchoSetup,
   runEchoSpeak,
 } from './commands/echo.js'
 export {

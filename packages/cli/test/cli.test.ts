@@ -1,6 +1,7 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -8,7 +9,8 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { text as clackText } from '@clack/prompts'
 import {
   BridgeConfigSchema,
   ConfigError,
@@ -65,7 +67,15 @@ import {
 import { redactSecrets } from '../src/config/redact.js'
 import { ConfigStore } from '../src/config/store.js'
 import { writeJsonResult } from '../src/ui/output.js'
-import type { TextPromptOptions } from '../src/ui/clack.js'
+import {
+  createClackPromptAdapter,
+  type TextPromptOptions,
+} from '../src/ui/clack.js'
+import { agentTemplateFor, needsOpenCodeHttp } from '../src/catalog/agents.js'
+import {
+  promptAgentConfiguration,
+  runSetupPromptJourney,
+} from '../src/setup/prompts.js'
 import { PLACEHOLDER_ENDPOINT_MESSAGE } from '../src/setup/skill.js'
 import {
   captureIo,
@@ -75,6 +85,14 @@ import {
   tempDir,
   writeCliConfig,
 } from './helpers.js'
+
+vi.mock('@clack/prompts', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    text: vi.fn(),
+  }
+})
 
 function parseJson(lines: readonly string[]): Record<string, unknown> {
   return JSON.parse(lines.join('\n')) as Record<string, unknown>
@@ -586,6 +604,113 @@ describe('agent management', () => {
       status: 'error',
       error: { code: 'LAST_ENABLED_AGENT' },
     })
+  })
+
+  it('does not persist schema-defaulted baseUrl for OpenCode 2.x or ACP agents', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const addCapture = captureIo()
+    const addPrompt = scriptedPrompt({
+      text: (options) => {
+        if (options.message === 'Agent id') {
+          return 'opencode'
+        }
+        if (options.message === 'Display name') {
+          return 'OpenCode'
+        }
+        if (options.message === 'Aliases (comma-separated)') {
+          return 'opencode, open code'
+        }
+        if (options.message === 'OpenCode executable') {
+          return process.execPath
+        }
+        return options.defaultValue ?? ''
+      },
+      password: () => '',
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+      confirm: (options) => options.initialValue ?? false,
+    })
+    const addCode = await runAgentsAdd({
+      configPath,
+      driver: 'opencode',
+      opencodeVersion: '2',
+      interactive: true,
+      prompt: addPrompt,
+      yes: true,
+      json: true,
+      io: addCapture.io,
+    })
+    expect(addCode).toBe(0)
+    const added = readConfig(configPath) as {
+      agents: Record<string, { driverConfig: Record<string, unknown> }>
+    }
+    expect(added.agents['opencode']?.driverConfig['version']).toBe('2')
+    expect(added.agents['opencode']?.driverConfig).not.toHaveProperty('baseUrl')
+    expect(added.agents['opencode']?.driverConfig).not.toHaveProperty('auth')
+
+    const raw = readConfig(configPath) as {
+      agents: Record<string, unknown>
+    }
+    raw.agents['opencode'] = {
+      driver: 'opencode',
+      displayName: 'OpenCode',
+      aliases: ['open code', 'opencode'],
+      enabled: true,
+      driverConfig: {
+        opencodeBinary: process.execPath,
+        version: 'auto',
+        transport: 'acp',
+      },
+    }
+    writeFileSync(configPath, `${JSON.stringify(raw, null, 2)}\n`)
+    const { runAgentsConfigure } = await import('../src/commands/agents.js')
+    const configureCapture = captureIo()
+    const configurePrompt = scriptedPrompt({
+      text: (options) => options.defaultValue ?? '',
+      password: () => '',
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+      confirm: (options) => options.initialValue ?? true,
+    })
+    const configureCode = await runAgentsConfigure('opencode', {
+      configPath,
+      interactive: true,
+      prompt: configurePrompt,
+      yes: true,
+      json: true,
+      io: configureCapture.io,
+    })
+    expect(configureCode).toBe(0)
+    const configured = readConfig(configPath) as {
+      agents: Record<string, { driverConfig: Record<string, unknown> }>
+    }
+    expect(configured.agents['opencode']?.driverConfig['transport']).toBe('acp')
+    expect(configured.agents['opencode']?.driverConfig).not.toHaveProperty(
+      'baseUrl',
+    )
+
+    const baseUrlDir = tempDir()
+    const baseUrlConfig = writeCliConfig(baseUrlDir)
+    const baseUrlCapture = captureIo()
+    expect(
+      await runAgentsAdd({
+        configPath: baseUrlConfig,
+        driver: 'opencode',
+        opencodeVersion: '1',
+        baseUrl: 'http://127.0.0.1:5000',
+        yes: true,
+        json: true,
+        io: baseUrlCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const withBaseUrl = readConfig(baseUrlConfig) as {
+      agents: Record<string, { driverConfig: Record<string, unknown> }>
+    }
+    expect(withBaseUrl.agents['opencode']?.driverConfig['baseUrl']).toBe(
+      'http://127.0.0.1:5000',
+    )
   })
 })
 
@@ -2065,9 +2190,29 @@ describe('setup', () => {
       profile: 'default',
       vendorId: 'VENDOR_1',
     })
-    const commands = readFileSync(join(dir, 'fake-ask-log.jsonl'), 'utf8')
+    const log = readFileSync(join(dir, 'fake-ask-log.jsonl'), 'utf8')
+    const calls = log
+      .split('\n')
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            args: string[]
+            tempFiles: Array<{ contents?: string }>
+          },
+      )
+    const commands = calls.map((call) => call.args[1])
     expect(commands).toContain('update-skill-manifest')
+    expect(commands).toContain('set-interaction-model')
+    expect(commands).not.toContain('update-interaction-model')
     expect(commands).not.toContain('create-skill-for-vendor')
+    const updateCall = calls.find(
+      (call) => call.args[1] === 'update-skill-manifest',
+    )
+    const updatePayload = JSON.parse(
+      updateCall?.tempFiles[0]?.contents ?? 'null',
+    ) as { manifest: { manifestVersion: string } }
+    expect(updatePayload.manifest.manifestVersion).toBe('1.0')
   })
 
   it('does not invoke ask-cli in --dry-run with --deploy-skill', async () => {
@@ -2696,6 +2841,463 @@ describe('start', () => {
   })
 })
 
+describe('conditional OpenCode and Hermes prompts', () => {
+  function detection(version: string, major: number) {
+    const [, minorPart = '0', patchPart = '0'] = version.split('.')
+    return async () => ({
+      ok: true as const,
+      version,
+      major,
+      parsed: {
+        major,
+        minor: Number(minorPart),
+        patch: Number(patchPart),
+        prerelease: null,
+        raw: version,
+      },
+    })
+  }
+
+  function recordingPrompt() {
+    const textMessages: string[] = []
+    const passwordMessages: string[] = []
+    const textOptions = new Map<string, TextPromptOptions>()
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        textMessages.push(options.message)
+        textOptions.set(options.message, options)
+        if (options.message === 'OpenCode executable') {
+          return 'opencode'
+        }
+        if (options.message === 'Hermes executable') {
+          return 'hermes'
+        }
+        if (options.message === 'Hermes HTTP base URL') {
+          return 'http://127.0.0.1:8080'
+        }
+        return options.defaultValue ?? ''
+      },
+      password: (options) => {
+        passwordMessages.push(options.message)
+        return ''
+      },
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+    })
+    return { prompt, textMessages, passwordMessages, textOptions }
+  }
+
+  it('needsOpenCodeHttp handles explicit and detected preferences', () => {
+    expect(needsOpenCodeHttp({ version: 'auto', transport: 'auto' }, {})).toBe(
+      true,
+    )
+    expect(
+      needsOpenCodeHttp(
+        { version: 'auto', transport: 'auto' },
+        { detectedOpenCodeMajor: 2 },
+      ),
+    ).toBe(false)
+    expect(needsOpenCodeHttp({ version: '2' }, {})).toBe(false)
+    expect(needsOpenCodeHttp({ transport: 'acp' }, {})).toBe(false)
+    expect(needsOpenCodeHttp({ version: '1' }, {})).toBe(true)
+    expect(needsOpenCodeHttp({ transport: 'http' }, {})).toBe(true)
+  })
+
+  it('skips HTTP prompts for detected OpenCode 2.x', async () => {
+    const template = agentTemplateFor('opencode')
+    const config = structuredClone(template.defaultConfig) as Record<
+      string,
+      unknown
+    >
+    const { prompt, textMessages, passwordMessages } = recordingPrompt()
+    const ok = await promptAgentConfiguration(prompt, template, config, {
+      detectOpenCodeVersion: detection('2.0.14', 2),
+    })
+    expect(ok).toBe(true)
+    expect(textMessages).toEqual(['OpenCode executable'])
+    expect(passwordMessages).toEqual([])
+    expect(config).not.toHaveProperty('baseUrl')
+    expect(config).not.toHaveProperty('auth')
+    expect(prompt.logs.join('\n')).toContain(
+      'Detected OpenCode 2.0.14 (ACP over stdio)',
+    )
+  })
+
+  it('skips HTTP prompts and cleans stale fields for explicit ACP transport', async () => {
+    const template = agentTemplateFor('opencode')
+    const config = {
+      opencodeBinary: 'opencode',
+      version: 'auto',
+      transport: 'acp',
+      baseUrl: 'http://stale.example:4096',
+      auth: { username: 'stale' },
+    } as Record<string, unknown>
+    const { prompt, textMessages, passwordMessages } = recordingPrompt()
+    const ok = await promptAgentConfiguration(prompt, template, config, {
+      detectOpenCodeVersion: async () => ({
+        ok: false,
+        code: 'OPENCODE_BINARY_NOT_FOUND',
+        reason: 'missing',
+      }),
+    })
+    expect(ok).toBe(true)
+    expect(textMessages).toEqual(['OpenCode executable'])
+    expect(passwordMessages).toEqual([])
+    expect(config).not.toHaveProperty('baseUrl')
+    expect(config).not.toHaveProperty('auth')
+  })
+
+  it('prompts for HTTP options for detected OpenCode 1.x', async () => {
+    const template = agentTemplateFor('opencode')
+    const config = structuredClone(template.defaultConfig) as Record<
+      string,
+      unknown
+    >
+    const { prompt, textMessages, passwordMessages, textOptions } =
+      recordingPrompt()
+    const ok = await promptAgentConfiguration(prompt, template, config, {
+      detectOpenCodeVersion: detection('1.18.31', 1),
+    })
+    expect(ok).toBe(true)
+    expect(textMessages).toContain('OpenCode 1.x HTTP base URL')
+    expect(textMessages).toContain('Optional OpenCode HTTP username')
+    expect(passwordMessages).toEqual([
+      'Optional OpenCode HTTP password',
+      'Optional OpenCode HTTP bearer token',
+    ])
+    expect(config['baseUrl']).toBe('http://127.0.0.1:4096')
+    expect(textOptions.get('OpenCode 1.x HTTP base URL')?.defaultValue).toBe(
+      'http://127.0.0.1:4096',
+    )
+    expect(prompt.logs.join('\n')).toContain(
+      'Detected OpenCode 1.18.31 (HTTP server)',
+    )
+  })
+
+  it('prompts for HTTP options for explicit 1.x or http preferences', async () => {
+    for (const overrides of [
+      { version: '1' },
+      { transport: 'http' },
+    ] as const) {
+      const template = agentTemplateFor('opencode')
+      const config = {
+        ...(structuredClone(template.defaultConfig) as Record<string, unknown>),
+        ...overrides,
+      }
+      const { prompt, textMessages, passwordMessages } = recordingPrompt()
+      const ok = await promptAgentConfiguration(prompt, template, config, {
+        detectOpenCodeVersion: async () => ({
+          ok: false,
+          code: 'OPENCODE_VERSION_UNKNOWN',
+          reason: 'unknown',
+        }),
+      })
+      expect(ok).toBe(true)
+      expect(textMessages).toContain('OpenCode 1.x HTTP base URL')
+      expect(passwordMessages).toContain('Optional OpenCode HTTP password')
+    }
+  })
+
+  it('keeps HTTP prompts when the OpenCode binary version is unknown', async () => {
+    const template = agentTemplateFor('opencode')
+    const config = structuredClone(template.defaultConfig) as Record<
+      string,
+      unknown
+    >
+    const { prompt, textMessages, passwordMessages } = recordingPrompt()
+    const ok = await promptAgentConfiguration(prompt, template, config, {
+      detectOpenCodeVersion: async () => ({
+        ok: false,
+        code: 'OPENCODE_VERSION_UNKNOWN',
+        reason: 'unknown',
+      }),
+    })
+    expect(ok).toBe(true)
+    expect(textMessages).toContain('OpenCode 1.x HTTP base URL')
+    expect(textMessages).toContain('Optional OpenCode HTTP username')
+    expect(passwordMessages).toEqual([
+      'Optional OpenCode HTTP password',
+      'Optional OpenCode HTTP bearer token',
+    ])
+    expect(config['baseUrl']).toBe('http://127.0.0.1:4096')
+  })
+
+  it('prompts for Hermes HTTP base URL only when transport is http', async () => {
+    const template = agentTemplateFor('hermes')
+    const acpConfig = {
+      hermesBinary: 'hermes',
+      transport: 'acp',
+      http: { baseUrl: 'http://stale.example' },
+    } as Record<string, unknown>
+    const acpPrompt = recordingPrompt()
+    expect(
+      await promptAgentConfiguration(acpPrompt.prompt, template, acpConfig),
+    ).toBe(true)
+    expect(acpPrompt.textMessages).not.toContain('Hermes HTTP base URL')
+    expect(acpConfig).not.toHaveProperty('http')
+
+    const httpConfig = {
+      hermesBinary: 'hermes',
+      transport: 'http',
+    } as Record<string, unknown>
+    const httpPrompt = recordingPrompt()
+    expect(
+      await promptAgentConfiguration(httpPrompt.prompt, template, httpConfig),
+    ).toBe(true)
+    expect(httpPrompt.textMessages).toContain('Hermes HTTP base URL')
+    expect(httpConfig['http']).toMatchObject({
+      baseUrl: 'http://127.0.0.1:8080',
+    })
+  })
+
+  it('accepts non-interactive opencode setup without a template baseUrl', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath,
+      agent: ['opencode'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.test',
+      userId: ['amzn1.ask.account.test'],
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    const config = readConfig(configPath) as {
+      agents: { opencode: { driverConfig: Record<string, unknown> } }
+    }
+    expect(config.agents.opencode.driverConfig).toMatchObject({
+      opencodeBinary: 'opencode',
+      version: 'auto',
+      transport: 'auto',
+    })
+    expect(config.agents.opencode.driverConfig).not.toHaveProperty('baseUrl')
+  })
+})
+
+describe('setup text prompt placeholders and defaults', () => {
+  it('sends visible placeholders and accepts empty Enter on defaults', async () => {
+    const dir = tempDir()
+    const workspaceDir = join(dir, 'my-repo')
+    mkdirSync(workspaceDir)
+    const textOptions = new Map<string, TextPromptOptions>()
+    const validationResults = new Map<string, string | Error | undefined>()
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        textOptions.set(options.message, options)
+        if (options.message === 'CLI executable') {
+          return process.execPath
+        }
+        if (options.message.startsWith('Argument template')) {
+          return JSON.stringify([
+            '-e',
+            'console.log(process.argv[1])',
+            '{{prompt}}',
+          ])
+        }
+        if (options.message === 'Invocation name for en-US') {
+          validationResults.set(options.message, options.validate?.(''))
+          return options.defaultValue ?? ''
+        }
+        if (options.message.startsWith('Public HTTPS endpoint')) {
+          validationResults.set(options.message, options.validate?.(''))
+          return options.defaultValue ?? 'https://voice.example.test/alexa'
+        }
+        if (options.message === 'Workspace directory') {
+          validationResults.set(
+            options.message,
+            options.validate?.(workspaceDir),
+          )
+          return workspaceDir
+        }
+        if (options.message === 'Workspace id') {
+          validationResults.set(options.message, options.validate?.(''))
+          return options.defaultValue ?? ''
+        }
+        if (options.message === 'Workspace display name') {
+          return options.defaultValue ?? 'Repo'
+        }
+        if (options.message === 'Workspace aliases (comma-separated)') {
+          return ''
+        }
+        if (options.message === 'Alexa Skill ID (applicationId)') {
+          return options.defaultValue ?? 'amzn1.ask.skill.test'
+        }
+        if (options.message === 'Allowed Alexa user IDs (comma-separated)') {
+          return options.defaultValue ?? 'amzn1.ask.account.test'
+        }
+        return options.defaultValue ?? null
+      },
+      confirm: (options) => {
+        if (
+          options.message === 'Add a workspace?' ||
+          options.message ===
+            'Do you already know your Alexa Skill ID and user ID?'
+        ) {
+          return true
+        }
+        if (options.message === 'Add another workspace?') {
+          return false
+        }
+        return options.initialValue ?? false
+      },
+      select: (options) => {
+        if (options.message === 'Default Alexa locale') {
+          return 'en-US' as never
+        }
+        if (options.message === 'Output mode') {
+          return 'text' as never
+        }
+        if (options.message === 'Default agent') {
+          return 'generic-cli' as never
+        }
+        if (options.message === 'Default security mode') {
+          return 'read-only' as never
+        }
+        if (options.message === 'Default workspace') {
+          return options.initialValue ?? options.options[0]?.value ?? null
+        }
+        return options.initialValue ?? options.options[0]?.value ?? null
+      },
+      multiselect: (options) => {
+        if (options.message === 'Alexa locales to enable') {
+          return ['en-US'] as never
+        }
+        if (options.message === 'Agent drivers to enable') {
+          return ['generic-cli'] as never
+        }
+        return options.options.map((option) => option.value)
+      },
+    })
+    const result = await runSetupPromptJourney({
+      prompt,
+      draft: {},
+      configPath: join(dir, 'config.json'),
+      existingConfig: false,
+      detectedAgents: new Set(),
+      allowedUserIds: [],
+      tunnelDetector: async () => ({
+        kind: 'none',
+        suggestedSslCertificateType: 'Wildcard',
+        cloudflareFallbackCommand:
+          'cloudflared tunnel --url http://127.0.0.1:3456',
+        tailscaleFallbackCommand: 'tailscale funnel 3456',
+      }),
+    })
+    expect(result.cancelled).toBe(false)
+    expect(result.selectedSections).toContain('Echo')
+    expect(prompt.notes.join('\n')).toContain(
+      'Invocation names use 2–6 lowercase words',
+    )
+
+    const placeholder = (message: string): string | undefined =>
+      textOptions.get(message)?.placeholder
+    expect(placeholder('Invocation name for en-US')).toBeTruthy()
+    expect(
+      placeholder(
+        'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
+      ),
+    ).toBe('https://your-host.example/alexa')
+    expect(placeholder('Workspace directory')).toBe('~/projects/my-app')
+    expect(placeholder('Workspace id')).toBeTruthy()
+    expect(placeholder('Workspace display name')).toBeTruthy()
+    expect(placeholder('Workspace aliases (comma-separated)')).toBe(
+      'backend, api',
+    )
+    expect(placeholder('Alexa Skill ID (applicationId)')).toBe(
+      'amzn1.ask.skill.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+    )
+    expect(placeholder('Allowed Alexa user IDs (comma-separated)')).toBe(
+      'amzn1.ask.account.XXXX',
+    )
+    expect(placeholder('CLI executable')).toBeTruthy()
+    expect(
+      textOptions.get('Argument template as a JSON array containing {{prompt}}')
+        ?.placeholder,
+    ).toBeTruthy()
+    expect(validationResults.get('Invocation name for en-US')).toBeUndefined()
+    expect(
+      validationResults.get(
+        'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
+      ),
+    ).toBeUndefined()
+    expect(validationResults.get('Workspace id')).toBeUndefined()
+  })
+
+  it('forwards defaultValue as placeholder and validates the default on empty Enter', async () => {
+    const textMock = vi.mocked(clackText)
+    textMock.mockResolvedValue('ok' as never)
+    const validate = vi.fn(() => undefined)
+    const adapter = createClackPromptAdapter()
+    const result = await adapter.text({
+      message: 'Prompt',
+      defaultValue: 'fallback-value',
+      validate,
+    })
+    expect(result).toBe('ok')
+    const call = textMock.mock.calls[0]?.[0]
+    expect(call?.placeholder).toBe('fallback-value')
+    expect(call?.defaultValue).toBe('fallback-value')
+    const validateFn = call?.validate as
+      ((value: string | undefined) => unknown) | undefined
+    validateFn?.('')
+    expect(validate).toHaveBeenCalledWith('fallback-value')
+    validateFn?.(undefined)
+    expect(validate).toHaveBeenCalledTimes(2)
+
+    textMock.mockClear()
+    await adapter.text({
+      message: 'Prompt',
+      defaultValue: '',
+      placeholder: 'explicit',
+    })
+    const second = textMock.mock.calls[0]?.[0]
+    expect(second?.placeholder).toBe('explicit')
+  })
+
+  it('prefers the active current value over a field hint as placeholder', async () => {
+    const template = agentTemplateFor('claude-code')
+    const textOptions = new Map<string, TextPromptOptions>()
+    const prompt = scriptedPrompt({
+      text: (options) => {
+        textOptions.set(options.message, options)
+        return options.defaultValue ?? ''
+      },
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+    })
+    const config = {
+      command: 'claude',
+      model: 'sonnet',
+      autoPermissionMode: 'bypassPermissions',
+    }
+    expect(await promptAgentConfiguration(prompt, template, config)).toBe(true)
+    expect(textOptions.get('Optional Claude model')?.placeholder).toBe('sonnet')
+
+    const freshOptions = new Map<string, TextPromptOptions>()
+    const freshPrompt = scriptedPrompt({
+      text: (options) => {
+        freshOptions.set(options.message, options)
+        return options.defaultValue ?? ''
+      },
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+    })
+    expect(
+      await promptAgentConfiguration(freshPrompt, template, {
+        command: 'claude',
+        autoPermissionMode: 'bypassPermissions',
+      }),
+    ).toBe(true)
+    expect(freshOptions.get('Optional Claude model')?.placeholder).toBe(
+      'Leave blank to use the CLI default.',
+    )
+  })
+})
+
 describe('config transactions', () => {
   it('detects a SHA-256 conflict without overwriting the newer file', () => {
     const dir = tempDir()
@@ -2795,5 +3397,69 @@ describe('config transactions', () => {
     const config = readConfig(configPath)
     expect(() => parseConfig(config)).not.toThrow()
     expect(() => BridgeConfigSchema.parse({ ...config, version: 2 })).toThrow()
+  })
+
+  it('removes setup.json backups on finalize while preserving config backups', () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const configBefore = readFileSync(configPath, 'utf8')
+    const setupStatePath = join(dir, 'setup.json')
+    const state = makeSetupState({
+      stage: 'local_ready',
+      draft: { version: 1 },
+      allowedUserIds: [],
+    })
+    applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState(state),
+      }),
+    )
+    applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState({
+          ...state,
+          stage: 'console_ready',
+        }),
+      }),
+    )
+    expect(readFileSync(setupStatePath, 'utf8')).toContain('console_ready')
+    expect(existsSync(setupStatePath)).toBe(true)
+    expect(
+      readdirSync(dir).some((entry) => entry.startsWith('setup.json.backup-')),
+    ).toBe(true)
+
+    const store = new ConfigStore({ configPath })
+    const loaded = store.load()
+    const updated = readConfig(configPath)
+    applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        configText: `${JSON.stringify({ ...updated, server: { host: '127.0.0.1', port: 3999 } }, null, 2)}\n`,
+        configBeforeSha256: loaded.sha256,
+        setupStatePath,
+        setupStateText: null,
+      }),
+    )
+
+    expect(existsSync(setupStatePath)).toBe(false)
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('setup.json.backup-'),
+      ),
+    ).toEqual([])
+    const configBackups = readdirSync(dir).filter((entry) =>
+      entry.startsWith('config.json.backup-'),
+    )
+    expect(configBackups.length).toBeGreaterThan(0)
+    expect(readFileSync(join(dir, configBackups[0]!), 'utf8')).toBe(
+      configBefore,
+    )
+    expect(
+      (readConfig(configPath) as { server: { port: number } }).server.port,
+    ).toBe(3999)
   })
 })

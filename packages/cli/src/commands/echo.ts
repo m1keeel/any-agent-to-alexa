@@ -16,8 +16,13 @@ import {
   type CommandContext,
   type CommandOptions,
 } from './common.js'
+import { promptEchoOnboarding } from '../setup/echo.js'
 
 export type EchoDevicesOptions = CommandOptions
+
+export interface EchoSetupOptions extends CommandOptions {
+  binary?: string
+}
 
 export interface EchoSpeakOptions extends CommandOptions {
   text: string
@@ -45,6 +50,13 @@ function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
+}
+
+function streamsAreInteractive(options: CommandOptions): boolean {
+  const stdin = options.stdin ?? process.stdin
+  const stdout = options.stdout ?? process.stdout
+  const stderr = options.stderr ?? process.stderr
+  return stdin.isTTY === true && stdout.isTTY === true && stderr.isTTY === true
 }
 
 function loadEchoConfig(ctx: CommandContext): EchoServiceConfig {
@@ -342,6 +354,93 @@ export async function runEchoAsk(
         nonInteractive: !ctx.interactive,
       },
     )
+  } catch (error) {
+    return echoError(ctx, error)
+  }
+}
+
+export async function runEchoSetup(
+  options: EchoSetupOptions = {},
+): Promise<number> {
+  const interactive =
+    options.interactive ??
+    (options.json === true ? false : streamsAreInteractive(options))
+  const ctx = createCommandContext({ ...options, interactive })
+  try {
+    const { raw, sha256 } = loadEchoConfig(ctx)
+    const prompt = ctx.prompt
+    if (!ctx.interactive || prompt === null) {
+      return emitResult(
+        ctx.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: ctx.paths.configPath,
+          error: {
+            code: 'ECHO_SETUP_INTERACTIVE_REQUIRED',
+            message:
+              'Echo setup is interactive. Run "aata echo setup" in a terminal (TTY).',
+          },
+        },
+        { json: ctx.options.json === true, nonInteractive: true },
+      )
+    }
+    const candidate = structuredClone(raw)
+    const existingAlexa = record(record(candidate['outbound'])['alexa'])
+    const binary =
+      options.binary?.trim() ||
+      (typeof existingAlexa['binary'] === 'string' &&
+      existingAlexa['binary'] !== ''
+        ? existingAlexa['binary']
+        : undefined)
+    const echo = await promptEchoOnboarding({
+      prompt,
+      draft: candidate,
+      ...(binary !== undefined ? { binary } : {}),
+      skipOptInConfirm: true,
+    })
+    if (!echo.configured) {
+      if (echo.warning !== undefined) {
+        return emitResult(
+          ctx.io,
+          {
+            status: 'error',
+            actions: [],
+            changed: false,
+            configPath: ctx.paths.configPath,
+            error: { code: 'ECHO_SETUP_SKIPPED', message: echo.warning },
+          },
+          { json: ctx.options.json === true, nonInteractive: false },
+        )
+      }
+      return emitResult(
+        ctx.io,
+        {
+          status: 'cancelled',
+          actions: [],
+          changed: false,
+          configPath: ctx.paths.configPath,
+        },
+        {
+          json: ctx.options.json === true,
+          humanLines: ['Cancelled. No changes were made.'],
+        },
+      )
+    }
+    const transaction = savePlanForCandidate(ctx, candidate, {
+      configBeforeSha256: sha256,
+    })
+    return await runMutation({
+      ctx,
+      candidateRaw: candidate,
+      transaction: transaction.input,
+      planLines: ['Configure Echo outbound announcements and reverse control.'],
+      humanLines: ['Echo settings updated.'],
+      nextSteps: ["Restart 'aata start' for Echo settings to take effect."],
+      requireConfirmation: ctx.interactive,
+      successStatus: 'updated',
+    })
   } catch (error) {
     return echoError(ctx, error)
   }
