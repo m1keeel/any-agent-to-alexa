@@ -4,6 +4,7 @@ import {
   copyFileSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -258,6 +259,30 @@ function validateSkillPackageDirectory(directory: string): void {
   }
 }
 
+function cleanupSetupStateBackups(setupStatePath: string): void {
+  const directory = dirname(setupStatePath)
+  const prefix = `${basename(setupStatePath)}.backup-`
+  let entries: string[]
+  try {
+    entries = readdirSync(directory)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) {
+      continue
+    }
+    const candidate = join(directory, entry)
+    try {
+      if (lstatSync(candidate).isFile()) {
+        unlinkSync(candidate)
+      }
+    } catch {
+      // Best-effort cleanup; obsolete setup backups never block finalization.
+    }
+  }
+}
+
 function validateSetupStateFile(path: string): void {
   let parsed: unknown
   try {
@@ -452,10 +477,12 @@ export function applyTransaction(
     }
     if (
       setupStateAction?.kind === 'delete_setup_state' &&
-      setupStatePath !== undefined &&
-      existsSync(setupStatePath)
+      setupStatePath !== undefined
     ) {
-      unlinkSync(setupStatePath)
+      if (existsSync(setupStatePath)) {
+        unlinkSync(setupStatePath)
+      }
+      cleanupSetupStateBackups(setupStatePath)
     }
 
     return {

@@ -73,6 +73,39 @@ describe('AlexacliOutboundProvider', () => {
     expect(result.detail).toContain('alexacli auth')
   })
 
+  it('reports exit-0 unconfigured responses as unhealthy', async () => {
+    const { provider } = setup('auth-not-configured')
+    const result = await provider.healthcheck()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('Not configured')
+    expect(result.detail).toContain('alexacli auth')
+  })
+
+  it('reports explicit false auth flags as unhealthy', async () => {
+    const { provider } = setup('auth-false')
+    const result = await provider.healthcheck()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('alexacli auth')
+  })
+
+  it('inspects bare JSON string healthcheck responses on exit 0', async () => {
+    const { provider } = setup('auth-json-string')
+    const result = await provider.healthcheck()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('Not authenticated')
+  })
+
+  it('scrubs quoted secrets and Amazon tokens from healthcheck details', async () => {
+    const { provider } = setup('auth-secret-detail')
+    const result = await provider.healthcheck()
+    expect(result.ok).toBe(false)
+    expect(result.detail).not.toContain('quoted-secret')
+    expect(result.detail).not.toContain('token-secret')
+    expect(result.detail).not.toContain('Atnr|')
+    expect(result.detail).toContain('[redacted]')
+    expect(result.detail).toContain('[redacted-lwa-token]')
+  })
+
   it('retries auth status without --json when the flag is unsupported', async () => {
     const { provider, args } = setup('auth-json-unsupported')
     expect((await provider.healthcheck()).ok).toBe(true)
@@ -109,6 +142,15 @@ describe('AlexacliOutboundProvider', () => {
       },
       { name: 'Kitchen', serialNumber: 'SN-2', deviceType: 'ECHO_SHOW' },
     ])
+  })
+
+  it('parses alexacli 0.6.0 device envelopes', async () => {
+    const envelope = setup('devices-envelope')
+    expect(await envelope.provider.listDevices()).toHaveLength(2)
+
+    const dataObject = setup('devices-data-object')
+    const devices = await dataObject.provider.listDevices()
+    expect(devices.map((device) => device.name)).toEqual(['Office', 'Kitchen'])
   })
 
   it('passes spoken text and device names as literal argument values', async () => {
@@ -150,6 +192,26 @@ describe('AlexacliOutboundProvider', () => {
     expect(result.raw).toEqual({ response: { text: 'It is noon.' } })
   })
 
+  it('parses alexacli 0.6.0 ask envelopes', async () => {
+    const objectResponse = setup('ask-data-response')
+    const fromObject = await objectResponse.provider.ask({
+      text: 'what time is it',
+      device: 'Kitchen',
+    })
+    expect(fromObject.responseText).toBe('It is noon.')
+    expect(fromObject.raw).toEqual({
+      data: { response: 'It is noon.' },
+      success: true,
+    })
+
+    const stringResponse = setup('ask-data-string')
+    const fromString = await stringResponse.provider.ask({
+      text: 'what time is it',
+      device: 'Kitchen',
+    })
+    expect(fromString.responseText).toBe('It is noon.')
+  })
+
   it('maps a missing device without leaking provider output', async () => {
     const { provider } = setup('device-not-found')
     await expect(
@@ -172,6 +234,22 @@ describe('AlexacliOutboundProvider', () => {
     const message = (caught as Error).message
     expect(message).not.toContain('super-secret')
     expect(message).not.toContain('abcdef')
+    expect(message).toContain('[redacted]')
+  })
+
+  it('scrubs JSON-quoted secrets from provider errors', async () => {
+    const { provider } = setup('provider-fail-json')
+    let caught: unknown
+    try {
+      await provider.speak({ text: 'Hello', device: 'Office' })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AlexacliProviderError)
+    const message = (caught as Error).message
+    expect(message).not.toContain('Atza|')
+    expect(message).not.toContain('quoted-secret')
+    expect(message).not.toContain('abc.def')
     expect(message).toContain('[redacted]')
   })
 

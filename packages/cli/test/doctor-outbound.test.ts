@@ -61,6 +61,21 @@ describe('aata doctor outbound checks', () => {
     }
   })
 
+  it('fails when alexacli reports an exit-0 unconfigured response', async () => {
+    process.env.AATA_ALEXACLI_SCENARIO = 'auth-not-configured'
+    try {
+      const dir = tempDir()
+      const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
+      const report = await diagnose({ configPath })
+      const check = checkNamed(report, 'outbound:alexacli')
+      expect(check).toMatchObject({ status: 'fail' })
+      expect(check?.detail).toContain('alexacli auth')
+      expect(report.ok).toBe(false)
+    } finally {
+      delete process.env.AATA_ALEXACLI_SCENARIO
+    }
+  })
+
   it('fails when defaultDevice is not returned by alexacli', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir, {

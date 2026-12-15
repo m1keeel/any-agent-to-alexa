@@ -16,6 +16,7 @@ import {
 import {
   createDefaultRegistry,
   isExecutableAvailable,
+  type detectOpenCodeVersion,
 } from '@any-agent-alexa/drivers'
 import {
   SkillPublisherError,
@@ -113,6 +114,7 @@ export interface SetupCommandOptions extends CommandOptions {
   skillPublisherFactory?: SkillPublisherFactory
   skillSleep?: (milliseconds: number) => Promise<void>
   skillNow?: () => number
+  detectOpenCodeVersion?: typeof detectOpenCodeVersion
 }
 
 function record(value: unknown): JsonRecord {
@@ -1687,6 +1689,9 @@ export async function runSetup(
           ? { tunnelDetector: options.tunnelDetector }
           : {}),
         ...(options.deploySkill === true ? { deploySkill: true } : {}),
+        ...(options.detectOpenCodeVersion !== undefined
+          ? { detectOpenCodeVersion: options.detectOpenCodeVersion }
+          : {}),
       })
       if (journey.cancelled) {
         return setupResult(context, 'cancelled', [], {
@@ -1710,7 +1715,10 @@ export async function runSetup(
       draft['security'] = mergedDraft['security']
       directoriesToCreate.push(...journey.directoriesToCreate)
 
-      if (context.prompt !== null) {
+      if (
+        context.prompt !== null &&
+        journey.selectedSections.includes('Echo')
+      ) {
         const outbound = record(record(draft['outbound'])['alexa'])
         try {
           const echo = await promptEchoOnboarding({

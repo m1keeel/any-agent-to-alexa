@@ -108,19 +108,30 @@ export function createClackPromptAdapter(
       message: (message: string) => clackLog.message(message, { output }),
     },
     async text(promptOptions: TextPromptOptions): Promise<string | null> {
+      const placeholder =
+        promptOptions.placeholder ??
+        (promptOptions.defaultValue !== undefined &&
+        promptOptions.defaultValue !== ''
+          ? promptOptions.defaultValue
+          : undefined)
+      const defaultValue = promptOptions.defaultValue
       const result = await text({
         message: promptOptions.message,
         ...common,
-        ...(promptOptions.defaultValue !== undefined
-          ? { defaultValue: promptOptions.defaultValue }
-          : {}),
-        ...(promptOptions.placeholder !== undefined
-          ? { placeholder: promptOptions.placeholder }
+        ...(defaultValue !== undefined ? { defaultValue } : {}),
+        ...(placeholder !== undefined && placeholder !== ''
+          ? { placeholder }
           : {}),
         ...(promptOptions.validate !== undefined
           ? {
-              validate: (value: string | undefined) =>
-                promptOptions.validate?.(value ?? ''),
+              validate: (value: string | undefined) => {
+                const effective =
+                  defaultValue !== undefined &&
+                  (value === undefined || value === '')
+                    ? defaultValue
+                    : (value ?? '')
+                return promptOptions.validate?.(effective)
+              },
             }
           : {}),
       })

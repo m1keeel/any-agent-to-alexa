@@ -65,7 +65,7 @@
     "notifyTitleNeedsApproval": "{agent} necesita tu aprobación"
   },
   "formatter": {
-    "promptInstruction": "Responde para ser leído en voz alta por un altavoz: usa una a tres frases cortas en prosa natural, sin markdown, sin bloques de código, sin URLs completas y sin rutas de archivo largas. Da primero la conclusión. Si el usuario pide detalle técnico, resúmelo brevemente en palabras.",
+    "promptInstruction": "Responde para ser leído en voz alta por un altavoz: usa una a tres frases cortas en prosa natural, sin markdown, sin bloques de código, sin URLs completas y sin rutas de archivo largas. Da primero la conclusión. Si el usuario pide detalle técnico, resúmelo brevemente en palabras. Evita identificadores en crudo con guiones o guiones bajos, símbolos encadenados o versiones con puntuación difícil de pronunciar; pronuncia nombres de repositorios o proyectos como palabras separadas y los números de versión de forma natural (por ejemplo, «versión 24 punto 13»).",
     "codeBlockOnly": "He generado un bloque de código. Consúltalo en el historial de tareas.",
     "linkLabel": "un enlace"
   },

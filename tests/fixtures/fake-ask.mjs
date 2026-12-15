@@ -93,9 +93,31 @@ if (scenario === 'auth-fail') {
   fail('401 Unauthorized: profile is not configured')
 }
 
+if (scenario === 'cli-config-missing') {
+  fail(
+    'CliFileNotFoundError: File /Users/example/.ask/cli_config not exists.\n    at AppConfig.load (/usr/local/lib/node_modules/ask-cli/lib/app-config.js:42:11)',
+  )
+}
+
 if (scenario === 'lwa-json-error') {
   fail(
     '{"access_token":"Atza|abc.def","client_secret":"shh","id_token":"id-token"}',
+  )
+}
+
+if (scenario === 'structured-error') {
+  fail(
+    `[Error]: ${JSON.stringify({
+      message: 'SMAPI request failed with Bearer super-secret and token=abcdef',
+      response: { message: 'HTTP 400 Bad Request' },
+      detail: {
+        message: 'Endpoint is invalid',
+        response: { message: 'Nested detail response' },
+      },
+      violations: [{ message: 'Missing locale' }],
+      stack: 'CliError: boom\n    at doThing (/app/index.js:1:1)',
+      access_token: 'Atza|abc.def',
+    })}`,
   )
 }
 
@@ -147,8 +169,14 @@ switch (command) {
     break
   }
   case 'create-skill-for-vendor': {
+    if (args.includes('--vendor-id')) {
+      fail("error: unknown option '--vendor-id'")
+    }
     if (scenario === 'configure-error') {
       fail('Cannot configure this interface')
+    }
+    if (scenario === 'unknown-option') {
+      fail("error: unknown option '--foo'")
     }
     if (scenario === 'create-fail') {
       fail('SMAPI rejected the manifest')
@@ -161,13 +189,22 @@ switch (command) {
     break
   }
   case 'update-skill-manifest':
-  case 'update-interaction-model': {
+  case 'set-interaction-model': {
+    if (
+      scenario === 'interaction-model-unknown-option' &&
+      command === 'set-interaction-model'
+    ) {
+      fail("error: unknown option '--foo'")
+    }
     print({})
     break
   }
   case 'set-skill-enablement': {
     if (scenario === 'enable-fail') {
       fail('SMAPI enablement failed')
+    }
+    if (scenario === 'enablement-unknown-option') {
+      fail("error: unknown option '--foo'")
     }
     state.enabled = true
     saveState()
@@ -224,11 +261,26 @@ switch (command) {
     if (scenario === 'enablement-404') {
       fail('404 Not Found')
     }
+    if (scenario === 'enablement-plain-success') {
+      process.stdout.write('Command executed successfully!\n')
+      process.exit(0)
+    }
+    if (scenario === 'enablement-disabled') {
+      print({ enabled: false })
+      break
+    }
     if (scenario === 'enablement-status-only') {
       if (command === 'get-skill-enablement') {
         fail('unknown command: get-skill-enablement')
       }
       process.exit(0)
+    }
+    if (scenario === 'enablement-legacy-only') {
+      if (command === 'get-skill-enablement-status') {
+        fail('unknown command: get-skill-enablement-status')
+      }
+      print({ enabled: state.enabled === true })
+      break
     }
     print({ enabled: state.enabled === true })
     break

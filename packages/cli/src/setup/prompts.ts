@@ -13,16 +13,19 @@ import {
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import { isPlaceholderEndpointUrl } from '@any-agent-alexa/alexa-skill'
+import { detectOpenCodeVersion } from '@any-agent-alexa/drivers'
 import { LOCALE_CATALOG, localeLabel } from '../catalog/locales.js'
 import {
   AGENT_TEMPLATES,
   agentTemplateFor,
   getNestedValue,
   isAgentKind,
+  needsOpenCodeHttp,
   normalizeAliases,
   setNestedValue,
   slugifyId,
   type AgentInteractiveField,
+  type AgentPromptContext,
   type AgentTemplate,
 } from '../catalog/agents.js'
 import type { PromptAdapter } from '../ui/clack.js'
@@ -42,6 +45,7 @@ export type SetupSection =
   | 'Invocation'
   | 'Endpoint'
   | 'Alexa identity'
+  | 'Echo'
 
 export const SETUP_SECTIONS: readonly SetupSection[] = [
   'Locales',
@@ -51,6 +55,7 @@ export const SETUP_SECTIONS: readonly SetupSection[] = [
   'Invocation',
   'Endpoint',
   'Alexa identity',
+  'Echo',
 ]
 
 export interface SetupPromptOptions {
@@ -64,6 +69,11 @@ export interface SetupPromptOptions {
   allowCreateDirectory?: boolean
   tunnelDetector?: TunnelDetector
   deploySkill?: boolean
+  detectOpenCodeVersion?: typeof detectOpenCodeVersion
+}
+
+export interface AgentPromptOptions {
+  detectOpenCodeVersion?: typeof detectOpenCodeVersion
 }
 
 export interface SetupPromptResult {
@@ -72,6 +82,7 @@ export interface SetupPromptResult {
   allowedUserIds: string[]
   directoriesToCreate: string[]
   cancelled: boolean
+  selectedSections: SetupSection[]
 }
 
 function record(value: unknown): JsonRecord {
@@ -207,10 +218,14 @@ async function promptAgentField(
       const answer = await tryText(prompt, {
         message: field.label,
         ...(value !== '' ? { defaultValue: value } : {}),
+        ...(value !== '' ? { placeholder: value } : {}),
         ...(field.required === true
           ? {
               validate: (input: string) => {
-                const parsed = parseJsonField(input, true)
+                const parsed = parseJsonField(
+                  input.trim() === '' && value !== '' ? value : input,
+                  true,
+                )
                 return parsed.ok ? undefined : parsed.message
               },
             }
@@ -237,15 +252,18 @@ async function promptAgentField(
     }
   }
 
+  const placeholder = current !== '' ? current : field.hint
   for (;;) {
     const answer = await tryText(prompt, {
       message: field.label,
       ...(current !== '' ? { defaultValue: current } : {}),
-      ...(field.hint !== undefined ? { placeholder: field.hint } : {}),
+      ...(placeholder !== undefined ? { placeholder } : {}),
       ...(field.required === true
         ? {
             validate: (input: string) =>
-              input.trim() === '' ? 'This value is required.' : undefined,
+              input.trim() === '' && current === ''
+                ? 'This value is required.'
+                : undefined,
           }
         : {}),
     })
@@ -284,11 +302,53 @@ async function promptAgentConfig(
   prompt: PromptAdapter,
   template: AgentTemplate,
   config: JsonRecord,
+  options: AgentPromptOptions = {},
 ): Promise<boolean> {
+  const detectVersion = options.detectOpenCodeVersion ?? detectOpenCodeVersion
+  const context: AgentPromptContext = {}
   for (const field of template.fields) {
+    if (field.when !== undefined && !field.when(config, context)) {
+      continue
+    }
     const keepGoing = await promptAgentField(prompt, template, field, config)
     if (!keepGoing) {
       return false
+    }
+    if (template.kind === 'opencode' && field.key === 'opencodeBinary') {
+      const binary =
+        typeof config['opencodeBinary'] === 'string' &&
+        config['opencodeBinary'].trim() !== ''
+          ? config['opencodeBinary'].trim()
+          : 'opencode'
+      try {
+        const detection = await detectVersion(binary)
+        if (detection.ok) {
+          context.detectedOpenCodeMajor = detection.major
+          prompt.log.info(
+            `Detected OpenCode ${detection.version} (${
+              detection.major === 2 ? 'ACP over stdio' : 'HTTP server'
+            })`,
+          )
+        }
+      } catch {
+        // Version detection is best-effort; unknown binaries keep the HTTP fallback prompts.
+      }
+    }
+  }
+  if (template.kind === 'opencode' && !needsOpenCodeHttp(config, context)) {
+    delete config['baseUrl']
+    delete config['auth']
+  }
+  if (template.kind === 'hermes' && config['transport'] !== 'http') {
+    deleteKey(config, 'http.baseUrl')
+    const http = config['http']
+    if (
+      http !== null &&
+      typeof http === 'object' &&
+      !Array.isArray(http) &&
+      Object.keys(http as JsonRecord).length === 0
+    ) {
+      delete config['http']
     }
   }
   return true
@@ -298,8 +358,9 @@ export async function promptAgentConfiguration(
   prompt: PromptAdapter,
   template: AgentTemplate,
   config: JsonRecord,
+  options: AgentPromptOptions = {},
 ): Promise<boolean> {
-  return await promptAgentConfig(prompt, template, config)
+  return await promptAgentConfig(prompt, template, config, options)
 }
 
 function findAgentByKind(
@@ -418,6 +479,7 @@ async function promptAgents(
   prompt: PromptAdapter,
   draft: JsonRecord,
   detectedAgents: ReadonlySet<string>,
+  agentOptions: AgentPromptOptions = {},
 ): Promise<boolean> {
   const agents = record(draft['agents'])
   const currentEnabled = Object.entries(agents)
@@ -485,6 +547,7 @@ async function promptAgents(
       prompt,
       template,
       config['driverConfig'] as JsonRecord,
+      agentOptions,
     )
     if (!configured) {
       return false
@@ -531,6 +594,7 @@ function promptPath(
   return prompt.text({
     message,
     ...(initial !== '' ? { defaultValue: initial } : {}),
+    placeholder: initial !== '' ? initial : '~/projects/my-app',
     validate: (value: string) => {
       if (value.trim() === '') {
         return 'Enter a directory path.'
@@ -618,11 +682,13 @@ async function promptWorkspaceFields(
     const answer = await prompt.text({
       message: 'Workspace id',
       defaultValue: suggested,
+      placeholder: suggested,
       validate: (value: string) => {
-        if (!/^[a-z0-9][a-z0-9._-]*$/.test(value.trim())) {
+        const candidate = value.trim() === '' ? suggested : value.trim()
+        if (!/^[a-z0-9][a-z0-9._-]*$/.test(candidate)) {
           return 'Use lowercase letters, digits, dots, underscores or hyphens.'
         }
-        return value.trim() in workspaces
+        return candidate in workspaces
           ? 'That workspace id already exists.'
           : undefined
       },
@@ -630,24 +696,28 @@ async function promptWorkspaceFields(
     if (answer === null) {
       return null
     }
-    id = slugifyId(answer)
+    id = slugifyId(answer.trim() === '' ? suggested : answer)
   }
 
+  const displayNameDefault =
+    typeof existing['displayName'] === 'string' &&
+    existing['displayName'] !== ''
+      ? existing['displayName']
+      : basename(pathAnswer) || 'Workspace'
   const displayName = await prompt.text({
     message: 'Workspace display name',
-    defaultValue:
-      typeof existing['displayName'] === 'string' &&
-      existing['displayName'] !== ''
-        ? existing['displayName']
-        : basename(pathAnswer) || 'Workspace',
+    defaultValue: displayNameDefault,
+    placeholder: displayNameDefault,
   })
   if (displayName === null) {
     return null
   }
 
+  const existingAliases = arrayOfStrings(existing['aliases']).join(', ')
   const aliases = await prompt.text({
     message: 'Workspace aliases (comma-separated)',
-    defaultValue: arrayOfStrings(existing['aliases']).join(', '),
+    defaultValue: existingAliases,
+    placeholder: existingAliases !== '' ? existingAliases : 'backend, api',
   })
   if (aliases === null) {
     return null
@@ -920,6 +990,10 @@ async function promptInvocations(
   const alexa = record(draft['alexa'])
   const locales = arrayOfStrings(alexa['enabledLocales']) as SupportedLocale[]
   const names = record(alexa['invocationNames'])
+  prompt.note(
+    'Invocation names use 2–6 lowercase words (no "alexa", "echo", or "skill"). Press Enter to accept the shown default.',
+    'Invocation names',
+  )
   for (const locale of locales) {
     const current =
       typeof names[locale] === 'string'
@@ -928,12 +1002,15 @@ async function promptInvocations(
     const answer = await prompt.text({
       message: `Invocation name for ${locale}`,
       defaultValue: current,
-      validate: (value: string) => validateLocaleInvocation(value, locale),
+      placeholder: current,
+      validate: (value: string) =>
+        validateLocaleInvocation(value.trim() === '' ? current : value, locale),
     })
     if (answer === null) {
       return false
     }
-    const normalized = normalizeInvocationName(answer)
+    const resolved = answer.trim() === '' ? current : answer
+    const normalized = normalizeInvocationName(resolved)
     if (normalized === defaultInvocationName(locale)) {
       delete names[locale]
     } else {
@@ -996,16 +1073,23 @@ async function promptEndpoint(
     message:
       'Public HTTPS endpoint ending in /alexa (leave blank if not known yet)',
     ...(suggested !== '' ? { defaultValue: suggested } : {}),
-    validate: (value: string) => validateEndpoint(value),
+    placeholder:
+      suggested !== '' ? suggested : 'https://your-host.example/alexa',
+    validate: (value: string) =>
+      validateEndpoint(
+        value.trim() === '' && suggested !== '' ? suggested : value,
+      ),
   })
   if (answer === null) {
     return false
   }
-  if (answer.trim() === '') {
+  const resolvedAnswer =
+    answer.trim() === '' && suggested !== '' ? suggested : answer
+  if (resolvedAnswer.trim() === '') {
     delete alexa['endpointUrl']
   } else {
-    const result = AlexaEndpointUrlSchema.safeParse(answer.trim())
-    if (isPlaceholderEndpointUrl(answer)) {
+    const result = AlexaEndpointUrlSchema.safeParse(resolvedAnswer.trim())
+    if (isPlaceholderEndpointUrl(resolvedAnswer)) {
       prompt.log.error(PLACEHOLDER_ENDPOINT_MESSAGE)
       return false
     }
@@ -1031,33 +1115,53 @@ async function promptAlexaIdentity(
     ...(initialApplicationId !== undefined && initialApplicationId !== ''
       ? { defaultValue: initialApplicationId }
       : {}),
+    placeholder:
+      initialApplicationId !== undefined && initialApplicationId !== ''
+        ? initialApplicationId
+        : 'amzn1.ask.skill.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
     validate: (value: string) =>
-      value.trim() === '' ? 'The Alexa Skill ID is required.' : undefined,
+      value.trim() === '' &&
+      (initialApplicationId === undefined || initialApplicationId === '')
+        ? 'The Alexa Skill ID is required.'
+        : undefined,
   })
   if (applicationId === null) {
     return null
   }
+  const userIdsDefault = initialUserIds.join(', ')
   const userIds = await prompt.text({
     message: 'Allowed Alexa user IDs (comma-separated)',
     ...(initialUserIds.length > 0
       ? { defaultValue: initialUserIds.join(', ') }
       : {}),
-    validate: (value: string) =>
-      value
+    placeholder:
+      initialUserIds.length > 0
+        ? initialUserIds.join(', ')
+        : 'amzn1.ask.account.XXXX',
+    validate: (value: string) => {
+      const candidate = value.trim() === '' ? userIdsDefault : value
+      return candidate
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean).length === 0
         ? 'At least one Alexa user ID is required.'
-        : undefined,
+        : undefined
+    },
   })
   if (userIds === null) {
     return null
   }
+  const resolvedApplicationId =
+    applicationId.trim() === '' && initialApplicationId !== undefined
+      ? initialApplicationId
+      : applicationId.trim()
+  const resolvedUserIds =
+    userIds.trim() === '' && userIdsDefault !== '' ? userIdsDefault : userIds
   return {
-    applicationId: applicationId.trim(),
+    applicationId: resolvedApplicationId,
     allowedUserIds: [
       ...new Set(
-        userIds
+        resolvedUserIds
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean),
@@ -1083,12 +1187,23 @@ export async function runSetupPromptJourney(
   let sections: SetupSection[] = [...SETUP_SECTIONS]
   if (options.existingConfig) {
     const existing = record(draft['alexa'])
+    const echo = record(record(draft['outbound'])['alexa'])
+    const echoEnabled = echo['enabled'] === true
+    const echoMode =
+      typeof echo['mode'] === 'string' ? (echo['mode'] as string) : 'speak'
+    const echoDevice =
+      typeof echo['defaultDevice'] === 'string' && echo['defaultDevice'] !== ''
+        ? (echo['defaultDevice'] as string)
+        : echoMode === 'announce'
+          ? 'all devices'
+          : '(none)'
     prompt.note(
       [
         `Config: ${options.configPath}`,
         `Locales: ${arrayOfStrings(existing['enabledLocales']).join(', ') || String(existing['defaultLocale'] ?? 'es-ES')}`,
         `Agents: ${Object.keys(record(draft['agents'])).join(', ') || '(none)'}`,
         `Workspaces: ${Object.keys(record(draft['workspaces'])).join(', ') || '(none)'}`,
+        `Echo: ${echoEnabled ? `enabled (${echoMode}, default device: ${echoDevice})` : 'disabled'}`,
       ].join('\n'),
       'Current configuration',
     )
@@ -1099,6 +1214,7 @@ export async function runSetupPromptJourney(
         allowedUserIds: [...options.allowedUserIds],
         directoriesToCreate,
         cancelled: true,
+        selectedSections: [...sections],
       }
     }
     sections = selected
@@ -1110,17 +1226,26 @@ export async function runSetupPromptJourney(
       allowedUserIds: [...options.allowedUserIds],
       directoriesToCreate,
       cancelled: true,
+      selectedSections: [...sections],
     }
   }
   if (
     sections.includes('Agents') &&
-    !(await promptAgents(prompt, draft, options.detectedAgents))
+    !(await promptAgents(
+      prompt,
+      draft,
+      options.detectedAgents,
+      options.detectOpenCodeVersion !== undefined
+        ? { detectOpenCodeVersion: options.detectOpenCodeVersion }
+        : {},
+    ))
   ) {
     return {
       draft,
       allowedUserIds: [...options.allowedUserIds],
       directoriesToCreate,
       cancelled: true,
+      selectedSections: [...sections],
     }
   }
   if (
@@ -1137,6 +1262,7 @@ export async function runSetupPromptJourney(
       allowedUserIds: [...options.allowedUserIds],
       directoriesToCreate,
       cancelled: true,
+      selectedSections: [...sections],
     }
   }
   if (sections.includes('Security')) {
@@ -1147,6 +1273,7 @@ export async function runSetupPromptJourney(
         allowedUserIds: [...options.allowedUserIds],
         directoriesToCreate,
         cancelled: true,
+        selectedSections: [...sections],
       }
     }
   }
@@ -1159,6 +1286,7 @@ export async function runSetupPromptJourney(
       allowedUserIds: [...options.allowedUserIds],
       directoriesToCreate,
       cancelled: true,
+      selectedSections: [...sections],
     }
   }
   if (
@@ -1170,6 +1298,7 @@ export async function runSetupPromptJourney(
       allowedUserIds: [...options.allowedUserIds],
       directoriesToCreate,
       cancelled: true,
+      selectedSections: [...sections],
     }
   }
 
@@ -1187,7 +1316,13 @@ export async function runSetupPromptJourney(
         allowedUserIds,
       )
       if (identity === null) {
-        return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
+        return {
+          draft,
+          allowedUserIds,
+          directoriesToCreate,
+          cancelled: true,
+          selectedSections: [...sections],
+        }
       }
       applicationId = identity.applicationId
       allowedUserIds = identity.allowedUserIds
@@ -1197,12 +1332,24 @@ export async function runSetupPromptJourney(
         initialValue: false,
       })
       if (knowsIds === null) {
-        return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
+        return {
+          draft,
+          allowedUserIds,
+          directoriesToCreate,
+          cancelled: true,
+          selectedSections: [...sections],
+        }
       }
       if (knowsIds) {
         const identity = await promptAlexaIdentity(prompt, undefined, [])
         if (identity === null) {
-          return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
+          return {
+            draft,
+            allowedUserIds,
+            directoriesToCreate,
+            cancelled: true,
+            selectedSections: [...sections],
+          }
         }
         applicationId = identity.applicationId
         allowedUserIds = identity.allowedUserIds
@@ -1220,7 +1367,13 @@ export async function runSetupPromptJourney(
   ) {
     const pin = await promptPinTwice(prompt)
     if (pin === null) {
-      return { draft, allowedUserIds, directoriesToCreate, cancelled: true }
+      return {
+        draft,
+        allowedUserIds,
+        directoriesToCreate,
+        cancelled: true,
+        selectedSections: [...sections],
+      }
     }
     draft['security'] = { ...security, ...hashPin(pin) }
   }
@@ -1231,5 +1384,6 @@ export async function runSetupPromptJourney(
     allowedUserIds,
     directoriesToCreate,
     cancelled: false,
+    selectedSections: [...sections],
   }
 }

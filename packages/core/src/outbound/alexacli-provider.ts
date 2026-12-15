@@ -54,9 +54,10 @@ function scrubSecrets(value: string): string {
     .replace(/authorization\s*:\s*\S+/gi, 'authorization: [redacted]')
     .replace(/\bbearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(
-      /\b(token|cookie|refresh_token|access_token|password|secret)\s*[=:]\s*\S+/gi,
+      /(?<![A-Za-z0-9_])["']?(authorization|token|cookie|refresh_token|access_token|id_token|client_secret|password|secret)["']?\s*[=:]\s*["']?[^"'\s,}]+["']?/gi,
       '$1=[redacted]',
     )
+    .replace(/\bAt[zn][ar]\|[A-Za-z0-9._~+/=-]+/gi, '[redacted-lwa-token]')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -77,6 +78,10 @@ function looksLikeUnknownFlag(value: string): boolean {
   return /(unknown|unrecognized|invalid)\s+(flag|option)|flag provided but not defined|usage:/i.test(
     value,
   )
+}
+
+function stripPlainOutput(stdout: string): string {
+  return scrubSecrets(stdout)
 }
 
 function parseJsonOutput(stdout: string): unknown {
@@ -136,11 +141,19 @@ function booleanField(
 }
 
 function parseDevices(payload: unknown): EchoDevice[] {
-  const candidates = Array.isArray(payload)
-    ? payload
-    : Array.isArray(record(payload)['devices'])
-      ? (record(payload)['devices'] as unknown[])
-      : []
+  const root = record(payload)
+  const data = root['data']
+  const dataRecord = record(data)
+  let candidates: unknown[] = []
+  if (Array.isArray(payload)) {
+    candidates = payload
+  } else if (Array.isArray(root['devices'])) {
+    candidates = root['devices']
+  } else if (Array.isArray(data)) {
+    candidates = data
+  } else if (Array.isArray(dataRecord['devices'])) {
+    candidates = dataRecord['devices']
+  }
   const devices: EchoDevice[] = []
   for (const candidate of candidates) {
     const item = record(candidate)
@@ -184,11 +197,81 @@ function parseAskResponse(payload: unknown): string {
   if (value !== undefined) {
     return value
   }
-  const nestedValue = stringField(nested, ['text', 'responseText', 'message'])
+  const nestedValue = stringField(nested, [
+    'text',
+    'responseText',
+    'response',
+    'message',
+  ])
   if (nestedValue !== undefined) {
     return nestedValue
   }
+  const data = root['data']
+  if (typeof data === 'string' && data.trim() !== '') {
+    return data.trim()
+  }
+  const dataRecord = record(data)
+  const dataValue = stringField(dataRecord, [
+    'responseText',
+    'response',
+    'text',
+    'message',
+  ])
+  if (dataValue !== undefined) {
+    return dataValue
+  }
+  const dataResponse = record(dataRecord['response'])
+  const dataResponseValue = stringField(dataResponse, [
+    'text',
+    'responseText',
+    'message',
+  ])
+  if (dataResponseValue !== undefined) {
+    return dataResponseValue
+  }
   return ''
+}
+
+const UNCONFIGURED_AUTH_PATTERN =
+  /\bnot configured\b|\bnot authenticated\b|\bunauthenticated\b|\bexpired\b|\binvalid\b|\brun\s+['"`]?alexacli auth\b/i
+
+function healthcheckStrings(
+  root: Record<string, unknown>,
+  data: Record<string, unknown>,
+): string[] {
+  const values: string[] = []
+  for (const source of [root, data]) {
+    for (const key of ['message', 'error', 'status', 'detail']) {
+      const value = source[key]
+      if (typeof value === 'string' && value.trim() !== '') {
+        values.push(value.trim())
+      }
+    }
+  }
+  return values
+}
+
+function firstHealthcheckMessage(
+  root: Record<string, unknown>,
+  data: Record<string, unknown>,
+  fallback: string,
+): string {
+  const values = healthcheckStrings(root, data)
+  return values.length > 0 ? scrubSecrets(values[0] ?? '') : fallback
+}
+
+function hasExplicitFalseAuth(
+  root: Record<string, unknown>,
+  data: Record<string, unknown>,
+): boolean {
+  for (const source of [root, data]) {
+    for (const key of ['authenticated', 'valid', 'configured', 'loggedIn']) {
+      if (source[key] === false) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -232,6 +315,39 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
     }
 
     if (result.exitCode === 0) {
+      const payload = parseJsonOutput(result.stdout)
+      const root = record(payload)
+      const data = record(root['data'])
+      if (root['success'] === false || hasExplicitFalseAuth(root, data)) {
+        return {
+          ok: false,
+          detail: firstHealthcheckMessage(
+            root,
+            data,
+            'alexacli is not configured; run "alexacli auth"',
+          ),
+        }
+      }
+      const candidates = healthcheckStrings(root, data)
+      if (typeof payload === 'string' && payload.trim() !== '') {
+        candidates.push(payload.trim())
+      }
+      if (payload === undefined) {
+        const plain = stripPlainOutput(result.stdout)
+        if (plain !== '') {
+          candidates.push(plain)
+        }
+      }
+      const combined = scrubSecrets(candidates.join(' '))
+      if (UNCONFIGURED_AUTH_PATTERN.test(combined)) {
+        return {
+          ok: false,
+          detail:
+            combined === ''
+              ? 'alexacli is not configured; run "alexacli auth"'
+              : combined,
+        }
+      }
       return { ok: true, detail: 'alexacli authentication is valid' }
     }
 

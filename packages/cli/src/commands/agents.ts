@@ -210,7 +210,13 @@ function validateDriverConfig(
   kind: DriverKind,
   config: JsonRecord,
 ): JsonRecord {
-  return createDefaultRegistry().validateDriverConfig(kind, config)
+  const hadBaseUrl =
+    Object.hasOwn(config, 'baseUrl') && config['baseUrl'] !== undefined
+  const validated = createDefaultRegistry().validateDriverConfig(kind, config)
+  if (kind === 'opencode' && !hadBaseUrl) {
+    delete validated['baseUrl']
+  }
+  return validated
 }
 
 function createAgentEntry(
