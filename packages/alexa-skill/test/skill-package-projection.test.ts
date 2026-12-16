@@ -1,4 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -62,7 +69,7 @@ describe('SkillPackageProjector', () => {
       'en-US',
       'es-ES',
     ])
-    expect(publishing['category']).toBe('PRODUCTIVITY')
+    expect(publishing['category']).toBe('ORGANIZERS_AND_ASSISTANTS')
     expect(publishing['testingInstructions']).toContain(
       'Alexa Developer Console',
     )
@@ -225,6 +232,21 @@ describe('SkillPackageProjector', () => {
     files.set('interactionModels/custom/en-US.json', '{}\n')
     expect(() => validateSkillPackageFiles(files, settings())).toThrow(
       /Unexpected generated/i,
+    )
+  })
+
+  it('rejects an invalid manifest category during projection', () => {
+    const dir = tempDir()
+    const templateDir = join(dir, 'template')
+    cpSync(getSkillPackageDir(), templateDir, { recursive: true })
+    const manifestPath = join(templateDir, 'skill.json')
+    const manifest = readJson(manifestPath) as {
+      publishingInformation: Record<string, unknown>
+    }
+    manifest.publishingInformation['category'] = 'PRODUCTIVITY'
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+    expect(() => buildSkillPackageFiles(settings(), templateDir)).toThrow(
+      /category.*PRODUCTIVITY/i,
     )
   })
 

@@ -15,7 +15,9 @@ import {
   SkillPublisherError,
   deploySkillPackage,
   inspectSkillStatus,
+  type AlexaSkillPublisher,
   type SkillPackageSettings,
+  type SmapiBuildStateSnapshot,
 } from '../src/index.js'
 
 const fixture = fileURLToPath(
@@ -102,6 +104,47 @@ function settings(
     invocationNames: {},
     endpointUrl: 'https://voice.example.test/alexa',
     ...overrides,
+  }
+}
+
+function multiLocaleSettings(): SkillPackageSettings {
+  return settings({
+    enabledLocales: ['en-US', 'es-ES'],
+    defaultLocale: 'en-US',
+    invocationNames: { 'en-US': 'my agent', 'es-ES': 'mi agente' },
+  })
+}
+
+function stubPublisher(
+  options: {
+    manifest?: SmapiBuildStateSnapshot
+    interactionModels?: Record<string, SmapiBuildStateSnapshot>
+    locales?: string[]
+    invocationNames?: Record<string, string | undefined>
+    enabled?: boolean
+  } = {},
+): AlexaSkillPublisher {
+  const manifest = options.manifest ?? { status: 'SUCCEEDED', errors: [] }
+  const interactionModels = options.interactionModels ?? {}
+  const locales = options.locales ?? ['en-US']
+  const invocationNames = options.invocationNames ?? {}
+  return {
+    kind: 'stub',
+    healthcheck: async () => ({ ok: true }),
+    listVendors: async () => [{ id: 'VENDOR_1', name: 'Vendor', roles: [] }],
+    createSkill: async () => ({ skillId: 'amzn1.ask.skill.fake' }),
+    updateManifest: async () => undefined,
+    updateInteractionModel: async () => undefined,
+    getSkillStatus: async () => ({ manifest, interactionModels }),
+    enableForTesting: async () => undefined,
+    getEnablementStatus: async () => options.enabled ?? true,
+    getManifestSummary: async () => ({
+      endpointUrl: 'https://voice.example.test/alexa',
+      sslCertificateType: 'Wildcard',
+      locales,
+    }),
+    getInteractionModelInvocationName: async (_skillId, locale) =>
+      invocationNames[locale],
   }
 }
 
@@ -192,6 +235,7 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
       vendorId: string
       manifest: {
         manifestVersion: string
+        publishingInformation: { category: string }
         apis: {
           custom: {
             endpoint: { uri: string; sslCertificateType: string }
@@ -201,6 +245,9 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
     }
     expect(createPayload.vendorId).toBe('VENDOR_1')
     expect(createPayload.manifest.manifestVersion).toBe('1.0')
+    expect(createPayload.manifest.publishingInformation.category).toBe(
+      'ORGANIZERS_AND_ASSISTANTS',
+    )
     expect(createPayload.manifest.apis.custom.endpoint.uri).toBe(
       'https://voice.example.test/alexa',
     )
@@ -708,6 +755,241 @@ describe('AskCliSkillPublisher edge cases', () => {
 })
 
 describe('inspectSkillStatus', () => {
+  it('reports a manifest-only status with confirmed remote models as present', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'status-manifest-only',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const report = await inspectSkillStatus(publisherFor(env), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(report.inSync).toBe(true)
+    expect(report.drift).toEqual([])
+    expect(report.status.interactionModels).toEqual({})
+    expect(report.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      errors: [],
+      invocationName: 'my agent',
+    })
+  })
+
+  it('keeps manifest-only in-progress and missing models as unknown', async () => {
+    const inProgressDir = tempDir()
+    const inProgressEnv = fakeEnv(inProgressDir, {
+      scenario: 'status-manifest-only',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 5,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const inProgress = await inspectSkillStatus(publisherFor(inProgressEnv), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(inProgress.status.manifest.status).toBe('IN_PROGRESS')
+    expect(inProgress.interactionModels['en-US']).toMatchObject({
+      status: 'UNKNOWN',
+      invocationName: 'my agent',
+    })
+
+    const missingDir = tempDir()
+    const missingEnv = fakeEnv(missingDir, {
+      scenario: 'model-404',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        omitInteractionModels: true,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const missing = await inspectSkillStatus(publisherFor(missingEnv), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(missing.inSync).toBe(false)
+    expect(missing.drift.map((item) => item.kind)).toContain('interactionModel')
+    expect(missing.interactionModels['en-US']).toMatchObject({
+      status: 'UNKNOWN',
+      errors: [],
+    })
+    expect(missing.interactionModels['en-US']?.invocationName).toBeUndefined()
+  })
+
+  it('reports multiple manifest-only locales as present or missing', async () => {
+    const bothPresent = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'my agent', 'es-ES': 'mi agente' },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: multiLocaleSettings() },
+    )
+    expect(bothPresent.inSync).toBe(true)
+    expect(bothPresent.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(bothPresent.interactionModels['es-ES']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'mi agente',
+    })
+
+    const partial = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'my agent' },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: multiLocaleSettings() },
+    )
+    expect(partial.inSync).toBe(false)
+    expect(partial.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(partial.interactionModels['es-ES']).toMatchObject({
+      status: 'UNKNOWN',
+      errors: [],
+    })
+    expect(partial.interactionModels['es-ES']?.invocationName).toBeUndefined()
+    expect(
+      partial.drift.find(
+        (item) => item.kind === 'interactionModel' && item.locale === 'es-ES',
+      ),
+    ).toBeDefined()
+  })
+
+  it('keeps manifest-only models present when their invocation name drifts', async () => {
+    const report = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'other agent', 'es-ES': 'mi agente' },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: multiLocaleSettings() },
+    )
+    expect(report.inSync).toBe(false)
+    expect(report.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'other agent',
+    })
+    expect(report.interactionModels['es-ES']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'mi agente',
+    })
+    expect(
+      report.drift.find(
+        (item) => item.kind === 'invocationName' && item.locale === 'en-US',
+      ),
+    ).toBeDefined()
+  })
+
+  it('keeps manifest-only models unknown when the manifest is failed or unknown', async () => {
+    for (const status of ['FAILED', 'UNKNOWN'] as const) {
+      const report = await inspectSkillStatus(
+        stubPublisher({
+          manifest: {
+            status,
+            errors: status === 'FAILED' ? ['Manifest build failed'] : [],
+          },
+          locales: ['en-US'],
+          invocationNames: { 'en-US': 'my agent' },
+        }),
+        { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+      )
+      expect(report.status.manifest.status).toBe(status)
+      expect(report.interactionModels['en-US']).toMatchObject({
+        status: 'UNKNOWN',
+        errors: [],
+        invocationName: 'my agent',
+      })
+    }
+  })
+
+  it('ignores extra in-progress locales and failed enabled locales for presence', async () => {
+    const extraLocale = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'my agent' },
+        interactionModels: {
+          'es-ES': { status: 'IN_PROGRESS', errors: [] },
+        },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+    )
+    expect(extraLocale.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(extraLocale.interactionModels['es-ES']).toMatchObject({
+      status: 'IN_PROGRESS',
+    })
+    expect(extraLocale.inSync).toBe(false)
+    expect(extraLocale.drift.map((item) => item.kind)).toContain('extraLocale')
+
+    const failedLocale = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'my agent', 'es-ES': 'mi agente' },
+        interactionModels: {
+          'es-ES': { status: 'FAILED', errors: ['Model build failed'] },
+        },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: multiLocaleSettings() },
+    )
+    expect(failedLocale.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(failedLocale.interactionModels['es-ES']).toMatchObject({
+      status: 'FAILED',
+      errors: ['Model build failed'],
+      invocationName: 'mi agente',
+    })
+  })
+
+  it('keeps omitted locales unknown while another enabled model is in progress', async () => {
+    const report = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US', 'es-ES'],
+        invocationNames: { 'en-US': 'my agent', 'es-ES': 'mi agente' },
+        interactionModels: {
+          'es-ES': { status: 'IN_PROGRESS', errors: [] },
+        },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: multiLocaleSettings() },
+    )
+    expect(report.interactionModels['en-US']).toMatchObject({
+      status: 'UNKNOWN',
+      invocationName: 'my agent',
+    })
+    expect(report.interactionModels['es-ES']).toMatchObject({
+      status: 'IN_PROGRESS',
+    })
+  })
+
   it('reports an in-sync remote skill', async () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {

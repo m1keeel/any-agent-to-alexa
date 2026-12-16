@@ -67,7 +67,7 @@
     },
     "isAvailableWorldwide": true,
     "testingInstructions": "Import this skill package with ask-cli or the Alexa Developer Console, replace the endpoint URI with your tunnel URL, and enable development mode for your Echo devices.",
-    "category": "PRODUCTIVITY",
+    "category": "ORGANIZERS_AND_ASSISTANTS",
     "distributionCountries": []
   },
   "apis": {

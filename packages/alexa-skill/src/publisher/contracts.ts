@@ -134,7 +134,9 @@ export interface SkillDriftItem {
   actual?: string
 }
 
-export interface RemoteInteractionModelState extends SmapiBuildStateSnapshot {
+export interface RemoteInteractionModelState {
+  status: SmapiBuildState | 'PRESENT'
+  errors: string[]
   invocationName?: string
 }
 
