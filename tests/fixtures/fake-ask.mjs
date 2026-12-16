@@ -221,8 +221,11 @@ switch (command) {
       scenario !== 'timeout' &&
       scenario !== 'manifest-fail' &&
       state.manifestPolls > (state.manifestPendingPolls ?? 1)
+    const omitInteractionModel =
+      scenario === 'status-manifest-only' ||
+      state.omitInteractionModels === true
     let modelsDone = false
-    if (manifestDone && scenario !== 'model-fail') {
+    if (!omitInteractionModel && manifestDone && scenario !== 'model-fail') {
       state.modelPolls = (state.modelPolls ?? 0) + 1
       modelsDone = state.modelPolls > (state.modelPendingPolls ?? 1)
     }
@@ -231,7 +234,7 @@ switch (command) {
         ? statusSnapshot('FAILED', ['Manifest build failed'])
         : statusSnapshot(manifestDone ? 'SUCCEEDED' : 'IN_PROGRESS')
     const interactionModel = {}
-    for (const locale of state.locales) {
+    for (const locale of omitInteractionModel ? [] : state.locales) {
       interactionModel[locale] =
         scenario === 'model-fail'
           ? statusSnapshot('FAILED', [`Model build failed for ${locale}`])
@@ -250,7 +253,11 @@ switch (command) {
       },
     ]
     saveState()
-    print({ manifest, interactionModel })
+    print(
+      omitInteractionModel
+        ? { manifest }
+        : { manifest, interactionModel },
+    )
     break
   }
   case 'get-skill-enablement':

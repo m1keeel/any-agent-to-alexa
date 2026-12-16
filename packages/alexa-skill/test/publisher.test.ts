@@ -192,6 +192,7 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
       vendorId: string
       manifest: {
         manifestVersion: string
+        publishingInformation: { category: string }
         apis: {
           custom: {
             endpoint: { uri: string; sslCertificateType: string }
@@ -201,6 +202,9 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
     }
     expect(createPayload.vendorId).toBe('VENDOR_1')
     expect(createPayload.manifest.manifestVersion).toBe('1.0')
+    expect(createPayload.manifest.publishingInformation.category).toBe(
+      'ORGANIZERS_AND_ASSISTANTS',
+    )
     expect(createPayload.manifest.apis.custom.endpoint.uri).toBe(
       'https://voice.example.test/alexa',
     )
@@ -708,6 +712,91 @@ describe('AskCliSkillPublisher edge cases', () => {
 })
 
 describe('inspectSkillStatus', () => {
+  it('reports a manifest-only status with confirmed remote models as present', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'status-manifest-only',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const report = await inspectSkillStatus(publisherFor(env), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(report.inSync).toBe(true)
+    expect(report.drift).toEqual([])
+    expect(report.status.interactionModels).toEqual({})
+    expect(report.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      errors: [],
+      invocationName: 'my agent',
+    })
+  })
+
+  it('keeps manifest-only in-progress and missing models as unknown', async () => {
+    const inProgressDir = tempDir()
+    const inProgressEnv = fakeEnv(inProgressDir, {
+      scenario: 'status-manifest-only',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 5,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const inProgress = await inspectSkillStatus(publisherFor(inProgressEnv), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(inProgress.status.manifest.status).toBe('IN_PROGRESS')
+    expect(inProgress.interactionModels['en-US']).toMatchObject({
+      status: 'UNKNOWN',
+      invocationName: 'my agent',
+    })
+
+    const missingDir = tempDir()
+    const missingEnv = fakeEnv(missingDir, {
+      scenario: 'model-404',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        omitInteractionModels: true,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const missing = await inspectSkillStatus(publisherFor(missingEnv), {
+      skillId: 'amzn1.ask.skill.fake',
+      settings: settings(),
+    })
+    expect(missing.inSync).toBe(false)
+    expect(missing.drift.map((item) => item.kind)).toContain('interactionModel')
+    expect(missing.interactionModels['en-US']).toMatchObject({
+      status: 'UNKNOWN',
+      errors: [],
+    })
+    expect(missing.interactionModels['en-US']?.invocationName).toBeUndefined()
+  })
+
   it('reports an in-sync remote skill', async () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {

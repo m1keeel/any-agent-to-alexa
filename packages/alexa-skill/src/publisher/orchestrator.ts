@@ -381,6 +381,10 @@ export async function inspectSkillStatus(
     interactionModels[locale] = { ...snapshot }
   }
   const drift: SkillDriftItem[] = []
+  const manifestSucceeded = status.manifest.status === 'SUCCEEDED'
+  const hasUnfinishedModelBuild = Object.values(status.interactionModels).some(
+    (model) => model.status === 'IN_PROGRESS' || model.status === 'FAILED',
+  )
   for (const locale of input.settings.enabledLocales) {
     if (!manifest.locales.includes(locale)) {
       continue
@@ -389,8 +393,16 @@ export async function inspectSkillStatus(
       input.skillId,
       locale,
     )
-    const snapshot = interactionModels[locale] ?? {
-      status: 'UNKNOWN',
+    const reported = interactionModels[locale]
+    const snapshot: RemoteInteractionModelState = reported ?? {
+      // get-skill-status can omit interaction models for console-built skills;
+      // a confirmed remote model is present when no build is still failing/pending.
+      status:
+        invocationName !== undefined &&
+        manifestSucceeded &&
+        !hasUnfinishedModelBuild
+          ? 'PRESENT'
+          : 'UNKNOWN',
       errors: [],
     }
     interactionModels[locale] = {

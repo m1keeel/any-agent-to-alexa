@@ -75,6 +75,75 @@ const REQUIRED_INTENTS = [
 
 const MODEL_REQUIRED_INTENTS = new Set<string>(REQUIRED_INTENTS)
 
+// SMAPI skill manifest category enumeration. Keep in sync with
+// https://developer.amazon.com/en-US/docs/alexa/smapi/skill-manifest.html#category-enum
+const SMAPI_SKILL_CATEGORIES = new Set<string>([
+  'ALARMS_AND_CLOCKS',
+  'ASTROLOGY',
+  'BUSINESS_AND_FINANCE',
+  'CALCULATORS',
+  'CALENDARS_AND_REMINDERS',
+  'CHILDRENS_EDUCATION_AND_REFERENCE',
+  'CHILDRENS_GAMES',
+  'CHILDRENS_LIFE_SKILLS',
+  'CHILDRENS_MEDITATION_AND_MINDFULNESS',
+  'CHILDRENS_MOVEMENT_AND_ACTIVITY',
+  'CHILDRENS_MUSIC_AND_AUDIO',
+  'CHILDRENS_NOVELTY_AND_HUMOR',
+  'COMMUNICATION',
+  'CONNECTED_CAR',
+  'COOKING_AND_RECIPE',
+  'CURRENCY_GUIDES_AND_CONVERTERS',
+  'DATING',
+  'DELIVERY_AND_TAKEOUT',
+  'DEVICE_TRACKING',
+  'DIET_AND_NUTRITION',
+  'EDUCATION_AND_REFERENCE',
+  'EVENT_FINDERS',
+  'EXERCISE_AND_WORKOUT',
+  'FASHION_AND_STYLE',
+  'FLIGHT_FINDERS',
+  'FRIENDS_AND_FAMILY',
+  'GAME_INFO_AND_ACCESSORY',
+  'GAMES',
+  'HEALTH_INFORMATION_AND_HELP',
+  'HEALTH_TRACKERS_AND_REMINDERS',
+  'HOTEL_FINDERS',
+  'KNOWLEDGE_AND_TRIVIA',
+  'MOVIE_AND_TV_KNOWLEDGE_AND_TRIVIA',
+  'MOVIE_INFO_AND_REVIEWS',
+  'MOVIE_SHOWTIMES',
+  'MUSIC_AND_AUDIO_ACCESSORIES',
+  'MUSIC_AND_AUDIO_KNOWLEDGE_AND_TRIVIA',
+  'MUSIC_INFO_REVIEWS_AND_RECOGNITION_SERVICE',
+  'NAVIGATION_AND_TRIP_PLANNER',
+  'NEWS',
+  'NOVELTY',
+  'ORGANIZERS_AND_ASSISTANTS',
+  'PETS_AND_ANIMAL',
+  'PODCAST',
+  'PUBLIC_TRANSPORTATION',
+  'RELIGION_AND_SPIRITUALITY',
+  'RESTAURANT_BOOKING_INFO_AND_REVIEW',
+  'SCHOOLS',
+  'SCORE_KEEPING',
+  'SELF_IMPROVEMENT',
+  'SHOPPING',
+  'SMART_HOME',
+  'SOCIAL_NETWORKING',
+  'SPORTS_GAMES',
+  'SPORTS_NEWS',
+  'STREAMING_SERVICE',
+  'TAXI_AND_RIDESHARING',
+  'TO_DO_LISTS_AND_NOTES',
+  'TRANSLATORS',
+  'TV_GUIDES',
+  'UNIT_CONVERTERS',
+  'WEATHER',
+  'WINE_AND_BEVERAGE',
+  'ZIP_CODE_LOOKUP',
+])
+
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -381,6 +450,14 @@ export function validateSkillPackageFiles(
   if (localesRecord === null) {
     throw new Error(
       'Generated skill.json is missing publishingInformation.locales',
+    )
+  }
+  const category = recordAt(manifest, ['publishingInformation'])?.['category']
+  if (typeof category !== 'string' || !SMAPI_SKILL_CATEGORIES.has(category)) {
+    const value =
+      typeof category === 'string' ? `"${category}"` : String(category)
+    throw new Error(
+      `Generated skill.json publishingInformation.category ${value} is not a valid SMAPI skill category`,
     )
   }
   const manifestLocales = Object.keys(localesRecord).sort()

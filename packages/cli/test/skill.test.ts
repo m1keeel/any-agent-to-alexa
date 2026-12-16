@@ -1021,6 +1021,75 @@ describe('aata skill status', () => {
     })
   })
 
+  it('reports manifest-only status with confirmed remote models as built', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      scenario: 'status-manifest-only',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: {
+        inSync: boolean
+        built: boolean
+        failed: boolean
+        report: {
+          interactionModels: Record<
+            string,
+            { status: string; invocationName?: string }
+          >
+        }
+      }
+      nextSteps?: string[]
+    }
+    expect(payload.data.inSync).toBe(true)
+    expect(payload.data.built).toBe(true)
+    expect(payload.data.failed).toBe(false)
+    expect(payload.data.report.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(payload.nextSteps ?? []).toEqual([])
+
+    const human = captureIo()
+    const humanCode = await runSkillStatus({
+      configPath,
+      io: human.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(humanCode).toBe(0)
+    const lines = human.out.join('\n')
+    expect(lines).toContain('Manifest build: SUCCEEDED')
+    expect(lines).toContain('en-US: PRESENT, invocation "my agent"')
+    expect(lines).toContain('Drift: none (local and remote are in sync)')
+    expect(lines).not.toContain('still in progress or missing')
+    expect(lines).not.toContain('still building')
+  })
+
   it('warns but exits 0 while builds are still in progress', async () => {
     const dir = testDir()
     const env = fakeAskEnv(dir, {
@@ -1064,6 +1133,89 @@ describe('aata skill status', () => {
     expect(payload.data.built).toBe(false)
     expect(payload.data.report.status.manifest.status).toBe('IN_PROGRESS')
     expect(payload.nextSteps.join('\n')).toContain('still building')
+
+    const human = captureIo()
+    const humanCode = await runSkillStatus({
+      configPath,
+      io: human.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(humanCode).toBe(0)
+    expect(human.out.join('\n')).toContain(
+      'Warning: one or more builds are still in progress or missing.',
+    )
+  })
+
+  it('warns with drift for a missing interaction model', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      scenario: 'model-404',
+      state: {
+        manifestPolls: 0,
+        modelPolls: 0,
+        manifestPendingPolls: 0,
+        modelPendingPolls: 0,
+        omitInteractionModels: true,
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: {
+        inSync: boolean
+        built: boolean
+        failed: boolean
+        report: {
+          interactionModels: Record<string, { status: string }>
+          drift: Array<{ kind: string }>
+        }
+      }
+      nextSteps: string[]
+    }
+    expect(payload.data.inSync).toBe(false)
+    expect(payload.data.built).toBe(false)
+    expect(payload.data.failed).toBe(false)
+    expect(payload.data.report.interactionModels['en-US']?.status).toBe(
+      'UNKNOWN',
+    )
+    expect(payload.data.report.drift.map((item) => item.kind)).toContain(
+      'interactionModel',
+    )
+    expect(payload.nextSteps.join('\n')).toContain('still building')
+
+    const human = captureIo()
+    const humanCode = await runSkillStatus({
+      configPath,
+      io: human.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(humanCode).toBe(0)
+    const lines = human.out.join('\n')
+    expect(lines).toContain('en-US: UNKNOWN')
+    expect(lines).toContain(
+      'Warning: one or more builds are still in progress or missing.',
+    )
+    expect(lines).toContain('Warning: remote drift detected.')
+    expect(lines).toContain('Interaction model for en-US is missing remotely')
   })
 
   it('reports drift as a warning and exits 0', async () => {
@@ -1146,6 +1298,18 @@ describe('aata skill status', () => {
     expect(payload.nextSteps.join('\n')).toContain(
       'Fix the reported build errors',
     )
+
+    const human = captureIo()
+    const humanCode = await runSkillStatus({
+      configPath,
+      io: human.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(humanCode).toBe(1)
+    const lines = human.out.join('\n')
+    expect(lines).toContain('en-US: FAILED')
+    expect(lines).toContain('Warning: one or more builds failed.')
   })
 
   it('requires an applicationId', async () => {

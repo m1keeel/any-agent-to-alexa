@@ -30,11 +30,12 @@ function readJson<T>(relative: string): T {
 }
 
 describe('skill-package manifest', () => {
-  it('declares the four locales and the tunnel endpoint', () => {
+  it('declares the four locales, a valid category and the tunnel endpoint', () => {
     const manifest = readJson<Record<string, unknown>>('skill.json')
     expect(manifest['manifestVersion']).toBe('1.0')
     const publishing = manifest['publishingInformation'] as {
       locales: Record<string, unknown>
+      category: string
     }
     expect(Object.keys(publishing.locales).sort()).toEqual([
       'en-US',
@@ -42,6 +43,7 @@ describe('skill-package manifest', () => {
       'es-MX',
       'es-US',
     ])
+    expect(publishing.category).toBe('ORGANIZERS_AND_ASSISTANTS')
 
     const apis = manifest['apis'] as {
       custom: { endpoint: { uri: string; sslCertificateType: string } }
@@ -50,6 +52,56 @@ describe('skill-package manifest', () => {
       'https://REPLACE_WITH_YOUR_TUNNEL_URL/alexa',
     )
     expect(apis.custom.endpoint.sslCertificateType).toBe('Wildcard')
+  })
+})
+
+describe('skill-package category validation', () => {
+  function settings(): SkillPackageSettings {
+    return {
+      enabledLocales: ['en-US'],
+      defaultLocale: 'en-US',
+      invocationNames: {},
+      endpointUrl: 'https://voice.example.test/alexa',
+    }
+  }
+
+  function withCategory(
+    category: unknown,
+    current: ReturnType<typeof buildSkillPackageFiles>,
+  ): ReturnType<typeof buildSkillPackageFiles> {
+    const manifest = JSON.parse(current.get('skill.json') ?? 'null') as {
+      publishingInformation: Record<string, unknown>
+    }
+    manifest.publishingInformation['category'] = category
+    current.set('skill.json', `${JSON.stringify(manifest, null, 2)}\n`)
+    return current
+  }
+
+  it('accepts SMAPI-valid categories', () => {
+    for (const category of [
+      'ORGANIZERS_AND_ASSISTANTS',
+      'NEWS',
+      'SMART_HOME',
+    ]) {
+      const files = withCategory(category, buildSkillPackageFiles(settings()))
+      expect(() => validateSkillPackageFiles(files, settings())).not.toThrow()
+    }
+  })
+
+  it('rejects PRODUCTIVITY and other invalid categories', () => {
+    for (const category of ['PRODUCTIVITY', 'NOT_A_REAL_CATEGORY', '', null]) {
+      const files = withCategory(category, buildSkillPackageFiles(settings()))
+      expect(() => validateSkillPackageFiles(files, settings())).toThrow(
+        /category/i,
+      )
+    }
+    const files = withCategory(
+      'PRODUCTIVITY',
+      buildSkillPackageFiles(settings()),
+    )
+    expect(() => validateSkillPackageFiles(files, settings())).toThrow(
+      /publishingInformation\.category "PRODUCTIVITY"/,
+    )
   })
 })
 

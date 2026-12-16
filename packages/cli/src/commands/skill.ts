@@ -871,9 +871,10 @@ export async function runSkillStatus(
       )
     const built =
       report.status.manifest.status === 'SUCCEEDED' &&
-      settings.enabledLocales.every(
-        (locale) => report.interactionModels[locale]?.status === 'SUCCEEDED',
-      )
+      settings.enabledLocales.every((locale) => {
+        const status = report.interactionModels[locale]?.status
+        return status === 'SUCCEEDED' || status === 'PRESENT'
+      })
     const code = failed ? 1 : 0
     const nextSteps = failed
       ? ['Fix the reported build errors, then run "aata skill deploy".']
