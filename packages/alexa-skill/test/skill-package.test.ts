@@ -103,6 +103,17 @@ describe('skill-package category validation', () => {
       /publishingInformation\.category "PRODUCTIVITY"/,
     )
   })
+
+  it('rejects missing and non-string categories', () => {
+    const missing = withCategory(undefined, buildSkillPackageFiles(settings()))
+    expect(() => validateSkillPackageFiles(missing, settings())).toThrow(
+      /publishingInformation\.category \(missing\) is not a valid SMAPI skill category/,
+    )
+    const numeric = withCategory(42, buildSkillPackageFiles(settings()))
+    expect(() => validateSkillPackageFiles(numeric, settings())).toThrow(
+      /publishingInformation\.category 42 is not a valid SMAPI skill category/,
+    )
+  })
 })
 
 describe('skill-package sslCertificateType projection', () => {

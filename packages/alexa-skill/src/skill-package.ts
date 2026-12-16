@@ -455,7 +455,11 @@ export function validateSkillPackageFiles(
   const category = recordAt(manifest, ['publishingInformation'])?.['category']
   if (typeof category !== 'string' || !SMAPI_SKILL_CATEGORIES.has(category)) {
     const value =
-      typeof category === 'string' ? `"${category}"` : String(category)
+      typeof category === 'string'
+        ? `"${category}"`
+        : category === undefined
+          ? '(missing)'
+          : String(category)
     throw new Error(
       `Generated skill.json publishingInformation.category ${value} is not a valid SMAPI skill category`,
     )

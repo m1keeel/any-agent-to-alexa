@@ -869,6 +869,12 @@ export async function runSkillStatus(
       Object.values(report.status.interactionModels).some(
         (model) => model.status === 'FAILED',
       )
+    const inProgress =
+      report.status.manifest.status === 'IN_PROGRESS' ||
+      settings.enabledLocales.some(
+        (locale) =>
+          report.status.interactionModels[locale]?.status === 'IN_PROGRESS',
+      )
     const built =
       report.status.manifest.status === 'SUCCEEDED' &&
       settings.enabledLocales.every((locale) => {
@@ -876,15 +882,23 @@ export async function runSkillStatus(
         return status === 'SUCCEEDED' || status === 'PRESENT'
       })
     const code = failed ? 1 : 0
-    const nextSteps = failed
-      ? ['Fix the reported build errors, then run "aata skill deploy".']
-      : !built
-        ? ['The skill is still building; re-run "aata skill status" shortly.']
-        : report.inSync
-          ? []
-          : [
-              'Run "aata skill deploy" to sync the remote skill with local settings.',
-            ]
+    const nextSteps: string[] = []
+    if (failed) {
+      nextSteps.push(
+        'Fix the reported build errors, then run "aata skill deploy".',
+      )
+    } else {
+      if (!built && inProgress) {
+        nextSteps.push(
+          'The skill is still building; re-run "aata skill status" shortly.',
+        )
+      }
+      if (!report.inSync || (!built && !inProgress)) {
+        nextSteps.push(
+          'Run "aata skill deploy" to sync the remote skill with local settings.',
+        )
+      }
+    }
     const result: CommandResult = {
       status: 'ready',
       actions: [],

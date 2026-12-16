@@ -1133,6 +1133,7 @@ describe('aata skill status', () => {
     expect(payload.data.built).toBe(false)
     expect(payload.data.report.status.manifest.status).toBe('IN_PROGRESS')
     expect(payload.nextSteps.join('\n')).toContain('still building')
+    expect(payload.nextSteps.join('\n')).not.toContain('aata skill deploy')
 
     const human = captureIo()
     const humanCode = await runSkillStatus({
@@ -1199,7 +1200,8 @@ describe('aata skill status', () => {
     expect(payload.data.report.drift.map((item) => item.kind)).toContain(
       'interactionModel',
     )
-    expect(payload.nextSteps.join('\n')).toContain('still building')
+    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
+    expect(payload.nextSteps.join('\n')).not.toContain('still building')
 
     const human = captureIo()
     const humanCode = await runSkillStatus({
@@ -1216,6 +1218,69 @@ describe('aata skill status', () => {
     )
     expect(lines).toContain('Warning: remote drift detected.')
     expect(lines).toContain('Interaction model for en-US is missing remotely')
+    expect(lines).toContain('Run "aata skill deploy"')
+  })
+
+  it('reports built when only an extra non-enabled locale is in progress', async () => {
+    const dir = testDir()
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      enabledLocales: ['en-US'],
+      invocationNames: { 'en-US': 'my agent' },
+      publishing: publishingFor(),
+    })
+    const publisher = fakePublisher({
+      getSkillStatus: async () => ({
+        manifest: { status: 'SUCCEEDED', errors: [] },
+        interactionModels: {
+          'es-ES': { status: 'IN_PROGRESS', errors: [] },
+        },
+      }),
+      getManifestSummary: async () => ({
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        locales: ['en-US', 'es-ES'],
+      }),
+      getInteractionModelInvocationName: async (_skillId, locale) =>
+        locale === 'en-US' ? 'my agent' : undefined,
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: {
+        inSync: boolean
+        built: boolean
+        failed: boolean
+        report: {
+          interactionModels: Record<string, { status: string }>
+          drift: Array<{ kind: string }>
+        }
+      }
+      nextSteps?: string[]
+    }
+    expect(payload.data.inSync).toBe(false)
+    expect(payload.data.built).toBe(true)
+    expect(payload.data.failed).toBe(false)
+    expect(payload.data.report.interactionModels['en-US']).toMatchObject({
+      status: 'PRESENT',
+      invocationName: 'my agent',
+    })
+    expect(payload.data.report.interactionModels['es-ES']?.status).toBe(
+      'IN_PROGRESS',
+    )
+    expect(payload.data.report.drift.map((item) => item.kind)).toContain(
+      'extraLocale',
+    )
+    expect(payload.nextSteps?.join('\n')).toContain('aata skill deploy')
+    expect(payload.nextSteps?.join('\n')).not.toContain('still building')
   })
 
   it('reports drift as a warning and exits 0', async () => {
