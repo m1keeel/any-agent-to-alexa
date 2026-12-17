@@ -194,6 +194,10 @@ async function promptAgentField(
     if (selected === null) {
       return false
     }
+    if (selected === '') {
+      deleteKey(config, field.key)
+      return true
+    }
     setNestedValue(config, field.key, selected)
     return true
   }

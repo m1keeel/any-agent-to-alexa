@@ -7,6 +7,7 @@ describe('DriverRegistry', () => {
     const registry = new DriverRegistry()
     expect(registry.registeredKinds().sort()).toEqual([
       'acp',
+      'antigravity',
       'claude-code',
       'codex',
       'generic-cli',
@@ -49,6 +50,14 @@ describe('DriverRegistry', () => {
     expect(hermes['transport']).toBe('acp')
     expect(hermes['acpInitTimeoutMs']).toBe(15000)
 
+    const antigravity = registry.validateDriverConfig('antigravity', {})
+    expect(antigravity['agyBinary']).toBe('agy')
+    expect(antigravity['sandbox']).toBe(false)
+    expect(antigravity['addDirs']).toEqual([])
+    expect(antigravity['acpInitTimeoutMs']).toBe(15000)
+    expect(antigravity['requireMidRunPin']).toBe(false)
+    expect(antigravity['mcpServers']).toEqual([])
+
     const httpAgent = registry.validateDriverConfig('http-agent', {
       baseUrl: 'http://127.0.0.1:8080',
     })
@@ -73,7 +82,7 @@ describe('DriverRegistry', () => {
 
   it('rejects the removed pauseOnWriteInConfirmMode key instead of disabling the mid-run PIN', () => {
     const registry = new DriverRegistry()
-    for (const kind of ['acp', 'opencode']) {
+    for (const kind of ['acp', 'opencode', 'antigravity']) {
       try {
         registry.validateDriverConfig(kind, {
           ...(kind === 'acp' ? { command: 'acp-agent' } : {}),

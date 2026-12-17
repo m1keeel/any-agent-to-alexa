@@ -202,6 +202,41 @@ export const AGENT_TEMPLATES: readonly AgentTemplate[] = [
     ],
   },
   {
+    kind: 'antigravity',
+    displayName: 'Antigravity',
+    defaultId: 'antigravity',
+    defaultAliases: ['antigravity', 'agy'],
+    defaultConfig: { agyBinary: 'agy', sandbox: false },
+    detectionBinaries: ['agy'],
+    note: 'Requires Antigravity CLI (agy >= 1.5.5) signed in on this host (run "agy login" first).',
+    fields: [
+      {
+        key: 'agyBinary',
+        label: 'Antigravity executable',
+        kind: 'text',
+        defaultValue: 'agy',
+      },
+      {
+        key: 'model',
+        label: 'Optional Antigravity model',
+        kind: 'text',
+        hint: 'Leave blank to use the CLI default. Run "agy models" to list models.',
+      },
+      {
+        key: 'effort',
+        label: 'Optional Antigravity reasoning effort',
+        kind: 'enum',
+        options: ['', 'none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        key: 'sandbox',
+        label: 'Enable Antigravity terminal sandbox (--sandbox)',
+        kind: 'boolean',
+        defaultValue: 'false',
+      },
+    ],
+  },
+  {
     kind: 'http-agent',
     displayName: 'HTTP Agent',
     defaultId: 'http-agent',

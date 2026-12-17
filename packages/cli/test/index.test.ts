@@ -49,6 +49,17 @@ describe('AATA CLI program', () => {
       'remove',
       'default',
     ])
+    for (const name of ['add', 'configure']) {
+      const command = agents?.commands.find((entry) => entry.name() === name)
+      expect(command?.options.map((option) => option.long)).toEqual(
+        expect.arrayContaining([
+          '--agy-binary',
+          '--effort',
+          '--sandbox',
+          '--no-sandbox',
+        ]),
+      )
+    }
     const setup = program.commands.find((command) => command.name() === 'setup')
     expect(setup?.options.map((option) => option.long)).toEqual(
       expect.arrayContaining([

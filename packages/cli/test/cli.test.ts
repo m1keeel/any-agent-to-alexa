@@ -2756,6 +2756,274 @@ describe('setup', () => {
   })
 })
 
+describe('Antigravity CLI integration', () => {
+  const antigravityFixture = fileURLToPath(
+    new URL(
+      '../../drivers/test/fixtures/antigravity-mock.mjs',
+      import.meta.url,
+    ),
+  )
+
+  it('exposes the Antigravity template and applies agents add flags', async () => {
+    const template = agentTemplateFor('antigravity')
+    expect(template).toMatchObject({
+      kind: 'antigravity',
+      displayName: 'Antigravity',
+      defaultId: 'antigravity',
+      defaultAliases: ['antigravity', 'agy'],
+      defaultConfig: { agyBinary: 'agy', sandbox: false },
+      detectionBinaries: ['agy'],
+      note: 'Requires Antigravity CLI (agy >= 1.5.5) signed in on this host (run "agy login" first).',
+    })
+    expect(template.fields.map((field) => field.key)).toEqual([
+      'agyBinary',
+      'model',
+      'effort',
+      'sandbox',
+    ])
+    expect(
+      template.fields.find((field) => field.key === 'sandbox'),
+    ).toMatchObject({
+      kind: 'boolean',
+      label: 'Enable Antigravity terminal sandbox (--sandbox)',
+    })
+    expect(
+      template.fields.find((field) => field.key === 'model'),
+    ).toMatchObject({
+      kind: 'text',
+      hint: 'Leave blank to use the CLI default. Run "agy models" to list models.',
+    })
+
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
+    const code = await runAgentsAdd({
+      configPath,
+      driver: 'antigravity',
+      agyBinary: antigravityFixture,
+      model: 'agy-pro',
+      effort: 'high',
+      sandbox: true,
+      env: ['AGY_EXTRA=1'],
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    const config = readConfig(configPath) as {
+      agents: Record<
+        string,
+        {
+          driver: string
+          displayName: string
+          aliases: string[]
+          driverConfig: Record<string, unknown>
+        }
+      >
+    }
+    expect(config.agents['antigravity']).toMatchObject({
+      driver: 'antigravity',
+      displayName: 'Antigravity',
+      aliases: ['antigravity', 'agy'],
+      driverConfig: {
+        agyBinary: antigravityFixture,
+        model: 'agy-pro',
+        effort: 'high',
+        sandbox: true,
+        env: { AGY_EXTRA: '1' },
+        addDirs: [],
+        acpInitTimeoutMs: 15000,
+        requireMidRunPin: false,
+        mcpServers: [],
+      },
+    })
+  })
+
+  it('leaves effort unset when the interactive Antigravity choice is blank', async () => {
+    const template = agentTemplateFor('antigravity')
+    const config = structuredClone(template.defaultConfig) as Record<
+      string,
+      unknown
+    >
+    const prompt = scriptedPrompt({
+      text: (options) =>
+        options.message === 'Optional Antigravity model'
+          ? ''
+          : (options.defaultValue ?? ''),
+      select: (options) => options.options[0]?.value ?? null,
+      confirm: () => false,
+    })
+    expect(await promptAgentConfiguration(prompt, template, config)).toBe(true)
+    expect(config).not.toHaveProperty('effort')
+    expect(config).not.toHaveProperty('model')
+    expect(config['sandbox']).toBe(false)
+    expect(config['agyBinary']).toBe('agy')
+  })
+
+  it('detects agy during interactive setup', async () => {
+    const binDir = tempDir()
+    symlinkSync(antigravityFixture, join(binDir, 'agy'))
+    const previousPath = process.env['PATH']
+    process.env['PATH'] = `${binDir}:${previousPath ?? ''}`
+    try {
+      const dir = tempDir()
+      const configPath = join(dir, 'config.json')
+      let antigravityHint: string | undefined
+      const prompt = scriptedPrompt({
+        text: (options) => {
+          if (options.message === 'Invocation name for en-US') {
+            return 'my agent'
+          }
+          if (options.message.startsWith('Public HTTPS endpoint')) {
+            return ''
+          }
+          if (options.message === 'Alexa Skill ID (applicationId)') {
+            return 'amzn1.ask.skill.test'
+          }
+          if (options.message === 'Allowed Alexa user IDs (comma-separated)') {
+            return 'amzn1.ask.account.test'
+          }
+          if (options.message === 'Optional Antigravity model') {
+            return ''
+          }
+          return options.defaultValue ?? null
+        },
+        confirm: (options) => {
+          if (options.message === 'Apply these changes?') {
+            return true
+          }
+          if (
+            options.message ===
+            'Do you already know your Alexa Skill ID and user ID?'
+          ) {
+            return true
+          }
+          if (options.message === 'Add a workspace?') {
+            return false
+          }
+          return options.initialValue ?? false
+        },
+        select: <T extends string>(options: {
+          message: string
+          options: ReadonlyArray<{ value: T }>
+          initialValue?: T
+        }) => {
+          if (options.message === 'Default Alexa locale') {
+            return 'en-US' as T
+          }
+          if (options.message === 'Output mode') {
+            return 'text' as T
+          }
+          if (options.message === 'Default agent') {
+            return 'antigravity' as T
+          }
+          if (options.message === 'Default security mode') {
+            return 'read-only' as T
+          }
+          if (options.message === 'Optional Antigravity reasoning effort') {
+            return '' as T
+          }
+          return options.initialValue ?? options.options[0]?.value ?? null
+        },
+        multiselect: <T extends string>(options: {
+          message: string
+          options: ReadonlyArray<{ value: T; hint?: string }>
+        }) => {
+          if (options.message === 'Alexa locales to enable') {
+            return ['en-US'] as T[]
+          }
+          if (options.message === 'Agent drivers to enable') {
+            antigravityHint = options.options.find(
+              (option) => option.value === 'antigravity',
+            )?.hint
+            return ['antigravity'] as T[]
+          }
+          return options.options.map((option) => option.value)
+        },
+      })
+      const capture = captureIo()
+      const code = await runSetup({
+        configPath,
+        json: true,
+        io: capture.io,
+        prompt,
+        interactive: true,
+        tunnelDetector: noTunnel,
+      })
+      expect(code).toBe(0)
+      expect(antigravityHint).toBe('detected')
+      const config = readConfig(configPath) as {
+        agents: Record<string, { driverConfig: Record<string, unknown> }>
+      }
+      expect(config.agents['antigravity']?.driverConfig).toMatchObject({
+        agyBinary: 'agy',
+        sandbox: false,
+      })
+      expect(config.agents['antigravity']?.driverConfig).not.toHaveProperty(
+        'effort',
+      )
+    } finally {
+      if (previousPath === undefined) {
+        delete process.env['PATH']
+      } else {
+        process.env['PATH'] = previousPath
+      }
+    }
+  })
+
+  it('doctor inspects healthy and unsupported-version Antigravity agents', async () => {
+    const healthyDir = tempDir()
+    const healthyConfig = writeCliConfig(healthyDir)
+    expect(
+      await runAgentsAdd({
+        configPath: healthyConfig,
+        driver: 'antigravity',
+        agyBinary: antigravityFixture,
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const healthyReport = await diagnose({ configPath: healthyConfig })
+    const healthyCheck = healthyReport.checks.find(
+      (check) => check.name === 'driver:antigravity',
+    )
+    expect(healthyCheck).toMatchObject({ status: 'pass' })
+    expect(healthyCheck?.detail).toContain(`binary=${antigravityFixture}`)
+    expect(healthyCheck?.detail).toContain('version=1.5.32')
+    expect(healthyCheck?.detail).toContain('transport=acp')
+
+    const unsupportedDir = tempDir()
+    const unsupportedConfig = writeCliConfig(unsupportedDir)
+    expect(
+      await runAgentsAdd({
+        configPath: unsupportedConfig,
+        driver: 'antigravity',
+        agyBinary: antigravityFixture,
+        env: ['AGY_MOCK_VERSION=1.5.4'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const unsupportedReport = await diagnose({
+      configPath: unsupportedConfig,
+    })
+    const unsupportedCheck = unsupportedReport.checks.find(
+      (check) => check.name === 'driver:antigravity',
+    )
+    expect(unsupportedCheck).toMatchObject({ status: 'fail' })
+    expect(unsupportedCheck?.detail).toContain(
+      'ANTIGRAVITY_VERSION_UNSUPPORTED',
+    )
+    expect(unsupportedCheck?.detail).toContain('1.5.4')
+    expect(unsupportedReport.ok).toBe(false)
+  })
+})
+
 describe('doctor skill publisher', () => {
   it('passes when ask-cli is installed and authenticated', async () => {
     const dir = tempDir()

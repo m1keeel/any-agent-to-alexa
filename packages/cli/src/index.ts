@@ -119,6 +119,10 @@ function addAgentOptions(command: Command): Command {
     .option('--opencode-version <version>', 'OpenCode version preference')
     .option('--transport <transport>', 'transport preference')
     .option('--hermes-binary <binary>', 'Hermes executable')
+    .option('--agy-binary <binary>', 'Antigravity executable')
+    .option('--effort <level>', 'Antigravity reasoning effort')
+    .option('--sandbox', 'enable Antigravity terminal sandbox')
+    .option('--no-sandbox', 'disable Antigravity terminal sandbox')
     .option('--http-mode <mode>', 'HTTP agent mode')
     .option(
       '--bearer-token-env <name>',

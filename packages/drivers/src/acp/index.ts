@@ -19,6 +19,10 @@ import {
   tail,
   terminateChild,
 } from '../shared/index.js'
+import {
+  classifyAntigravityNotice,
+  classifyAntigravityRpcError,
+} from '../antigravity/errors.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -42,6 +46,9 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
     mcpServers: z.array(AcpMcpServerSchema).default([]),
     initTimeoutMs: z.number().int().positive().default(10000),
     healthcheckArgs: z.array(z.string()).optional(),
+    sessionMode: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    effort: z.string().min(1).optional(),
     /**
      * When true, write/execute permission requests received while running in
      * `confirm-write` are held for a mid-run verbal PIN instead of being
@@ -118,6 +125,13 @@ function asRecord(value: unknown): JsonRpcRecord | null {
     : null
 }
 
+export function hasAcpCapability(value: unknown): boolean {
+  return (
+    value === true ||
+    (typeof value === 'object' && value !== null && !Array.isArray(value))
+  )
+}
+
 function firstNonEmptyString(...values: unknown[]): string | undefined {
   for (const value of values) {
     if (typeof value === 'string' && value.trim() !== '') {
@@ -140,6 +154,52 @@ interface AcpToolCallInfo {
 }
 
 const ACP_IDENTIFIER_PATTERN = /^[a-zA-Z0-9_.-]+$/
+
+const ACP_RAW_COMMAND_KEYS = [
+  'command',
+  'CommandLine',
+  'command_line',
+  'commandLine',
+] as const
+const ACP_RAW_PATH_KEYS = [
+  'filePath',
+  'file_path',
+  'path',
+  'Path',
+  'AbsolutePath',
+  'TargetFile',
+  'DirectoryPath',
+  'SearchDirectory',
+  'Cwd',
+  'WorkingDirectory',
+  'working_dir',
+  'workingDir',
+  'cwd',
+] as const
+const ACP_RAW_SEARCH_KEYS = [
+  'pattern',
+  'Pattern',
+  'query',
+  'Query',
+  'url',
+  'Url',
+] as const
+
+function firstRawInputValue(
+  rawInput: JsonRpcRecord | null,
+  keys: readonly string[],
+): string | undefined {
+  if (rawInput === null) {
+    return undefined
+  }
+  for (const key of keys) {
+    const value = rawInput[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim()
+    }
+  }
+  return undefined
+}
 
 /**
  * OpenCode 2.4.x carries tool metadata at the top level of `tool_call` /
@@ -180,7 +240,12 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
 
   const normalizedTitle =
     rawTitle !== undefined ? normalizeAcpToolTitle(rawTitle) : undefined
-  let toolName = normalizedTitle?.toolName ?? rawName ?? kind
+  let toolName =
+    kind === 'execute' &&
+    rawName === undefined &&
+    normalizedTitle?.toolName === undefined
+      ? 'execute'
+      : (normalizedTitle?.toolName ?? rawName ?? kind)
   if (
     toolName === undefined &&
     rawTitle !== undefined &&
@@ -192,12 +257,9 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
   const inputPreview =
     rawTitle === undefined || rawTitle === rawName || rawTitle === kind
       ? firstNonEmptyString(
-          rawInput?.['command'],
-          rawInput?.['filePath'],
-          rawInput?.['path'],
-          rawInput?.['pattern'],
-          rawInput?.['query'],
-          rawInput?.['url'],
+          firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS),
+          firstRawInputValue(rawInput, ACP_RAW_PATH_KEYS),
+          firstRawInputValue(rawInput, ACP_RAW_SEARCH_KEYS),
           firstLocationPath,
         )?.slice(0, 120)
       : undefined
@@ -235,7 +297,7 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
 }
 
 const ACP_WRITE_TOOL_NAME_PATTERN =
-  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command)$/
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file)$/
 
 function isWriteOrExecuteAcpTool(
   kind?: string,
@@ -274,6 +336,88 @@ function isSessionInOtherFolder(
     typeof data['cwd'] === 'string' &&
     data['cwd'] === cwd
   )
+}
+
+function isRecoverableAcpSessionError(error: unknown): boolean {
+  if (!(error instanceof AcpRequestError)) {
+    return false
+  }
+  if (error.rpcCode === -32000) {
+    return false
+  }
+  if (error.rpcCode === -32602 || error.rpcCode === -32002) {
+    return true
+  }
+  const message = error.message.toLowerCase()
+  return (
+    /\bsession\b[^\n]{0,80}\b(?:not found|does not exist|unknown|missing|invalid|expired)\b/.test(
+      message,
+    ) ||
+    /\b(?:unknown|invalid|missing|expired) session\b/.test(message) ||
+    /\b(?:wrong|different|other)\s+(?:cwd|folder|workspace|directory)\b/.test(
+      message,
+    )
+  )
+}
+
+interface AcpConfigOptionView {
+  id: string
+  category?: string
+  currentValue?: string
+  advertised: Array<{ value: string; id?: string }>
+}
+
+function parseAcpConfigOptions(
+  result: JsonRpcRecord | null,
+): AcpConfigOptionView[] {
+  const raw = result?.['configOptions']
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const options: AcpConfigOptionView[] = []
+  for (const item of raw) {
+    const record = asRecord(item)
+    if (record === null) {
+      continue
+    }
+    const id = firstNonEmptyString(record['id'])
+    if (id === undefined) {
+      continue
+    }
+    const category = firstNonEmptyString(record['category'])
+    const currentValue = firstNonEmptyString(record['currentValue'])
+    const advertised: Array<{ value: string; id?: string }> = []
+    if (Array.isArray(record['options'])) {
+      for (const rawOption of record['options']) {
+        if (typeof rawOption === 'string') {
+          if (rawOption.trim() !== '') {
+            advertised.push({ value: rawOption.trim() })
+          }
+          continue
+        }
+        const option = asRecord(rawOption)
+        if (option === null) {
+          continue
+        }
+        const optionId = firstNonEmptyString(option['id'])
+        const value = firstNonEmptyString(option['value']) ?? optionId
+        if (value === undefined) {
+          continue
+        }
+        advertised.push({
+          value,
+          ...(optionId !== undefined ? { id: optionId } : {}),
+        })
+      }
+    }
+    options.push({
+      id,
+      ...(category !== undefined ? { category } : {}),
+      ...(currentValue !== undefined ? { currentValue } : {}),
+      advertised,
+    })
+  }
+  return options
 }
 
 function classifyOpenCodeProviderFailure(error: unknown): {
@@ -434,6 +578,7 @@ export class AcpDriver implements AgentDriver {
     let cancelled = false
     let stderr = ''
     let sessionId: string | undefined
+    let sessionResult: JsonRpcRecord | null = null
     let accumulatedText = ''
     /** Turn boundary: `session/load` replay is ignored until the prompt starts. */
     let promptStarted = false
@@ -879,6 +1024,203 @@ export class AcpDriver implements AgentDriver {
       rejectAllPending(`ACP process exited with code ${String(code)}`)
     })
 
+    const applySessionConfiguration = async (): Promise<void> => {
+      if (
+        settled ||
+        cancelled ||
+        sessionId === undefined ||
+        (config.sessionMode === undefined &&
+          config.model === undefined &&
+          config.effort === undefined)
+      ) {
+        return
+      }
+      const activeSessionId = sessionId
+
+      if (config.sessionMode !== undefined) {
+        const wantedMode = config.sessionMode
+        const modeOption = parseAcpConfigOptions(sessionResult).find(
+          (option) => option.category === 'mode' || option.id === 'mode',
+        )
+        let applied = false
+        if (modeOption !== undefined) {
+          const match = modeOption.advertised.find(
+            (option) => option.value === wantedMode || option.id === wantedMode,
+          )
+          if (match !== undefined) {
+            applied = true
+            if (modeOption.currentValue !== wantedMode) {
+              try {
+                const result = asRecord(
+                  await request('session/set_config_option', {
+                    sessionId: activeSessionId,
+                    configId: modeOption.id,
+                    value: match.value,
+                  }),
+                )
+                if (result !== null && Array.isArray(result['configOptions'])) {
+                  sessionResult = {
+                    ...(sessionResult ?? {}),
+                    configOptions: result['configOptions'],
+                  }
+                }
+              } catch {
+                // Mode selection is best-effort; the hard read-only guard still protects the workspace.
+              }
+            }
+          }
+        }
+        if (!applied) {
+          const modes = asRecord(sessionResult?.['modes'])
+          const availableModes = Array.isArray(modes?.['availableModes'])
+            ? modes['availableModes']
+            : []
+          const available = availableModes.some(
+            (entry) => asRecord(entry)?.['id'] === wantedMode,
+          )
+          const currentModeId = firstNonEmptyString(modes?.['currentModeId'])
+          if (available && currentModeId !== wantedMode) {
+            try {
+              const result = asRecord(
+                await request('session/set_mode', {
+                  sessionId: activeSessionId,
+                  modeId: wantedMode,
+                }),
+              )
+              if (result !== null && Array.isArray(result['configOptions'])) {
+                sessionResult = {
+                  ...(sessionResult ?? {}),
+                  configOptions: result['configOptions'],
+                }
+              }
+            } catch {
+              // Mode selection is best-effort; the hard read-only guard still protects the workspace.
+            }
+          }
+        }
+      }
+
+      if (config.model !== undefined) {
+        const wantedModel = config.model
+        const modelOption = parseAcpConfigOptions(sessionResult).find(
+          (option) => option.category === 'model' || option.id === 'model',
+        )
+        try {
+          if (modelOption !== undefined) {
+            if (modelOption.currentValue !== wantedModel) {
+              const result = asRecord(
+                await request('session/set_config_option', {
+                  sessionId: activeSessionId,
+                  configId: modelOption.id,
+                  value: wantedModel,
+                }),
+              )
+              if (result !== null && Array.isArray(result['configOptions'])) {
+                sessionResult = {
+                  ...(sessionResult ?? {}),
+                  configOptions: result['configOptions'],
+                }
+              }
+            }
+          } else if (
+            sessionResult?.['models'] !== undefined &&
+            sessionResult['models'] !== null
+          ) {
+            const result = asRecord(
+              await request('session/set_model', {
+                sessionId: activeSessionId,
+                modelId: wantedModel,
+              }),
+            )
+            if (result !== null && Array.isArray(result['configOptions'])) {
+              sessionResult = {
+                ...(sessionResult ?? {}),
+                configOptions: result['configOptions'],
+              }
+            }
+          } else {
+            const result = asRecord(
+              await request('session/set_config_option', {
+                sessionId: activeSessionId,
+                configId: 'model',
+                value: wantedModel,
+              }),
+            )
+            if (result !== null && Array.isArray(result['configOptions'])) {
+              sessionResult = {
+                ...(sessionResult ?? {}),
+                configOptions: result['configOptions'],
+              }
+            }
+          }
+        } catch (error) {
+          if (error instanceof AcpRequestError && error.rpcCode === -32000) {
+            throw error
+          }
+          throw new DriverError(
+            'ANTIGRAVITY_MODEL_INVALID',
+            "Antigravity rejected the configured model. Run 'agy models' on the bridge host to list valid models.",
+          )
+        }
+      }
+
+      if (config.effort !== undefined) {
+        const wantedEffort = config.effort
+        const effortOption = parseAcpConfigOptions(sessionResult).find(
+          (option) =>
+            option.category === 'thought_level' ||
+            option.id === 'thought_level' ||
+            option.id === 'reasoning_effort' ||
+            option.id === 'effort',
+        )
+        if (effortOption === undefined) {
+          throw new DriverError(
+            'ANTIGRAVITY_OPTION_UNSUPPORTED',
+            `Antigravity does not support the effort option "${wantedEffort}" for the active model.`,
+          )
+        }
+        let value = wantedEffort
+        if (effortOption.advertised.length > 0) {
+          const lowered = wantedEffort.toLowerCase()
+          const match = effortOption.advertised.find(
+            (option) =>
+              option.value.toLowerCase() === lowered ||
+              (option.id !== undefined && option.id.toLowerCase() === lowered),
+          )
+          if (match === undefined) {
+            throw new DriverError(
+              'ANTIGRAVITY_OPTION_UNSUPPORTED',
+              `Antigravity does not support effort level "${wantedEffort}" for the active model.`,
+            )
+          }
+          value = match.value
+        }
+        try {
+          const result = asRecord(
+            await request('session/set_config_option', {
+              sessionId: activeSessionId,
+              configId: effortOption.id,
+              value,
+            }),
+          )
+          if (result !== null && Array.isArray(result['configOptions'])) {
+            sessionResult = {
+              ...(sessionResult ?? {}),
+              configOptions: result['configOptions'],
+            }
+          }
+        } catch (error) {
+          if (error instanceof AcpRequestError && error.rpcCode === -32000) {
+            throw error
+          }
+          throw new DriverError(
+            'ANTIGRAVITY_OPTION_UNSUPPORTED',
+            `Antigravity rejected effort level "${wantedEffort}" for the active model.`,
+          )
+        }
+      }
+    }
+
     const runProtocol = async (): Promise<void> => {
       try {
         const initResult = asRecord(
@@ -911,30 +1253,43 @@ export class AcpDriver implements AgentDriver {
               'ACP session/new response did not include a sessionId',
             )
           }
+          sessionResult = created
           emitOnce({ type: 'session_bound', externalSessionId: createdId })
           return createdId
         }
 
         if (
           input.externalSessionId !== undefined &&
-          sessionCapabilities?.['resume'] === true
+          hasAcpCapability(sessionCapabilities?.['resume'])
         ) {
-          await request('session/resume', {
-            sessionId: input.externalSessionId,
-            cwd: absoluteCwd,
-          })
-          sessionId = input.externalSessionId
+          try {
+            const resumed = asRecord(
+              await request('session/resume', {
+                sessionId: input.externalSessionId,
+                cwd: absoluteCwd,
+              }),
+            )
+            sessionId = input.externalSessionId
+            sessionResult = resumed
+          } catch (error) {
+            if (!isRecoverableAcpSessionError(error)) {
+              throw error
+            }
+          }
         } else if (
           input.externalSessionId !== undefined &&
           capabilities?.['loadSession'] === true
         ) {
           try {
-            await request('session/load', {
-              sessionId: input.externalSessionId,
-              cwd: absoluteCwd,
-              mcpServers: config.mcpServers,
-            })
+            const loaded = asRecord(
+              await request('session/load', {
+                sessionId: input.externalSessionId,
+                cwd: absoluteCwd,
+                mcpServers: config.mcpServers,
+              }),
+            )
             sessionId = input.externalSessionId
+            sessionResult = loaded
           } catch (error) {
             // OpenCode 2.x refuses to load a session from another folder with
             // -32602 + { sessionId, cwd }. That session is not resumable here;
@@ -956,6 +1311,12 @@ export class AcpDriver implements AgentDriver {
         }
 
         if (settled || cancelled || sessionId === undefined) {
+          return
+        }
+
+        await applySessionConfiguration()
+
+        if (settled || cancelled) {
           return
         }
 
@@ -992,6 +1353,21 @@ export class AcpDriver implements AgentDriver {
           return
         }
         if (stopReason === 'error') {
+          const antigravityFailure =
+            classifyAntigravityNotice(accumulatedText) ??
+            classifyAntigravityRpcError({
+              message: JSON.stringify(promptResult ?? {}),
+            })
+          if (antigravityFailure !== null) {
+            emitOnce({
+              type: 'error',
+              code: antigravityFailure.code,
+              message: antigravityFailure.message,
+              recoverable: antigravityFailure.recoverable,
+            })
+            settled = true
+            return
+          }
           const providerFailure = classifyOpenCodeProviderFailure(
             new Error(JSON.stringify(promptResult ?? {})),
           )
@@ -1016,7 +1392,15 @@ export class AcpDriver implements AgentDriver {
           })
           settled = true
         } else if (stopReason === 'end_turn') {
-          if (isHermesNoProvider(accumulatedText)) {
+          const antigravityFailure = classifyAntigravityNotice(accumulatedText)
+          if (antigravityFailure !== null) {
+            emitOnce({
+              type: 'error',
+              code: antigravityFailure.code,
+              message: antigravityFailure.message,
+              recoverable: antigravityFailure.recoverable,
+            })
+          } else if (isHermesNoProvider(accumulatedText)) {
             emitOnce({
               type: 'error',
               code: 'HERMES_NO_PROVIDER',
@@ -1040,6 +1424,22 @@ export class AcpDriver implements AgentDriver {
       } catch (error) {
         if (!settled && !cancelled) {
           const providerFailure = classifyOpenCodeProviderFailure(error)
+          const errorMessage =
+            error instanceof Error ? error.message : String(error)
+          const antigravityFailure =
+            error instanceof DriverError &&
+            error.code.startsWith('ANTIGRAVITY_')
+              ? {
+                  code: error.code,
+                  message: error.message,
+                  recoverable: true,
+                }
+              : classifyAntigravityRpcError({
+                  ...(error instanceof AcpRequestError
+                    ? { rpcCode: error.rpcCode, data: error.data }
+                    : {}),
+                  message: errorMessage,
+                })
           if (providerFailure !== null) {
             emitOnce({
               type: 'error',
@@ -1048,11 +1448,15 @@ export class AcpDriver implements AgentDriver {
               recoverable: true,
             })
             settled = true
-          } else if (
-            isHermesNoProvider(
-              error instanceof Error ? error.message : String(error),
-            )
-          ) {
+          } else if (antigravityFailure !== null) {
+            emitOnce({
+              type: 'error',
+              code: antigravityFailure.code,
+              message: antigravityFailure.message,
+              recoverable: true,
+            })
+            settled = true
+          } else if (isHermesNoProvider(errorMessage)) {
             emitOnce({
               type: 'error',
               code: 'HERMES_NO_PROVIDER',
@@ -1063,7 +1467,7 @@ export class AcpDriver implements AgentDriver {
           } else {
             fail(
               error instanceof DriverError ? error.code : 'ACP_PROTOCOL_ERROR',
-              (error as Error).message,
+              errorMessage,
             )
           }
         }

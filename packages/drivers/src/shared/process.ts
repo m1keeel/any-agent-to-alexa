@@ -41,6 +41,19 @@ export function buildSpawnEnv(
   delete env['ANY_AGENT_ALEXA_CONFIG']
   delete env['ALLOWED_ALEXA_USER_IDS']
   delete env['ALEXA_APP_ID']
+  if (configured !== undefined && process.platform === 'win32') {
+    // Windows environment names are case-insensitive; drop inherited variants
+    // so a configured entry such as AGY_CLI_DISABLE_AUTO_UPDATE cannot be
+    // shadowed by a differently-cased duplicate.
+    const configuredNames = new Set(
+      Object.keys(configured).map((key) => key.toLowerCase()),
+    )
+    for (const key of Object.keys(env)) {
+      if (configuredNames.has(key.toLowerCase())) {
+        delete env[key]
+      }
+    }
+  }
   return { ...env, ...(configured ?? {}) }
 }
 

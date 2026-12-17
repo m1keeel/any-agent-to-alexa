@@ -89,7 +89,11 @@ lines.on('line', async (line) => {
         loadSession: true,
         // Replay mode models agents that can load history but cannot resume
         // without replaying it. Default mode keeps the resume capability.
-        sessionCapabilities: replayMode ? {} : { resume: true },
+        sessionCapabilities: replayMode
+          ? {}
+          : process.env.ACP_MOCK_OBJECT_RESUME === '1'
+            ? { resume: {} }
+            : { resume: true },
       },
     })
     return

@@ -266,6 +266,13 @@ describe('AgentWorkspaceResolver targetHint', () => {
           enabled: true,
           driverConfig: {},
         },
+        antigravity: {
+          driver: 'antigravity',
+          displayName: 'Antigravity',
+          aliases: ['antigravity', 'agy'],
+          enabled: true,
+          driverConfig: {},
+        },
       }
       input['workspaces'] = {
         backend: {
@@ -327,6 +334,9 @@ describe('AgentWorkspaceResolver targetHint', () => {
     ['agente claude', 'claude', null],
     ['el agente hermes', 'hermes', null],
     ['agent codex', 'codex', null],
+    ['antigravity', 'antigravity', null],
+    ['agy', 'antigravity', null],
+    ['antigravty', 'antigravity', null],
     ['Claude en lab', 'claude', 'lab'],
     ['OpenCode en el proyecto remoto', 'opencode', 'remoto'],
     ['Claude in backend', 'claude', 'backend'],
