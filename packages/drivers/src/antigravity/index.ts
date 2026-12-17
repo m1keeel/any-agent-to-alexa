@@ -149,15 +149,20 @@ export class AntigravityDriver implements AgentDriver {
     env?: NodeJS.ProcessEnv,
   ) => Promise<AntigravityVersionDetectionResult>
   private readonly resolveBinary: (configuredBinary: string) => string
+  private readonly baseEnv: NodeJS.ProcessEnv | undefined
   private readonly platform: NodeJS.Platform
   private readonly acpDriver = new AcpDriver()
 
   constructor(options: AntigravityDriverOptions = {}) {
+    this.baseEnv = options.env
     this.platform = options.platform ?? process.platform
     this.detectVersion =
       options.detectVersion ??
       ((binary: string, env?: NodeJS.ProcessEnv) =>
-        detectAntigravityVersion(binary, env !== undefined ? { env } : {}))
+        detectAntigravityVersion(binary, {
+          ...(env !== undefined ? { env } : {}),
+          platform: this.platform,
+        }))
     this.resolveBinary =
       options.resolveBinary ??
       ((configuredBinary: string) =>
@@ -169,8 +174,18 @@ export class AntigravityDriver implements AgentDriver {
         ))
   }
 
+  private mergedEnv(config: AntigravityConfig): NodeJS.ProcessEnv | undefined {
+    if (this.baseEnv === undefined) {
+      return config.env
+    }
+    if (config.env === undefined) {
+      return this.baseEnv
+    }
+    return { ...this.baseEnv, ...config.env }
+  }
+
   private buildEnv(config: AntigravityConfig): Record<string, string> {
-    return buildAntigravityEnv(config.env, this.platform)
+    return buildAntigravityEnv(this.mergedEnv(config), this.platform)
   }
 
   async inspect(
@@ -192,7 +207,7 @@ export class AntigravityDriver implements AgentDriver {
     }
     const config = parsed.data
     const binary = this.resolveBinary(config.agyBinary)
-    const detection = await this.detectVersion(binary, config.env)
+    const detection = await this.detectVersion(binary, this.mergedEnv(config))
     return {
       ok: detection.ok,
       transport: 'acp',
@@ -222,7 +237,7 @@ export class AntigravityDriver implements AgentDriver {
     }
     const agy = parsed.data
     const binary = this.resolveBinary(agy.agyBinary)
-    const detection = await this.detectVersion(binary, agy.env)
+    const detection = await this.detectVersion(binary, this.mergedEnv(agy))
     if (!detection.ok) {
       return { ok: false, detail: detailFromDetection(detection) }
     }
@@ -249,7 +264,7 @@ export class AntigravityDriver implements AgentDriver {
   ): Promise<RunHandle> {
     const config = AntigravityConfigSchema.parse(rawConfig)
     const binary = this.resolveBinary(config.agyBinary)
-    const detection = await this.detectVersion(binary, config.env)
+    const detection = await this.detectVersion(binary, this.mergedEnv(config))
     if (!detection.ok) {
       throw new DriverError(
         detection.code ?? 'ANTIGRAVITY_VERSION_DETECTION_FAILED',
@@ -267,6 +282,7 @@ export class AntigravityDriver implements AgentDriver {
         requireMidRunPin: config.requireMidRunPin,
         mcpServers: config.mcpServers,
         sessionMode: input.securityMode === 'read-only' ? 'plan' : 'default',
+        antigravityDialect: true,
         ...(config.model !== undefined ? { model: config.model } : {}),
         ...(config.effort !== undefined ? { effort: config.effort } : {}),
       },

@@ -57,18 +57,65 @@ export function buildSpawnEnv(
   return { ...env, ...(configured ?? {}) }
 }
 
+function readEnvValue(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[key]
+  if (direct !== undefined || platform !== 'win32') {
+    return direct
+  }
+  const target = key.toLowerCase()
+  for (const [candidateKey, value] of Object.entries(env)) {
+    if (candidateKey.toLowerCase() === target && value !== undefined) {
+      return value
+    }
+  }
+  return undefined
+}
+
+const DEFAULT_WINDOWS_PATHEXT = '.COM;.EXE;.BAT;.CMD'
+
+function windowsExecutableExtensions(env: NodeJS.ProcessEnv): string[] {
+  const raw = readEnvValue(env, 'PATHEXT', 'win32') ?? DEFAULT_WINDOWS_PATHEXT
+  const extensions = raw
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part !== '')
+    .map((extension) =>
+      extension.startsWith('.') ? extension : `.${extension}`,
+    )
+  return extensions.length > 0 ? extensions : DEFAULT_WINDOWS_PATHEXT.split(';')
+}
+
 export function isExecutableAvailable(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   const candidates: string[] = []
   if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
     candidates.push(command)
   } else {
-    const pathValue = env['PATH'] ?? ''
-    for (const directory of pathValue.split(delimiter)) {
-      if (directory !== '') {
-        candidates.push(join(directory, command))
+    const pathValue = readEnvValue(env, 'PATH', platform) ?? ''
+    const pathDelimiter = platform === 'win32' ? ';' : delimiter
+    for (const directory of pathValue.split(pathDelimiter)) {
+      if (directory === '') {
+        continue
+      }
+      const candidate = join(directory, command)
+      candidates.push(candidate)
+      if (platform === 'win32') {
+        for (const extension of windowsExecutableExtensions(env)) {
+          for (const variant of new Set([
+            extension,
+            extension.toLowerCase(),
+            extension.toUpperCase(),
+          ])) {
+            candidates.push(`${candidate}${variant}`)
+          }
+        }
       }
     }
   }
@@ -76,10 +123,13 @@ export function isExecutableAvailable(
   for (const candidate of candidates) {
     try {
       const stat = statSync(candidate)
-      if (stat.isFile()) {
-        accessSync(candidate, constants.X_OK)
-        return true
+      if (!stat.isFile()) {
+        continue
       }
+      if (platform !== 'win32') {
+        accessSync(candidate, constants.X_OK)
+      }
+      return true
     } catch {
       // Keep looking.
     }

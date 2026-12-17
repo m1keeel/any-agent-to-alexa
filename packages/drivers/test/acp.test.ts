@@ -433,6 +433,76 @@ describe('AcpDriver', () => {
     }
   })
 
+  it.each([
+    ['rpc auth', 'Authentication required'],
+    ['rpc quota', 'Quota exceeded'],
+  ])(
+    'keeps generic ACP RPC errors scoped without Antigravity codes (%s)',
+    async (prompt, expectedMessage) => {
+      const driver = new AcpDriver()
+      const { events } = await collect(driver, prompt)
+      await waitFor(() => events.some(settled))
+      const error = events.find((event) => event.type === 'error')
+      expect(error).toMatchObject({
+        code: 'ACP_RPC_ERROR',
+        recoverable: false,
+      })
+      const message = (error as { message: string }).message
+      expect(message).toContain(expectedMessage)
+      expect(message).not.toContain('Antigravity')
+      expect(message).not.toContain('agy')
+    },
+  )
+
+  it('uses generic ACP model and option error codes for non-Antigravity sessions', async () => {
+    const modelEvents: NormalizedEvent[] = []
+    const modelDriver = new AcpDriver()
+    await modelDriver.startRun(
+      input('hello', { securityMode: 'auto' }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        model: 'bad-model',
+        env: {
+          ACP_MOCK_CONFIG_OPTIONS: '1',
+          ACP_MOCK_REJECT_MODEL: '1',
+        },
+      },
+      (event) => modelEvents.push(event),
+    )
+    await waitFor(() => modelEvents.some(settled))
+    const modelError = modelEvents.find((event) => event.type === 'error')
+    expect(modelError).toMatchObject({
+      code: 'ACP_MODEL_INVALID',
+      recoverable: true,
+    })
+    const modelMessage = (modelError as { message: string }).message
+    expect(modelMessage).not.toContain('Antigravity')
+    expect(modelMessage).not.toContain('agy')
+
+    const effortEvents: NormalizedEvent[] = []
+    const effortDriver = new AcpDriver()
+    await effortDriver.startRun(
+      input('hello', { securityMode: 'auto' }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        effort: 'xhigh',
+        env: { ACP_MOCK_CONFIG_OPTIONS: '1' },
+      },
+      (event) => effortEvents.push(event),
+    )
+    await waitFor(() => effortEvents.some(settled))
+    const effortError = effortEvents.find((event) => event.type === 'error')
+    expect(effortError).toMatchObject({
+      code: 'ACP_OPTION_UNSUPPORTED',
+      recoverable: true,
+    })
+    const effortMessage = (effortError as { message: string }).message
+    expect(effortMessage).not.toContain('Antigravity')
+    expect(effortMessage).not.toContain('agy')
+  })
+
   it('healthchecks executables and reports missing binaries', async () => {
     const driver = new AcpDriver()
     expect((await driver.healthcheck({ command: fixture })).ok).toBe(true)

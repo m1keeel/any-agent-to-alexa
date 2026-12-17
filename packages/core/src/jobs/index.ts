@@ -113,6 +113,30 @@ function errorSpeech(locale: string, code: string): string {
       return message(locale, 'hermesVersionUnsupported')
     case 'HERMES_NO_PROVIDER':
       return message(locale, 'hermesNoProvider')
+    case 'ANTIGRAVITY_BINARY_NOT_FOUND':
+      return message(locale, 'antigravityBinaryNotFound')
+    case 'ANTIGRAVITY_VERSION_DETECTION_FAILED':
+      return message(locale, 'antigravityVersionDetectionFailed')
+    case 'ANTIGRAVITY_VERSION_UNSUPPORTED':
+      return message(locale, 'antigravityVersionUnsupported')
+    case 'ANTIGRAVITY_CONFIG_INVALID':
+      return message(locale, 'antigravityConfigInvalid')
+    case 'ANTIGRAVITY_AUTH_REQUIRED':
+      return message(locale, 'antigravityAuthRequired')
+    case 'ANTIGRAVITY_QUOTA_EXCEEDED':
+      return message(locale, 'antigravityQuotaExceeded')
+    case 'ANTIGRAVITY_VERIFICATION_REQUIRED':
+      return message(locale, 'antigravityVerificationRequired')
+    case 'ANTIGRAVITY_MODEL_INVALID':
+      return message(locale, 'antigravityModelInvalid')
+    case 'ANTIGRAVITY_OPTION_UNSUPPORTED':
+      return message(locale, 'antigravityOptionUnsupported')
+    case 'ANTIGRAVITY_PROVIDER_ERROR':
+      return message(locale, 'antigravityProviderError')
+    case 'ACP_MODEL_INVALID':
+      return message(locale, 'acpModelInvalid')
+    case 'ACP_OPTION_UNSUPPORTED':
+      return message(locale, 'acpOptionUnsupported')
     case 'HTTP_AGENT_AUTH_FAILED':
       return message(locale, 'httpAgentAuthFailed')
     default:

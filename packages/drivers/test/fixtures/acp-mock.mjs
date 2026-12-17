@@ -101,7 +101,50 @@ lines.on('line', async (line) => {
 
   if (message.method === 'session/new') {
     activeSessionId = 'session-1'
-    respond(message.id, { sessionId: activeSessionId })
+    respond(message.id, {
+      sessionId: activeSessionId,
+      ...(process.env.ACP_MOCK_CONFIG_OPTIONS === '1'
+        ? {
+            configOptions: [
+              {
+                id: 'mode',
+                category: 'mode',
+                currentValue: 'default',
+                options: [{ value: 'plan' }, { value: 'default' }],
+              },
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: 'default-model',
+                options: [{ value: 'default-model' }, { value: 'pro' }],
+              },
+              {
+                id: 'thought_level',
+                category: 'thought_level',
+                currentValue: 'low',
+                options: [{ value: 'low' }],
+              },
+            ],
+          }
+        : {}),
+    })
+    return
+  }
+
+  if (message.method === 'session/set_config_option') {
+    if (
+      message.params?.configId === 'model' &&
+      process.env.ACP_MOCK_REJECT_MODEL === '1'
+    ) {
+      respondError(message.id, -32602, 'Unknown model ID')
+    } else {
+      respond(message.id, {})
+    }
+    return
+  }
+
+  if (message.method === 'session/set_mode') {
+    respond(message.id, {})
     return
   }
 
@@ -153,6 +196,16 @@ lines.on('line', async (line) => {
     const text = message.params.prompt?.[0]?.text ?? ''
 
     if (text.includes('hang')) {
+      return
+    }
+    if (text.includes('rpc auth')) {
+      respondError(message.id, -32000, 'Authentication required')
+      pendingPromptId = null
+      return
+    }
+    if (text.includes('rpc quota')) {
+      respondError(message.id, -32603, 'Quota exceeded')
+      pendingPromptId = null
       return
     }
     if (text.includes('error')) {

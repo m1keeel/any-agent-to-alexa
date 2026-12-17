@@ -19,6 +19,8 @@ import {
   assertAntigravityVersion,
   buildAntigravityAcpArgs,
   buildAntigravityEnv,
+  classifyAntigravityNotice,
+  classifyAntigravityRpcError,
   compareAntigravityVersions,
   detectAntigravityVersion,
   isCompatibleAntigravityAcpHandshake,
@@ -200,6 +202,27 @@ describe('Antigravity version and binary helpers', () => {
       code: 'ANTIGRAVITY_VERSION_DETECTION_FAILED',
     })
     await expect(
+      detectAntigravityVersion(fixture, {
+        env: {
+          AGY_MOCK_VERSION_EXIT_CODE: '1',
+          AGY_MOCK_VERSION_ERROR: 'version probe failed',
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'ANTIGRAVITY_VERSION_DETECTION_FAILED',
+      message: 'version probe failed',
+    })
+    const timedOut = await detectAntigravityVersion(fixture, {
+      env: { AGY_MOCK_VERSION_HANG: '1' },
+      timeoutMs: 100,
+    })
+    expect(timedOut).toMatchObject({
+      ok: false,
+      code: 'ANTIGRAVITY_VERSION_DETECTION_FAILED',
+    })
+    expect(timedOut.message).toContain('timed out')
+    await expect(
       detectAntigravityVersion('/missing/agy'),
     ).resolves.toMatchObject({
       ok: false,
@@ -249,6 +272,35 @@ describe('Antigravity version and binary helpers', () => {
         'win32',
       ),
     ).toBe(windowsBinary)
+
+    const windowsPathDir = tempDir()
+    copyFileSync(fixture, join(windowsPathDir, 'agy.exe'))
+    expect(
+      resolveAntigravityBinary(
+        'agy',
+        { PATH: windowsPathDir },
+        tempDir(),
+        'win32',
+      ),
+    ).toBe('agy')
+
+    const inheritedLocalAppData = tempDir()
+    const inheritedBinary = executableCopy(
+      join(inheritedLocalAppData, 'agy', 'bin', 'agy.exe'),
+    )
+    const previousLocalAppData = process.env['LOCALAPPDATA']
+    process.env['LOCALAPPDATA'] = inheritedLocalAppData
+    try {
+      expect(
+        resolveAntigravityBinary('agy', { PATH: '' }, tempDir(), 'win32'),
+      ).toBe(inheritedBinary)
+    } finally {
+      if (previousLocalAppData === undefined) {
+        delete process.env['LOCALAPPDATA']
+      } else {
+        process.env['LOCALAPPDATA'] = previousLocalAppData
+      }
+    }
 
     expect(
       resolveAntigravityBinary(
@@ -429,7 +481,6 @@ describe('Antigravity config and argument construction', () => {
 describe('AntigravityDriver inspect and healthcheck', () => {
   it('reports missing binaries, unsupported versions and healthy handshakes', async () => {
     const driver = new AntigravityDriver({
-      env: { PATH: '' },
       homeDir: tempDir(),
       platform: 'linux',
     })
@@ -507,6 +558,46 @@ describe('AntigravityDriver inspect and healthcheck', () => {
     })
     expect(protocolZero.ok).toBe(false)
     expect(protocolZero.detail).toContain('protocolVersion')
+  })
+
+  it('threads injected env and platform into resolution, version detection and runs', async () => {
+    const binDir = tempDir()
+    executableCopy(join(binDir, 'agy'))
+    const originalPath = process.env['PATH'] ?? ''
+    const driver = new AntigravityDriver({
+      env: { PATH: `${binDir}:${originalPath}` },
+      homeDir: tempDir(),
+      platform: 'linux',
+    })
+
+    await expect(driver.inspect({ agyBinary: 'agy' })).resolves.toMatchObject({
+      ok: true,
+      version: '1.5.32',
+    })
+    await expect(
+      driver.inspect({
+        agyBinary: 'agy',
+        env: { AGY_MOCK_VERSION: '1.5.4' },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'ANTIGRAVITY_VERSION_UNSUPPORTED',
+      version: '1.5.4',
+    })
+    await expect(
+      driver.healthcheck({ agyBinary: 'agy', acpInitTimeoutMs: 3000 }),
+    ).resolves.toMatchObject({ ok: true })
+
+    const events: NormalizedEvent[] = []
+    await driver.startRun(
+      input({ prompt: 'hello', securityMode: 'auto' }),
+      { agyBinary: 'agy', acpInitTimeoutMs: 3000 },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'completed')).toMatchObject({
+      rawText: 'Antigravity answer',
+    })
   })
 
   it('refuses to start below the version floor', async () => {
@@ -800,6 +891,175 @@ describe('AntigravityDriver model, effort, session and errors', () => {
     )
   })
 
+  it('matches grouped ACP v1 config options for mode, model and effort', async () => {
+    const { events, logPath } = await collect(
+      'hello',
+      { securityMode: 'read-only' },
+      {
+        model: 'agy-pro',
+        effort: 'high',
+        env: { AGY_MOCK_GROUPED_OPTIONS: '1' },
+      },
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+    const configRequests = loggedRequests(
+      logPath,
+      'session/set_config_option',
+    ).map((entry) => entry['params'])
+    expect(configRequests).toContainEqual({
+      sessionId: 'agy-session-1',
+      configId: 'mode',
+      value: 'plan',
+    })
+    expect(configRequests).toContainEqual({
+      sessionId: 'agy-session-1',
+      configId: 'model',
+      value: 'agy-pro',
+    })
+    expect(configRequests).toContainEqual({
+      sessionId: 'agy-session-1',
+      configId: 'thought_level',
+      value: 'high',
+    })
+  })
+
+  it('preserves auth, verification and internal session config errors', async () => {
+    const auth = await collect(
+      'hello',
+      { securityMode: 'auto' },
+      {
+        model: 'agy-pro',
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'model',
+          AGY_MOCK_CONFIG_ERROR_CODE: '-32000',
+          AGY_MOCK_CONFIG_ERROR_MESSAGE: 'Authentication required',
+        },
+      },
+    )
+    await waitFor(() => auth.events.some(settled))
+    const authError = auth.events.find((event) => event.type === 'error')
+    expect(authError).toMatchObject({
+      code: 'ANTIGRAVITY_AUTH_REQUIRED',
+      recoverable: true,
+    })
+    expect((authError as { message: string }).message).toContain('agy login')
+
+    const verify = await collect(
+      'hello',
+      { securityMode: 'auto' },
+      {
+        model: 'agy-pro',
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'model',
+          AGY_MOCK_CONFIG_ERROR_CODE: '-32603',
+          AGY_MOCK_CONFIG_ERROR_MESSAGE: 'VALIDATION_REQUIRED',
+        },
+      },
+    )
+    await waitFor(() => verify.events.some(settled))
+    expect(verify.events.find((event) => event.type === 'error')).toMatchObject(
+      {
+        code: 'ANTIGRAVITY_VERIFICATION_REQUIRED',
+        recoverable: true,
+      },
+    )
+
+    const internal = await collect(
+      'hello',
+      { securityMode: 'auto' },
+      {
+        model: 'agy-pro',
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'model',
+          AGY_MOCK_CONFIG_ERROR_CODE: '-32603',
+          AGY_MOCK_CONFIG_ERROR_MESSAGE: 'Internal failure',
+        },
+      },
+    )
+    await waitFor(() => internal.events.some(settled))
+    const internalError = internal.events.find(
+      (event) => event.type === 'error',
+    )
+    expect(internalError).toMatchObject({
+      code: 'ACP_RPC_ERROR',
+      recoverable: false,
+    })
+    expect((internalError as { message: string }).message).toContain(
+      'Internal failure',
+    )
+  })
+
+  it('does not hang or rewrite errors when the child exits during mode setup', async () => {
+    const { events } = await collect(
+      'hello',
+      { securityMode: 'read-only' },
+      {
+        model: 'agy-pro',
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'mode',
+          AGY_MOCK_EXIT_ON_CONFIG: '1',
+        },
+      },
+    )
+    await waitFor(() => events.some(settled))
+    const errors = events.filter(
+      (event): event is Extract<NormalizedEvent, { type: 'error' }> =>
+        event.type === 'error',
+    )
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatchObject({
+      code: 'ACP_EXIT_1',
+      recoverable: false,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      errors.some(
+        (event) =>
+          event.code === 'ANTIGRAVITY_MODEL_INVALID' ||
+          event.code === 'ANTIGRAVITY_OPTION_UNSUPPORTED',
+      ),
+    ).toBe(false)
+
+    const modelCrash = await collect(
+      'hello',
+      { securityMode: 'auto' },
+      {
+        model: 'agy-pro',
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'model',
+          AGY_MOCK_EXIT_ON_CONFIG: '1',
+        },
+      },
+    )
+    await waitFor(() => modelCrash.events.some(settled))
+    expect(
+      modelCrash.events.find((event) => event.type === 'error'),
+    ).toMatchObject({
+      code: 'ACP_EXIT_1',
+      recoverable: false,
+    })
+  })
+
+  it('rethrows -32000 mode configuration errors instead of swallowing them', async () => {
+    const { events } = await collect(
+      'hello',
+      { securityMode: 'read-only' },
+      {
+        env: {
+          AGY_MOCK_CONFIG_TARGET: 'mode',
+          AGY_MOCK_CONFIG_ERROR_CODE: '-32000',
+          AGY_MOCK_CONFIG_ERROR_MESSAGE: 'Authentication required',
+        },
+      },
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'ANTIGRAVITY_AUTH_REQUIRED',
+      recoverable: true,
+    })
+  })
+
   it('fails clearly on rejected model and unsupported or rejected effort', async () => {
     const badModel = await collect(
       'hello',
@@ -919,9 +1179,11 @@ describe('AntigravityDriver model, effort, session and errors', () => {
       (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
         event.type === 'progress',
     )
-    expect(progress).toHaveLength(4)
+    expect(progress).toHaveLength(6)
     expect(progress.map((event) => [event.toolName, event.summary])).toEqual([
-      ['execute', 'execute: git status --short'],
+      ['execute', 'git status --short'],
+      ['execute', 'pwd'],
+      ['execute', 'execute: git diff --stat'],
       ['read', 'read: /repo/src/index.ts'],
       ['read', 'read: src/target.ts'],
       ['search', 'search: TODO'],
@@ -974,6 +1236,44 @@ describe('AntigravityDriver model, effort, session and errors', () => {
     expect(executorMessage).toContain('agent executor error')
     expect(executorMessage).not.toContain('stackFrame')
     expect(executorMessage).not.toContain('secret-json')
+  })
+
+  it('classifies every standalone provider error notice shape', () => {
+    const notices = [
+      '⚠ agent executor error: boom',
+      '⚠ failed to construct executor: missing model',
+      '⚠ INTERNAL (code 13): oops',
+      '⚠ INTERNAL (code 13)',
+      '⚠ UNAVAILABLE (code 14) try again',
+      '⚠ There was a network issue connecting to the server, please try again.',
+    ]
+    for (const notice of notices) {
+      expect(classifyAntigravityNotice(notice)).toMatchObject({
+        code: 'ANTIGRAVITY_PROVIDER_ERROR',
+        recoverable: true,
+      })
+    }
+    expect(classifyAntigravityNotice('⚠ INTERNAL (code 13)x')).toBeNull()
+    const withJson = classifyAntigravityNotice(
+      '⚠ failed to construct executor: {"stack":"secret-value"}',
+    )
+    expect(withJson).toMatchObject({ code: 'ANTIGRAVITY_PROVIDER_ERROR' })
+    expect(withJson?.message).not.toContain('secret-value')
+    expect(withJson?.message).not.toContain('{')
+    expect(
+      classifyAntigravityNotice('⚠ MODEL_PLACEHOLDER_gemini_model'),
+    ).toMatchObject({
+      code: 'ANTIGRAVITY_MODEL_INVALID',
+      recoverable: true,
+    })
+    expect(
+      classifyAntigravityRpcError({
+        message: 'MODEL_PLACEHOLDER_gemini_model',
+      }),
+    ).toMatchObject({
+      code: 'ANTIGRAVITY_MODEL_INVALID',
+      recoverable: true,
+    })
   })
 
   it('does not misclassify normal multi-paragraph prose quoting a warning', async () => {

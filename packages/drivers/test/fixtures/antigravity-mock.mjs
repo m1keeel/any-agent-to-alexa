@@ -28,9 +28,21 @@ if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== 'true') {
 }
 
 if (argv.includes('--version')) {
-  const version = process.env.AGY_MOCK_VERSION ?? '1.5.32'
-  process.stdout.write(`agy ${version}\n`)
-  process.exit(0)
+  if (process.env.AGY_MOCK_VERSION_HANG === '1') {
+    setInterval(() => undefined, 1000)
+    await new Promise(() => undefined)
+  } else if (process.env.AGY_MOCK_VERSION_EXIT_CODE !== undefined) {
+    process.stderr.write(
+      process.env.AGY_MOCK_VERSION_ERROR ?? 'agy version detection failed\n',
+    )
+    process.exit(
+      Number.parseInt(process.env.AGY_MOCK_VERSION_EXIT_CODE, 10) || 1,
+    )
+  } else {
+    const version = process.env.AGY_MOCK_VERSION ?? '1.5.32'
+    process.stdout.write(`agy ${version}\n`)
+    process.exit(0)
+  }
 }
 
 if (!argv.includes('acp')) {
@@ -41,6 +53,7 @@ if (!argv.includes('acp')) {
 const initMode = process.env.AGY_MOCK_INIT_MODE ?? 'valid'
 const modeStyle = process.env.AGY_MOCK_MODE_STYLE ?? 'configOptions'
 const modelStyle = process.env.AGY_MOCK_MODEL_STYLE ?? 'configOptions'
+const groupedOptions = process.env.AGY_MOCK_GROUPED_OPTIONS === '1'
 let currentMode = process.env.AGY_MOCK_INITIAL_MODE ?? 'default'
 let activeModel = 'default-model'
 let activeSessionId = 'agy-session-1'
@@ -51,6 +64,10 @@ function thoughtLevelsFor(model) {
   return model === 'agy-pro' ? ['low', 'high', 'xhigh'] : ['low']
 }
 
+function optionList(options) {
+  return groupedOptions ? [{ group: 'options', options }] : options
+}
+
 function configOptions() {
   const options = []
   if (modeStyle !== 'modes') {
@@ -58,7 +75,7 @@ function configOptions() {
       id: 'mode',
       category: 'mode',
       currentValue: currentMode,
-      options: [{ value: 'plan' }, { value: 'default' }],
+      options: optionList([{ value: 'plan' }, { value: 'default' }]),
     })
   }
   if (modelStyle !== 'models') {
@@ -66,14 +83,16 @@ function configOptions() {
       id: 'model',
       category: 'model',
       currentValue: activeModel,
-      options: [{ value: 'default-model' }, { value: 'agy-pro' }],
+      options: optionList([{ value: 'default-model' }, { value: 'agy-pro' }]),
     })
   }
   options.push({
     id: 'thought_level',
     category: 'thought_level',
     currentValue: 'low',
-    options: thoughtLevelsFor(activeModel).map((value) => ({ value })),
+    options: optionList(
+      thoughtLevelsFor(activeModel).map((value) => ({ value })),
+    ),
   })
   return options
 }
@@ -241,6 +260,20 @@ lines.on('line', async (line) => {
   if (message.method === 'session/set_config_option') {
     const configId = message.params?.configId
     const value = message.params?.value
+    const target = process.env.AGY_MOCK_CONFIG_TARGET
+    const affectsTarget =
+      target === undefined || target === '*' || target === configId
+    if (affectsTarget && process.env.AGY_MOCK_EXIT_ON_CONFIG === '1') {
+      process.exit(1)
+    }
+    if (affectsTarget && process.env.AGY_MOCK_CONFIG_ERROR_CODE !== undefined) {
+      respondError(
+        message.id,
+        Number.parseInt(process.env.AGY_MOCK_CONFIG_ERROR_CODE, 10),
+        process.env.AGY_MOCK_CONFIG_ERROR_MESSAGE ?? 'config option error',
+      )
+      return
+    }
     if (configId === 'mode') {
       if (value === 'plan' || value === 'default') {
         currentMode = value
@@ -395,9 +428,24 @@ lines.on('line', async (line) => {
       update({
         sessionUpdate: 'tool_call',
         toolCallId: 'p-exec',
+        title: 'git status --short',
         kind: 'execute',
         status: 'in_progress',
         rawInput: { CommandLine: 'git status --short' },
+      })
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'p-pwd',
+        title: 'pwd',
+        kind: 'execute',
+        status: 'in_progress',
+      })
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'p-exec-raw',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { CommandLine: 'git diff --stat' },
       })
       update({
         sessionUpdate: 'tool_call',

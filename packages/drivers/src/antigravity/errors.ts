@@ -52,7 +52,7 @@ const MODEL_INVALID_PATTERNS = [
 const PROVIDER_ERROR_PATTERNS = [
   /^agent executor error\s*:/i,
   /^failed to construct executor\s*:/i,
-  /^[A-Z][A-Z0-9_]{2,}\s*\(code\s+-?\d+\)\b/,
+  /^[A-Z][A-Z0-9_]{2,}\s*\(code\s+-?\d+\)(?=$|[^\w])/,
   /^There was a network issue connecting to the server, please try again\b/i,
 ]
 

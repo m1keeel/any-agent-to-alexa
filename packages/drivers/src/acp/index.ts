@@ -49,6 +49,8 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
     sessionMode: z.string().min(1).optional(),
     model: z.string().min(1).optional(),
     effort: z.string().min(1).optional(),
+    /** Internal dialect flag set by AntigravityDriver so its errors stay scoped. */
+    antigravityDialect: z.boolean().optional(),
     /**
      * When true, write/execute permission requests received while running in
      * `confirm-write` are held for a mid-run verbal PIN instead of being
@@ -240,10 +242,12 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
 
   const normalizedTitle =
     rawTitle !== undefined ? normalizeAcpToolTitle(rawTitle) : undefined
+  const hasColonToolPrefix =
+    rawTitle !== undefined &&
+    normalizedTitle?.toolName !== undefined &&
+    rawTitle.trim().startsWith(`${normalizedTitle.toolName}:`)
   let toolName =
-    kind === 'execute' &&
-    rawName === undefined &&
-    normalizedTitle?.toolName === undefined
+    kind === 'execute' && rawName === undefined && !hasColonToolPrefix
       ? 'execute'
       : (normalizedTitle?.toolName ?? rawName ?? kind)
   if (
@@ -387,27 +391,37 @@ function parseAcpConfigOptions(
     const category = firstNonEmptyString(record['category'])
     const currentValue = firstNonEmptyString(record['currentValue'])
     const advertised: Array<{ value: string; id?: string }> = []
+    const pushAdvertisedOption = (rawOption: unknown): void => {
+      if (typeof rawOption === 'string') {
+        if (rawOption.trim() !== '') {
+          advertised.push({ value: rawOption.trim() })
+        }
+        return
+      }
+      const option = asRecord(rawOption)
+      if (option === null) {
+        return
+      }
+      const optionId = firstNonEmptyString(option['id'])
+      const value = firstNonEmptyString(option['value']) ?? optionId
+      if (value === undefined) {
+        return
+      }
+      advertised.push({
+        value,
+        ...(optionId !== undefined ? { id: optionId } : {}),
+      })
+    }
     if (Array.isArray(record['options'])) {
       for (const rawOption of record['options']) {
-        if (typeof rawOption === 'string') {
-          if (rawOption.trim() !== '') {
-            advertised.push({ value: rawOption.trim() })
+        const optionRecord = asRecord(rawOption)
+        if (optionRecord !== null && Array.isArray(optionRecord['options'])) {
+          for (const groupedOption of optionRecord['options']) {
+            pushAdvertisedOption(groupedOption)
           }
           continue
         }
-        const option = asRecord(rawOption)
-        if (option === null) {
-          continue
-        }
-        const optionId = firstNonEmptyString(option['id'])
-        const value = firstNonEmptyString(option['value']) ?? optionId
-        if (value === undefined) {
-          continue
-        }
-        advertised.push({
-          value,
-          ...(optionId !== undefined ? { id: optionId } : {}),
-        })
+        pushAdvertisedOption(rawOption)
       }
     }
     options.push({
@@ -579,6 +593,7 @@ export class AcpDriver implements AgentDriver {
     let stderr = ''
     let sessionId: string | undefined
     let sessionResult: JsonRpcRecord | null = null
+    let antigravitySession = config.antigravityDialect === true
     let accumulatedText = ''
     /** Turn boundary: `session/load` replay is ignored until the prompt starts. */
     let promptStarted = false
@@ -638,6 +653,19 @@ export class AcpDriver implements AgentDriver {
       params: unknown,
       timeoutMs?: number,
     ): Promise<unknown> => {
+      if (
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        child.stdin === null ||
+        child.stdin.destroyed
+      ) {
+        return Promise.reject(
+          new DriverError(
+            'ACP_PROCESS_EXITED',
+            `ACP process is not available for "${method}"`,
+          ),
+        )
+      }
       const id = nextRequestId
       nextRequestId += 1
       return new Promise<unknown>((resolveRequest, rejectRequest) => {
@@ -1024,6 +1052,81 @@ export class AcpDriver implements AgentDriver {
       rejectAllPending(`ACP process exited with code ${String(code)}`)
     })
 
+    const isPreservedSessionConfigError = (error: unknown): boolean => {
+      if (!(error instanceof AcpRequestError)) {
+        return true
+      }
+      if (error.rpcCode === -32000) {
+        return true
+      }
+      const classification = classifyAntigravityRpcError({
+        rpcCode: error.rpcCode,
+        message: error.message,
+        data: error.data,
+      })
+      return (
+        classification !== null &&
+        classification.code !== 'ANTIGRAVITY_MODEL_INVALID'
+      )
+    }
+
+    const isSessionConfigRejection = (error: AcpRequestError): boolean => {
+      if (error.rpcCode === -32602) {
+        return true
+      }
+      const classification = classifyAntigravityRpcError({
+        rpcCode: error.rpcCode,
+        message: error.message,
+        data: error.data,
+      })
+      if (classification?.code === 'ANTIGRAVITY_MODEL_INVALID') {
+        return true
+      }
+      return (
+        /\b(?:unknown|invalid|unsupported|not found|missing)\b/i.test(
+          error.message,
+        ) &&
+        /\b(?:model|effort|option|level|thought_level|reasoning_effort)\b/i.test(
+          error.message,
+        )
+      )
+    }
+
+    const modelInvalidError = (model: string): DriverError =>
+      antigravitySession
+        ? new DriverError(
+            'ANTIGRAVITY_MODEL_INVALID',
+            "Antigravity rejected the configured model. Run 'agy models' on the bridge host to list valid models.",
+          )
+        : new DriverError(
+            'ACP_MODEL_INVALID',
+            `The ACP agent rejected the configured model "${model}".`,
+          )
+
+    const optionUnsupportedError = (
+      effort: string,
+      reason: 'missing' | 'invalid' | 'rejected',
+    ): DriverError => {
+      if (antigravitySession) {
+        return new DriverError(
+          'ANTIGRAVITY_OPTION_UNSUPPORTED',
+          reason === 'invalid'
+            ? `Antigravity does not support effort level "${effort}" for the active model.`
+            : reason === 'rejected'
+              ? `Antigravity rejected effort level "${effort}" for the active model.`
+              : `Antigravity does not support the effort option "${effort}" for the active model.`,
+        )
+      }
+      return new DriverError(
+        'ACP_OPTION_UNSUPPORTED',
+        reason === 'invalid'
+          ? `The ACP agent does not support effort level "${effort}" for the active model.`
+          : reason === 'rejected'
+            ? `The ACP agent rejected effort level "${effort}" for the active model.`
+            : `The ACP agent does not support the effort option "${effort}" for the active model.`,
+      )
+    }
+
     const applySessionConfiguration = async (): Promise<void> => {
       if (
         settled ||
@@ -1064,8 +1167,17 @@ export class AcpDriver implements AgentDriver {
                     configOptions: result['configOptions'],
                   }
                 }
-              } catch {
+              } catch (error) {
+                if (
+                  !(error instanceof AcpRequestError) ||
+                  error.rpcCode === -32000
+                ) {
+                  throw error
+                }
                 // Mode selection is best-effort; the hard read-only guard still protects the workspace.
+              }
+              if (settled || cancelled) {
+                return
               }
             }
           }
@@ -1093,14 +1205,26 @@ export class AcpDriver implements AgentDriver {
                   configOptions: result['configOptions'],
                 }
               }
-            } catch {
+            } catch (error) {
+              if (
+                !(error instanceof AcpRequestError) ||
+                error.rpcCode === -32000
+              ) {
+                throw error
+              }
               // Mode selection is best-effort; the hard read-only guard still protects the workspace.
             }
           }
         }
+        if (settled || cancelled) {
+          return
+        }
       }
 
       if (config.model !== undefined) {
+        if (settled || cancelled) {
+          return
+        }
         const wantedModel = config.model
         const modelOption = parseAcpConfigOptions(sessionResult).find(
           (option) => option.category === 'model' || option.id === 'model',
@@ -1154,17 +1278,24 @@ export class AcpDriver implements AgentDriver {
             }
           }
         } catch (error) {
-          if (error instanceof AcpRequestError && error.rpcCode === -32000) {
+          if (
+            !(error instanceof AcpRequestError) ||
+            isPreservedSessionConfigError(error) ||
+            !isSessionConfigRejection(error)
+          ) {
             throw error
           }
-          throw new DriverError(
-            'ANTIGRAVITY_MODEL_INVALID',
-            "Antigravity rejected the configured model. Run 'agy models' on the bridge host to list valid models.",
-          )
+          throw modelInvalidError(wantedModel)
+        }
+        if (settled || cancelled) {
+          return
         }
       }
 
       if (config.effort !== undefined) {
+        if (settled || cancelled) {
+          return
+        }
         const wantedEffort = config.effort
         const effortOption = parseAcpConfigOptions(sessionResult).find(
           (option) =>
@@ -1174,10 +1305,7 @@ export class AcpDriver implements AgentDriver {
             option.id === 'effort',
         )
         if (effortOption === undefined) {
-          throw new DriverError(
-            'ANTIGRAVITY_OPTION_UNSUPPORTED',
-            `Antigravity does not support the effort option "${wantedEffort}" for the active model.`,
-          )
+          throw optionUnsupportedError(wantedEffort, 'missing')
         }
         let value = wantedEffort
         if (effortOption.advertised.length > 0) {
@@ -1188,10 +1316,7 @@ export class AcpDriver implements AgentDriver {
               (option.id !== undefined && option.id.toLowerCase() === lowered),
           )
           if (match === undefined) {
-            throw new DriverError(
-              'ANTIGRAVITY_OPTION_UNSUPPORTED',
-              `Antigravity does not support effort level "${wantedEffort}" for the active model.`,
-            )
+            throw optionUnsupportedError(wantedEffort, 'invalid')
           }
           value = match.value
         }
@@ -1210,13 +1335,14 @@ export class AcpDriver implements AgentDriver {
             }
           }
         } catch (error) {
-          if (error instanceof AcpRequestError && error.rpcCode === -32000) {
+          if (
+            !(error instanceof AcpRequestError) ||
+            isPreservedSessionConfigError(error) ||
+            !isSessionConfigRejection(error)
+          ) {
             throw error
           }
-          throw new DriverError(
-            'ANTIGRAVITY_OPTION_UNSUPPORTED',
-            `Antigravity rejected effort level "${wantedEffort}" for the active model.`,
-          )
+          throw optionUnsupportedError(wantedEffort, 'rejected')
         }
       }
     }
@@ -1234,6 +1360,10 @@ export class AcpDriver implements AgentDriver {
             config.initTimeoutMs,
           ),
         )
+        const initAgentInfo = asRecord(initResult?.['agentInfo'])
+        if (initAgentInfo?.['name'] === 'Antigravity ACP Server') {
+          antigravitySession = true
+        }
         const capabilities = asRecord(initResult?.['agentCapabilities'])
         const sessionCapabilities = asRecord(
           capabilities?.['sessionCapabilities'],
@@ -1353,21 +1483,6 @@ export class AcpDriver implements AgentDriver {
           return
         }
         if (stopReason === 'error') {
-          const antigravityFailure =
-            classifyAntigravityNotice(accumulatedText) ??
-            classifyAntigravityRpcError({
-              message: JSON.stringify(promptResult ?? {}),
-            })
-          if (antigravityFailure !== null) {
-            emitOnce({
-              type: 'error',
-              code: antigravityFailure.code,
-              message: antigravityFailure.message,
-              recoverable: antigravityFailure.recoverable,
-            })
-            settled = true
-            return
-          }
           const providerFailure = classifyOpenCodeProviderFailure(
             new Error(JSON.stringify(promptResult ?? {})),
           )
@@ -1381,6 +1496,23 @@ export class AcpDriver implements AgentDriver {
             settled = true
             return
           }
+          if (antigravitySession) {
+            const antigravityFailure =
+              classifyAntigravityNotice(accumulatedText) ??
+              classifyAntigravityRpcError({
+                message: JSON.stringify(promptResult ?? {}),
+              })
+            if (antigravityFailure !== null) {
+              emitOnce({
+                type: 'error',
+                code: antigravityFailure.code,
+                message: antigravityFailure.message,
+                recoverable: antigravityFailure.recoverable,
+              })
+              settled = true
+              return
+            }
+          }
         }
 
         if (stopReason === 'cancelled') {
@@ -1392,7 +1524,9 @@ export class AcpDriver implements AgentDriver {
           })
           settled = true
         } else if (stopReason === 'end_turn') {
-          const antigravityFailure = classifyAntigravityNotice(accumulatedText)
+          const antigravityFailure = antigravitySession
+            ? classifyAntigravityNotice(accumulatedText)
+            : null
           if (antigravityFailure !== null) {
             emitOnce({
               type: 'error',
@@ -1426,20 +1560,30 @@ export class AcpDriver implements AgentDriver {
           const providerFailure = classifyOpenCodeProviderFailure(error)
           const errorMessage =
             error instanceof Error ? error.message : String(error)
-          const antigravityFailure =
+          let antigravityFailure: {
+            code: string
+            message: string
+            recoverable: boolean
+          } | null = null
+          if (
             error instanceof DriverError &&
-            error.code.startsWith('ANTIGRAVITY_')
-              ? {
-                  code: error.code,
-                  message: error.message,
-                  recoverable: true,
-                }
-              : classifyAntigravityRpcError({
-                  ...(error instanceof AcpRequestError
-                    ? { rpcCode: error.rpcCode, data: error.data }
-                    : {}),
-                  message: errorMessage,
-                })
+            (error.code === 'ACP_MODEL_INVALID' ||
+              error.code === 'ACP_OPTION_UNSUPPORTED' ||
+              (antigravitySession && error.code.startsWith('ANTIGRAVITY_')))
+          ) {
+            antigravityFailure = {
+              code: error.code,
+              message: error.message,
+              recoverable: true,
+            }
+          } else if (antigravitySession) {
+            antigravityFailure = classifyAntigravityRpcError({
+              ...(error instanceof AcpRequestError
+                ? { rpcCode: error.rpcCode, data: error.data }
+                : {}),
+              message: errorMessage,
+            })
+          }
           if (providerFailure !== null) {
             emitOnce({
               type: 'error',

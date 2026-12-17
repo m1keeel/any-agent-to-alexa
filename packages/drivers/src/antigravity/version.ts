@@ -31,6 +31,7 @@ export interface AntigravityVersionDetectionResult {
 export interface DetectAntigravityVersionOptions {
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
+  platform?: NodeJS.Platform
 }
 
 export function parseAntigravityVersion(
@@ -72,6 +73,24 @@ export function isSupportedAntigravityVersion(
   return compareAntigravityVersions(version, ANTIGRAVITY_MINIMUM_VERSION) >= 0
 }
 
+function readEnvValue(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[key]
+  if (direct !== undefined || platform !== 'win32') {
+    return direct
+  }
+  const target = key.toLowerCase()
+  for (const [candidateKey, value] of Object.entries(env)) {
+    if (candidateKey.toLowerCase() === target && value !== undefined) {
+      return value
+    }
+  }
+  return undefined
+}
+
 /**
  * Resolves the Antigravity executable from an explicit path or PATH first,
  * then standard install locations.
@@ -84,15 +103,20 @@ export function resolveAntigravityBinary(
 ): string {
   const lookupEnv: NodeJS.ProcessEnv =
     Object.keys(env).length === 0 ? process.env : { ...process.env, ...env }
-  if (isExecutableAvailable(configuredBinary, lookupEnv)) {
+  if (isExecutableAvailable(configuredBinary, lookupEnv, platform)) {
     return configuredBinary
   }
   const candidates =
     platform === 'win32'
       ? (() => {
+          const inheritedLocalAppData = readEnvValue(
+            lookupEnv,
+            'LOCALAPPDATA',
+            platform,
+          )
           const localAppData =
-            env['LOCALAPPDATA'] !== undefined && env['LOCALAPPDATA'] !== ''
-              ? env['LOCALAPPDATA']
+            inheritedLocalAppData !== undefined && inheritedLocalAppData !== ''
+              ? inheritedLocalAppData
               : join(homeDir, 'AppData', 'Local')
           return [
             join(localAppData, 'agy', 'bin', 'agy.exe'),
@@ -105,7 +129,7 @@ export function resolveAntigravityBinary(
           join(homeDir, '.gemini', 'bin', 'agy'),
         ]
   for (const candidate of candidates) {
-    if (isExecutableAvailable(candidate, lookupEnv)) {
+    if (isExecutableAvailable(candidate, lookupEnv, platform)) {
       return candidate
     }
   }
@@ -142,8 +166,9 @@ export async function detectAntigravityVersion(
   binary: string,
   options: DetectAntigravityVersionOptions = {},
 ): Promise<AntigravityVersionDetectionResult> {
-  const spawnEnv = buildAntigravityEnv(options.env)
-  if (!isExecutableAvailable(binary, spawnEnv)) {
+  const platform = options.platform ?? process.platform
+  const spawnEnv = buildAntigravityEnv(options.env, platform)
+  if (!isExecutableAvailable(binary, spawnEnv, platform)) {
     return {
       ok: false,
       code: 'ANTIGRAVITY_BINARY_NOT_FOUND',
