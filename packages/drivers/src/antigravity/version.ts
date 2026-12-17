@@ -2,7 +2,11 @@ import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DriverError } from '@any-agent-alexa/core'
-import { buildSpawnEnv, isExecutableAvailable } from '../shared/index.js'
+import {
+  buildSpawnEnv,
+  isExecutableAvailable,
+  readEnvValue,
+} from '../shared/index.js'
 
 export interface AntigravityVersion {
   major: number
@@ -71,24 +75,6 @@ export function isSupportedAntigravityVersion(
   version: AntigravityVersion,
 ): boolean {
   return compareAntigravityVersions(version, ANTIGRAVITY_MINIMUM_VERSION) >= 0
-}
-
-function readEnvValue(
-  env: NodeJS.ProcessEnv,
-  key: string,
-  platform: NodeJS.Platform,
-): string | undefined {
-  const direct = env[key]
-  if (direct !== undefined || platform !== 'win32') {
-    return direct
-  }
-  const target = key.toLowerCase()
-  for (const [candidateKey, value] of Object.entries(env)) {
-    if (candidateKey.toLowerCase() === target && value !== undefined) {
-      return value
-    }
-  }
-  return undefined
 }
 
 /**

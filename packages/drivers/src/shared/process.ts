@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { DriverError } from '@any-agent-alexa/core'
 
@@ -57,7 +57,7 @@ export function buildSpawnEnv(
   return { ...env, ...(configured ?? {}) }
 }
 
-function readEnvValue(
+export function readEnvValue(
   env: NodeJS.ProcessEnv,
   key: string,
   platform: NodeJS.Platform,
@@ -99,13 +99,16 @@ export function isExecutableAvailable(
     candidates.push(command)
   } else {
     const pathValue = readEnvValue(env, 'PATH', platform) ?? ''
-    const pathDelimiter = platform === 'win32' ? ';' : delimiter
+    const pathDelimiter = platform === 'win32' ? ';' : ':'
+    const commandHasExtension = /\.[^./\\]+$/.test(command)
     for (const directory of pathValue.split(pathDelimiter)) {
       if (directory === '') {
         continue
       }
       const candidate = join(directory, command)
-      candidates.push(candidate)
+      if (platform !== 'win32' || commandHasExtension) {
+        candidates.push(candidate)
+      }
       if (platform === 'win32') {
         for (const extension of windowsExecutableExtensions(env)) {
           for (const variant of new Set([
