@@ -6,6 +6,10 @@ import {
 import type { ZodType } from 'zod'
 import { AcpConfigSchema, AcpDriver } from './acp/index.js'
 import {
+  AntigravityConfigSchema,
+  AntigravityDriver,
+} from './antigravity/index.js'
+import {
   ClaudeCodeConfigSchema,
   ClaudeCodeDriver,
 } from './claude-code/index.js'
@@ -25,6 +29,7 @@ export const DRIVER_KINDS = [
   'generic-cli',
   'codex',
   'hermes',
+  'antigravity',
   'http-agent',
 ] as const
 export type DriverKind = (typeof DRIVER_KINDS)[number]
@@ -36,6 +41,7 @@ const CONFIG_SCHEMAS: Record<DriverKind, ZodType> = {
   'generic-cli': GenericCliConfigSchema,
   codex: CodexConfigSchema,
   hermes: HermesConfigSchema,
+  antigravity: AntigravityConfigSchema,
   'http-agent': HttpAgentConfigSchema,
 }
 
@@ -53,6 +59,7 @@ export class DriverRegistry implements DriverRegistryPort {
     this.register(new GenericCliDriver())
     this.register(new CodexDriver())
     this.register(new HermesDriver())
+    this.register(new AntigravityDriver())
     this.register(new HttpAgentDriver())
   }
 

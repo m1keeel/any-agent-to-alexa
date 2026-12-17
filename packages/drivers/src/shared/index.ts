@@ -3,6 +3,7 @@ export {
   ensureWorkspaceDirectory,
   getJsonPath,
   isExecutableAvailable,
+  readEnvValue,
   tail,
   terminateChild,
   type TerminateOptions,

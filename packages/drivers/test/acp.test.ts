@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type {
@@ -5,11 +8,25 @@ import type {
   NormalizedEvent,
   RunInput,
 } from '@any-agent-alexa/core'
-import { AcpDriver } from '../src/index.js'
+import { AcpDriver, hasAcpCapability } from '../src/index.js'
 
 const fixture = fileURLToPath(
   new URL('./fixtures/acp-mock.mjs', import.meta.url),
 )
+const antigravityFixture = fileURLToPath(
+  new URL('./fixtures/antigravity-mock.mjs', import.meta.url),
+)
+
+function readLoggedRequests(logPath: string): Array<Record<string, unknown>> {
+  if (!existsSync(logPath)) {
+    return []
+  }
+  return readFileSync(logPath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((entry) => entry['event'] === 'request')
+}
 
 function input(prompt: string, overrides: Partial<RunInput> = {}): RunInput {
   return {
@@ -306,6 +323,185 @@ describe('AcpDriver', () => {
       expect(events).toEqual([])
     },
   )
+
+  it('treats object-shaped capabilities as enabled and resumes with resume: {}', async () => {
+    expect(hasAcpCapability({})).toBe(true)
+    expect(hasAcpCapability({ load: {} })).toBe(true)
+    expect(hasAcpCapability(true)).toBe(true)
+    expect(hasAcpCapability(false)).toBe(false)
+    expect(hasAcpCapability([])).toBe(false)
+    expect(hasAcpCapability(null)).toBe(false)
+
+    const driver = new AcpDriver()
+    const events: NormalizedEvent[] = []
+    await driver.startRun(
+      input('resume please', { externalSessionId: 'existing-session' }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        env: { ACP_MOCK_OBJECT_RESUME: '1' },
+      },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.some((event) => event.type === 'session_bound')).toBe(false)
+    expect(events.find((event) => event.type === 'completed')).toMatchObject({
+      rawText: 'Resumed session',
+    })
+  })
+
+  it('applies sessionMode, model and effort via set_config_option with refreshed options', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aaa-acp-config-'))
+    try {
+      const logPath = join(dir, 'agy.log')
+      const driver = new AcpDriver()
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('hello', { securityMode: 'auto' }),
+        {
+          command: antigravityFixture,
+          args: ['acp'],
+          initTimeoutMs: 3000,
+          sessionMode: 'plan',
+          model: 'agy-pro',
+          effort: 'high',
+          env: {
+            AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+            AGY_MOCK_LOG: logPath,
+          },
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() => events.some(settled))
+      expect(events.some((event) => event.type === 'error')).toBe(false)
+      expect(events.find((event) => event.type === 'completed')).toMatchObject({
+        rawText: 'Antigravity answer',
+      })
+      const params = readLoggedRequests(logPath)
+        .filter((entry) => entry['method'] === 'session/set_config_option')
+        .map((entry) => entry['params'])
+      expect(params).toContainEqual({
+        sessionId: 'agy-session-1',
+        configId: 'mode',
+        value: 'plan',
+      })
+      expect(params).toContainEqual({
+        sessionId: 'agy-session-1',
+        configId: 'model',
+        value: 'agy-pro',
+      })
+      expect(params).toContainEqual({
+        sessionId: 'agy-session-1',
+        configId: 'thought_level',
+        value: 'high',
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('applies sessionMode via set_mode when modes are advertised', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aaa-acp-mode-'))
+    try {
+      const logPath = join(dir, 'agy.log')
+      const driver = new AcpDriver()
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('hello', { securityMode: 'auto' }),
+        {
+          command: antigravityFixture,
+          args: ['acp'],
+          initTimeoutMs: 3000,
+          sessionMode: 'plan',
+          env: {
+            AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+            AGY_MOCK_LOG: logPath,
+            AGY_MOCK_MODE_STYLE: 'modes',
+          },
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() => events.some(settled))
+      expect(events.some((event) => event.type === 'error')).toBe(false)
+      expect(readLoggedRequests(logPath)).toContainEqual({
+        event: 'request',
+        method: 'session/set_mode',
+        params: { sessionId: 'agy-session-1', modeId: 'plan' },
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['rpc auth', 'Authentication required'],
+    ['rpc quota', 'Quota exceeded'],
+  ])(
+    'keeps generic ACP RPC errors scoped without Antigravity codes (%s)',
+    async (prompt, expectedMessage) => {
+      const driver = new AcpDriver()
+      const { events } = await collect(driver, prompt)
+      await waitFor(() => events.some(settled))
+      const error = events.find((event) => event.type === 'error')
+      expect(error).toMatchObject({
+        code: 'ACP_RPC_ERROR',
+        recoverable: false,
+      })
+      const message = (error as { message: string }).message
+      expect(message).toContain(expectedMessage)
+      expect(message).not.toContain('Antigravity')
+      expect(message).not.toContain('agy')
+    },
+  )
+
+  it('uses generic ACP model and option error codes for non-Antigravity sessions', async () => {
+    const modelEvents: NormalizedEvent[] = []
+    const modelDriver = new AcpDriver()
+    await modelDriver.startRun(
+      input('hello', { securityMode: 'auto' }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        model: 'bad-model',
+        env: {
+          ACP_MOCK_CONFIG_OPTIONS: '1',
+          ACP_MOCK_REJECT_MODEL: '1',
+        },
+      },
+      (event) => modelEvents.push(event),
+    )
+    await waitFor(() => modelEvents.some(settled))
+    const modelError = modelEvents.find((event) => event.type === 'error')
+    expect(modelError).toMatchObject({
+      code: 'ACP_MODEL_INVALID',
+      recoverable: true,
+    })
+    const modelMessage = (modelError as { message: string }).message
+    expect(modelMessage).not.toContain('Antigravity')
+    expect(modelMessage).not.toContain('agy')
+
+    const effortEvents: NormalizedEvent[] = []
+    const effortDriver = new AcpDriver()
+    await effortDriver.startRun(
+      input('hello', { securityMode: 'auto' }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        effort: 'xhigh',
+        env: { ACP_MOCK_CONFIG_OPTIONS: '1' },
+      },
+      (event) => effortEvents.push(event),
+    )
+    await waitFor(() => effortEvents.some(settled))
+    const effortError = effortEvents.find((event) => event.type === 'error')
+    expect(effortError).toMatchObject({
+      code: 'ACP_OPTION_UNSUPPORTED',
+      recoverable: true,
+    })
+    const effortMessage = (effortError as { message: string }).message
+    expect(effortMessage).not.toContain('Antigravity')
+    expect(effortMessage).not.toContain('agy')
+  })
 
   it('healthchecks executables and reports missing binaries', async () => {
     const driver = new AcpDriver()

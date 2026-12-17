@@ -188,11 +188,18 @@ async function promptAgentField(
     const current = fieldInitialValue(field, config)
     const selected = await prompt.select({
       message: field.label,
-      options: options.map((option) => ({ value: option, label: option })),
+      options: options.map((option) => ({
+        value: option,
+        label: option === '' ? '(CLI default)' : option,
+      })),
       ...(options.includes(current) ? { initialValue: current } : {}),
     })
     if (selected === null) {
       return false
+    }
+    if (selected === '') {
+      deleteKey(config, field.key)
+      return true
     }
     setNestedValue(config, field.key, selected)
     return true

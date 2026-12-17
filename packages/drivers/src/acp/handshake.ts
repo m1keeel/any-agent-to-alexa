@@ -14,6 +14,12 @@ export interface AcpHandshakeOptions {
 export interface AcpHandshakeResult {
   ok: boolean
   detail: string
+  protocolVersion?: number
+  agentInfo?: {
+    name?: string
+    version?: string
+  }
+  agentCapabilities?: Record<string, unknown>
 }
 
 type JsonRecord = Record<string, unknown>
@@ -133,7 +139,32 @@ export async function initializeAcp(
           })
           return
         }
-        finish({ ok: true, detail: 'ACP initialize handshake succeeded' })
+        const protocolVersion =
+          typeof result['protocolVersion'] === 'number'
+            ? result['protocolVersion']
+            : undefined
+        const rawAgentInfo = asRecord(result['agentInfo'])
+        const agentInfo =
+          rawAgentInfo !== null
+            ? {
+                ...(typeof rawAgentInfo['name'] === 'string'
+                  ? { name: rawAgentInfo['name'] }
+                  : {}),
+                ...(typeof rawAgentInfo['version'] === 'string'
+                  ? { version: rawAgentInfo['version'] }
+                  : {}),
+              }
+            : undefined
+        const agentCapabilities = asRecord(result['agentCapabilities'])
+        finish({
+          ok: true,
+          detail: 'ACP initialize handshake succeeded',
+          ...(protocolVersion !== undefined ? { protocolVersion } : {}),
+          ...(agentInfo !== undefined ? { agentInfo } : {}),
+          ...(agentCapabilities !== null
+            ? { agentCapabilities: agentCapabilities }
+            : {}),
+        })
       })
     }
 

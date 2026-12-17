@@ -14,6 +14,7 @@ import {
 } from '@any-agent-alexa/alexa-skill'
 import {
   createDefaultRegistry,
+  inspectAntigravityConfig,
   inspectHermesConfig,
   inspectOpenCodeConfig,
 } from '@any-agent-alexa/drivers'
@@ -425,20 +426,44 @@ async function checkDrivers(config: BridgeConfig): Promise<DoctorCheck[]> {
         continue
       }
 
+      const antigravityInspection =
+        agent.driver === 'antigravity'
+          ? await inspectAntigravityConfig(agent.driverConfig)
+          : null
+      if (antigravityInspection !== null && !antigravityInspection.ok) {
+        checks.push({
+          name,
+          status: 'fail',
+          detail: `${
+            antigravityInspection.code ?? 'ANTIGRAVITY_INSPECTION_FAILED'
+          }: ${
+            antigravityInspection.message ?? 'Antigravity inspection failed'
+          }`,
+        })
+        continue
+      }
+
       const result = await driver.healthcheck(agent.driverConfig)
       const selectionDetail =
         openCodeInspection !== null && openCodeInspection.ok
           ? `binary=${openCodeInspection.binary}, version=${openCodeInspection.version}, transport=${openCodeInspection.transport}; `
           : hermesInspection !== null && hermesInspection.ok
             ? `binary=${hermesInspection.binary}, version=${hermesInspection.version ?? 'http'}, transport=${hermesInspection.transport}; `
-            : ''
+            : antigravityInspection !== null && antigravityInspection.ok
+              ? `binary=${antigravityInspection.binary}, version=${antigravityInspection.version ?? 'unknown'}, transport=${antigravityInspection.transport}; `
+              : ''
       const openCodeMidRunPinWarning =
         result.ok &&
         openCodeInspection !== null &&
         openCodeInspection.ok &&
         openCodeInspection.transport === 'acp' &&
         agent.driverConfig['requireMidRunPin'] === true
-      const detail = `${selectionDetail}${result.detail ?? (result.ok ? 'healthy' : 'unhealthy')}`
+      const healthDetail =
+        result.detail ?? (result.ok ? 'healthy' : 'unhealthy')
+      const detail =
+        selectionDetail !== '' && !healthDetail.startsWith('binary=')
+          ? `${selectionDetail}${healthDetail}`
+          : healthDetail
       checks.push({
         name,
         status: result.ok

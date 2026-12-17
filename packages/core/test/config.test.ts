@@ -222,6 +222,19 @@ describe('BridgeConfigSchema', () => {
     expect(speechLanguage('es-AR')).toBe('es-ES')
   })
 
+  it('accepts antigravity as a first-class driver kind', () => {
+    const input = baseConfigInput()
+    ;(input['agents'] as Record<string, Record<string, unknown>>)['agy'] = {
+      driver: 'antigravity',
+      displayName: 'Antigravity',
+      aliases: ['antigravity', 'agy'],
+      enabled: true,
+      driverConfig: { agyBinary: 'agy', sandbox: false, model: 'agy-pro' },
+    }
+    const parsed = parseConfig(input, {})
+    expect(parsed.agents['agy']?.driver).toBe('antigravity')
+  })
+
   it('rejects unknown driver kinds', () => {
     const input = baseConfigInput()
     ;(input['agents'] as Record<string, Record<string, unknown>>)['future'] = {

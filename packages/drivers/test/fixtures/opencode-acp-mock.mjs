@@ -142,6 +142,14 @@ lines.on('line', async (line) => {
     if (text.includes('hang')) {
       return
     }
+    if (text.includes('stopreason quota')) {
+      respond(message.id, {
+        stopReason: 'error',
+        error: { errorName: 'provider.quota', message: 'Quota exceeded' },
+      })
+      pendingPromptId = null
+      return
+    }
     if (text.includes('quota')) {
       respondError(message.id, -32603, 'provider.rate-limit', {
         service: 'session',

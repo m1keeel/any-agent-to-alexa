@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
@@ -49,6 +49,17 @@ describe('AATA CLI program', () => {
       'remove',
       'default',
     ])
+    for (const name of ['add', 'configure']) {
+      const command = agents?.commands.find((entry) => entry.name() === name)
+      expect(command?.options.map((option) => option.long)).toEqual(
+        expect.arrayContaining([
+          '--agy-binary',
+          '--effort',
+          '--sandbox',
+          '--no-sandbox',
+        ]),
+      )
+    }
     const setup = program.commands.find((command) => command.name() === 'setup')
     expect(setup?.options.map((option) => option.long)).toEqual(
       expect.arrayContaining([
@@ -224,6 +235,55 @@ describe('AATA CLI program', () => {
       expect(result.status).toBe('error')
       expect(result.error.code).toBe('ECHO_SETUP_INTERACTIVE_REQUIRED')
       expect(result.error.message).toContain('TTY')
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+    }
+  })
+
+  it('parses --no-sandbox and --effort for agents configure', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      agents: Record<string, unknown>
+    }
+    raw.agents['antigravity'] = {
+      driver: 'antigravity',
+      displayName: 'Antigravity',
+      aliases: ['antigravity', 'agy'],
+      enabled: true,
+      driverConfig: { agyBinary: 'agy', sandbox: true, effort: 'low' },
+    }
+    writeFileSync(configPath, `${JSON.stringify(raw, null, 2)}\n`)
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation(() => true)
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        'agents',
+        'configure',
+        'antigravity',
+        '--config',
+        configPath,
+        '--no-sandbox',
+        '--effort',
+        'xhigh',
+        '--yes',
+        '--json',
+      ])
+      expect(code).toBe(0)
+      const configured = JSON.parse(readFileSync(configPath, 'utf8')) as {
+        agents: {
+          antigravity: { driverConfig: Record<string, unknown> }
+        }
+      }
+      expect(configured.agents.antigravity.driverConfig).toMatchObject({
+        sandbox: false,
+        effort: 'xhigh',
+      })
     } finally {
       process.exitCode = previousExitCode
       writeSpy.mockRestore()

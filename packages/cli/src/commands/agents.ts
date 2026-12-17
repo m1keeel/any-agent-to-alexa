@@ -44,6 +44,9 @@ export interface AgentCommandOptions extends CommandOptions {
   opencodeVersion?: string
   transport?: string
   hermesBinary?: string
+  agyBinary?: string
+  effort?: string
+  sandbox?: boolean
   httpMode?: string
   bearerTokenEnv?: string
   bearerToken?: string
@@ -149,6 +152,17 @@ function applyDriverFlags(
       setIfPresent(config, 'profile', options.profile)
       if (options.baseUrl !== undefined && options.baseUrl.trim() !== '') {
         setNestedValue(config, 'http.baseUrl', options.baseUrl.trim())
+      }
+      break
+    case 'antigravity':
+      setIfPresent(config, 'agyBinary', options.agyBinary)
+      setIfPresent(config, 'model', options.model)
+      setIfPresent(config, 'effort', options.effort)
+      if (options.sandbox !== undefined) {
+        config['sandbox'] = options.sandbox
+      }
+      if (options.env !== undefined && options.env.length > 0) {
+        config['env'] = parseEnv(options.env)
       }
       break
     case 'http-agent':

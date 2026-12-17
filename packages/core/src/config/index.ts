@@ -44,6 +44,7 @@ export const DriverKindSchema = z.enum([
   'generic-cli',
   'codex',
   'hermes',
+  'antigravity',
   'http-agent',
 ])
 

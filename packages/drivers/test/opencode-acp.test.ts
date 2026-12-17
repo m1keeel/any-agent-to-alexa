@@ -273,6 +273,15 @@ describe('OpenCode 2.x over ACP', () => {
     })
   })
 
+  it('prioritizes OpenCode provider classifications for stopReason error payloads', async () => {
+    const { events } = await collect('stopreason quota')
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'OPENCODE_PROVIDER_LIMIT',
+      recoverable: true,
+    })
+  })
+
   it('maps free-model refusals to an actionable paid-model error', async () => {
     const { events } = await collect('free model please')
     await waitFor(() => events.some(settled))

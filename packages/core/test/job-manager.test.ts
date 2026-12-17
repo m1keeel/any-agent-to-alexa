@@ -4,6 +4,7 @@ import {
   DriverError,
   JobManager,
   SqliteStore,
+  message,
   type AgentDriver,
   type BridgeConfig,
   type JobRecord,
@@ -384,6 +385,53 @@ describe('JobManager', () => {
     expect(job?.errorCode).toBe('JOB_TIMEOUT')
     expect(cancelCalls).toBeGreaterThan(0)
   })
+
+  it.each([
+    ['ANTIGRAVITY_BINARY_NOT_FOUND', 'antigravityBinaryNotFound'],
+    [
+      'ANTIGRAVITY_VERSION_DETECTION_FAILED',
+      'antigravityVersionDetectionFailed',
+    ],
+    ['ANTIGRAVITY_VERSION_UNSUPPORTED', 'antigravityVersionUnsupported'],
+    ['ANTIGRAVITY_CONFIG_INVALID', 'antigravityConfigInvalid'],
+    ['ANTIGRAVITY_AUTH_REQUIRED', 'antigravityAuthRequired'],
+    ['ANTIGRAVITY_QUOTA_EXCEEDED', 'antigravityQuotaExceeded'],
+    ['ANTIGRAVITY_VERIFICATION_REQUIRED', 'antigravityVerificationRequired'],
+    ['ANTIGRAVITY_MODEL_INVALID', 'antigravityModelInvalid'],
+    ['ANTIGRAVITY_OPTION_UNSUPPORTED', 'antigravityOptionUnsupported'],
+    ['ANTIGRAVITY_PROVIDER_ERROR', 'antigravityProviderError'],
+    ['ACP_MODEL_INVALID', 'acpModelInvalid'],
+    ['ACP_OPTION_UNSUPPORTED', 'acpOptionUnsupported'],
+  ] as const)(
+    'speaks localized speech for %s in English and Spanish',
+    async (code, key) => {
+      for (const locale of ['en-US', 'es-ES']) {
+        const driver = fakeDriver(async (_input, emit) => {
+          setTimeout(() => {
+            emit({
+              type: 'error',
+              code,
+              message: 'boom',
+              recoverable: true,
+            })
+          }, 10)
+          return handle()
+        })
+        const { manager } = setup({ driver })
+        const resultPromise = manager.ask({
+          userId: 'u1',
+          locale,
+          query: 'test',
+        })
+        await vi.advanceTimersByTimeAsync(10)
+        const result = await resultPromise
+        expect(result.outcome).toBe('error')
+        expect(result.errorCode).toBe(code)
+        expect(result.speechText).toBe(message(locale, key))
+        expect(result.speechText).not.toBe(message(locale, 'genericError'))
+      }
+    },
+  )
 
   it('reports driver errors and localized status', async () => {
     const driver = fakeDriver(async (_input, emit) => {

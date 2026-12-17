@@ -16,6 +16,7 @@ import {
 import {
   createDefaultRegistry,
   isExecutableAvailable,
+  resolveAntigravityBinary,
   type detectOpenCodeVersion,
 } from '@any-agent-alexa/drivers'
 import {
@@ -155,12 +156,20 @@ function detectAgentKinds(): Set<string> {
     'opencode',
     'codex',
     'hermes',
+    'antigravity',
     'http-agent',
     'acp',
     'generic-cli',
   ] as const
   for (const kind of templates) {
     const template = agentTemplateFor(kind)
+    if (kind === 'antigravity') {
+      const binary = resolveAntigravityBinary('agy', process.env)
+      if (isExecutableAvailable(binary, process.env)) {
+        detected.add(kind)
+      }
+      continue
+    }
     if (
       template.detectionBinaries.some((binary) =>
         isExecutableAvailable(binary, process.env),
@@ -220,7 +229,7 @@ function applyAgentFlags(
     if (!isAgentKind(rawKind)) {
       throw new ConfigError(
         'AGENT_DRIVER_UNKNOWN',
-        `Unknown driver "${rawKind}". Expected one of: claude-code, opencode, codex, hermes, http-agent, acp, generic-cli.`,
+        `Unknown driver "${rawKind}". Expected one of: claude-code, opencode, codex, hermes, antigravity, http-agent, acp, generic-cli.`,
       )
     }
     const template = agentTemplateFor(rawKind)

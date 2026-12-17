@@ -9,6 +9,7 @@ export {
   type AcpHandshakeOptions,
   type AcpHandshakeResult,
 } from './acp/handshake.js'
+export { hasAcpCapability } from './acp/index.js'
 export {
   OpenCodeConfigSchema,
   OpenCodeDriver,
@@ -67,6 +68,33 @@ export {
   type HermesInspection,
   type HermesVersionDetectionResult,
 } from './hermes/index.js'
+export {
+  AntigravityConfigSchema,
+  AntigravityDriver,
+  AntigravityEffortSchema,
+  ANTIGRAVITY_MINIMUM_VERSION,
+  assertAntigravityVersion,
+  buildAntigravityAcpArgs,
+  buildAntigravityEnv,
+  classifyAntigravityNotice,
+  classifyAntigravityRpcError,
+  compareAntigravityVersions,
+  detectAntigravityVersion,
+  inspectAntigravityConfig,
+  isCompatibleAntigravityAcpHandshake,
+  isSupportedAntigravityVersion,
+  parseAntigravityVersion,
+  resolveAntigravityBinary,
+  type AntigravityConfig,
+  type AntigravityDriverOptions,
+  type AntigravityErrorClassification,
+  type AntigravityErrorCode,
+  type AntigravityInspection,
+  type AntigravityRpcErrorInput,
+  type AntigravityVersion,
+  type AntigravityVersionDetectionResult,
+  type DetectAntigravityVersionOptions,
+} from './antigravity/index.js'
 export {
   HttpAgentConfigSchema,
   HttpAgentDriver,
