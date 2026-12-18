@@ -84,6 +84,9 @@ export async function runPairingFlow(
     options.prompt.log.info(
       'Make a request from the Alexa simulator or an Echo, then confirm the captured user locally.',
     )
+    options.prompt.log.info(
+      'Note: Alexa/Echo will report a skill error during pairing. This is expected because the temporary listener intentionally responds with HTTP 403 until you confirm your user locally.',
+    )
 
     for (;;) {
       if (cancelled || timedOut) {

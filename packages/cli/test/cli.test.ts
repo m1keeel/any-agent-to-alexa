@@ -1763,6 +1763,35 @@ describe('setup', () => {
     }
   })
 
+  it('warns before waiting for pairing that an Alexa/Echo skill error is expected', async () => {
+    const port = await freePort()
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+    })
+    const flowPromise = runPairingFlow({
+      applicationId: 'amzn1.ask.skill.test',
+      host: '127.0.0.1',
+      port,
+      prompt,
+      signatureVerifier: { verify: async () => undefined },
+      timestampVerifier: { verify: async () => undefined },
+      onListening: listening,
+      timeoutMs: 100,
+    })
+    await ready
+    expect(prompt.logs).toContainEqual(
+      expect.stringMatching(
+        /^info:.*Alexa\/Echo will report a skill error during pairing.*HTTP 403/,
+      ),
+    )
+    const result = await flowPromise
+    expect(result.status).toBe('timed_out')
+  })
+
   it('deploys the skill interactively when the opt-in is accepted', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')
