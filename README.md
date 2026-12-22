@@ -7,11 +7,11 @@ assistant agents to **Amazon Alexa / Echo** devices. Supported agents include
 
 Talk to your agents naturally:
 
-> _«Alexa, dile a Claude que cuáles son las PRs abiertas de mi repositorio backend.»_
+> _"Alexa, tell Claude to list the open PRs in my backend repository."_
 >
-> _«Alexa, pregunta a Codex cómo van los tests.»_
+> _"Alexa, ask Codex how the tests are going."_
 >
-> _«Alexa, dile a Hermes que resuma mis pendientes de hoy.»_
+> _"Alexa, tell Hermes to summarize my to-dos for today."_
 
 The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 `npx aata-agents <command>`; no global install is required.
