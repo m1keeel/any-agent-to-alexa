@@ -507,7 +507,7 @@ async function promptAgents(
           : {}),
   }))
   const initialKinds =
-    currentKinds.size === 0
+    Object.keys(agents).length === 0
       ? AGENT_TEMPLATES.map((template) => template.kind).filter((kind) =>
           detectedAgents.has(kind),
         )

@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -2784,14 +2785,14 @@ describe('setup', () => {
     })
   })
 
-  it('pre-selects detected local agents in a fresh interactive setup', async () => {
+  it('pre-selects detected local agents in catalog order and configures accepted defaults', async () => {
     const dir = tempDir()
-    const detected = [
-      'claude-code',
-      'opencode',
-      'codex',
-      'hermes',
+    const detectedReverseOrder = [
       'antigravity',
+      'hermes',
+      'codex',
+      'opencode',
+      'claude-code',
     ] as const
     let agentInitialValues: readonly string[] | undefined
     const prompt = scriptedPrompt({
@@ -2806,7 +2807,7 @@ describe('setup', () => {
         }
         if (options.message === 'Agent drivers to enable') {
           agentInitialValues = options.initialValues
-          return ['generic-cli'] as never
+          return [...(options.initialValues ?? [])] as never
         }
         return options.options.map((option) => option.value) as never
       },
@@ -2816,12 +2817,35 @@ describe('setup', () => {
       draft: {},
       configPath: join(dir, 'config.json'),
       existingConfig: false,
-      detectedAgents: new Set(detected),
+      detectedAgents: new Set(detectedReverseOrder),
       allowedUserIds: [],
       tunnelDetector: noTunnel,
+      detectOpenCodeVersion: async () => ({
+        ok: false,
+        code: 'OPENCODE_BINARY_NOT_FOUND',
+        reason: 'missing',
+      }),
     })
     expect(result.cancelled).toBe(false)
-    expect(agentInitialValues).toEqual([...detected])
+    expect(agentInitialValues).toEqual([
+      'claude-code',
+      'opencode',
+      'codex',
+      'hermes',
+      'antigravity',
+    ])
+    const agents = result.draft['agents'] as Record<
+      string,
+      { enabled: boolean; driver: string }
+    >
+    expect(Object.keys(agents)).toEqual([
+      'claude-code',
+      'opencode',
+      'codex',
+      'hermes',
+      'antigravity',
+    ])
+    expect(result.draft['defaults']).toMatchObject({ agentId: 'claude-code' })
   })
 
   it('keeps configured agents selected instead of detected ones when reconfiguring', async () => {
@@ -2890,6 +2914,158 @@ describe('setup', () => {
     })
     expect(agents['opencode']).toBeUndefined()
   })
+
+  it('does not pre-select detected agents when existing configured agents are all disabled', async () => {
+    const dir = tempDir()
+    let agentInitialValues: readonly string[] | undefined
+    const draft = {
+      agents: {
+        claude: {
+          driver: 'claude-code',
+          displayName: 'Claude Code',
+          aliases: ['claude'],
+          enabled: false,
+          driverConfig: { command: 'claude' },
+        },
+      },
+    }
+    const prompt = scriptedPrompt({
+      text: (options) => options.defaultValue ?? '',
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+      multiselect: (options) => {
+        if (options.message === 'Which sections do you want to review?') {
+          return ['Agents'] as never
+        }
+        if (options.message === 'Agent drivers to enable') {
+          agentInitialValues = options.initialValues
+          return ['claude-code'] as never
+        }
+        return options.options.map((option) => option.value) as never
+      },
+    })
+    const result = await runSetupPromptJourney({
+      prompt,
+      draft,
+      configPath: join(dir, 'config.json'),
+      existingConfig: true,
+      detectedAgents: new Set(['claude-code', 'opencode', 'codex']),
+      allowedUserIds: [],
+    })
+    expect(result.cancelled).toBe(false)
+    expect(agentInitialValues).toEqual([])
+    const agents = result.draft['agents'] as Record<
+      string,
+      { enabled: boolean; driver: string }
+    >
+    expect(Object.keys(agents)).toEqual(['claude'])
+    expect(agents['claude']).toMatchObject({
+      driver: 'claude-code',
+      enabled: true,
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'detects local binaries from PATH and pre-selects them in runSetup',
+    async () => {
+      const dir = tempDir()
+      const binDir = tempDir()
+      const homeDir = tempDir()
+      for (const binary of ['claude', 'codex']) {
+        const file = join(binDir, binary)
+        writeFileSync(file, '#!/bin/sh\nexit 0\n')
+        chmodSync(file, 0o755)
+      }
+      const previousPath = process.env['PATH']
+      const previousHome = process.env['HOME']
+      process.env['PATH'] = binDir
+      process.env['HOME'] = homeDir
+
+      let agentInitialValues: readonly string[] | undefined
+      let agentHints: Record<string, string | undefined> = {}
+      const prompt = scriptedPrompt({
+        text: (options) => {
+          if (options.message === 'Invocation name for en-US') {
+            return 'my agent'
+          }
+          if (options.message.startsWith('Public HTTPS endpoint')) {
+            return ''
+          }
+          if (options.message === 'Alexa Skill ID (applicationId)') {
+            return 'amzn1.ask.skill.test'
+          }
+          if (options.message === 'Allowed Alexa user IDs (comma-separated)') {
+            return 'amzn1.ask.account.test'
+          }
+          return options.defaultValue ?? ''
+        },
+        confirm: (options) => {
+          if (
+            options.message ===
+              'Do you already know your Alexa Skill ID and user ID?' ||
+            options.message === 'Apply these changes?'
+          ) {
+            return true
+          }
+          return options.initialValue ?? false
+        },
+        select: (options) =>
+          options.initialValue ?? options.options[0]?.value ?? null,
+        multiselect: (options) => {
+          if (options.message === 'Alexa locales to enable') {
+            return ['en-US'] as never
+          }
+          if (options.message === 'Agent drivers to enable') {
+            agentInitialValues = options.initialValues
+            agentHints = Object.fromEntries(
+              options.options.map((option) => [option.value, option.hint]),
+            )
+            return [...(options.initialValues ?? [])] as never
+          }
+          return options.options.map((option) => option.value) as never
+        },
+      })
+      try {
+        const configPath = join(dir, 'config.json')
+        const capture = captureIo()
+        const code = await runSetup({
+          configPath,
+          json: true,
+          io: capture.io,
+          prompt,
+          interactive: true,
+          tunnelDetector: noTunnel,
+        })
+        expect(code).toBe(0)
+        expect(agentInitialValues).toEqual(['claude-code', 'codex'])
+        expect(agentHints['claude-code']).toBe('detected')
+        expect(agentHints['codex']).toBe('detected')
+        const config = readConfig(configPath) as {
+          agents: Record<string, { driver: string; enabled: boolean }>
+        }
+        expect(Object.keys(config.agents)).toEqual(['claude-code', 'codex'])
+        expect(config.agents['claude-code']).toMatchObject({
+          driver: 'claude-code',
+          enabled: true,
+        })
+        expect(config.agents['codex']).toMatchObject({
+          driver: 'codex',
+          enabled: true,
+        })
+      } finally {
+        if (previousPath === undefined) {
+          delete process.env['PATH']
+        } else {
+          process.env['PATH'] = previousPath
+        }
+        if (previousHome === undefined) {
+          delete process.env['HOME']
+        } else {
+          process.env['HOME'] = previousHome
+        }
+      }
+    },
+  )
 })
 
 describe('Antigravity CLI integration', () => {
