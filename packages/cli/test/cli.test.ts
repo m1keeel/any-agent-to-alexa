@@ -2783,6 +2783,113 @@ describe('setup', () => {
       alexa: { endpointUrl: 'https://my-mac.tail1234.ts.net/alexa' },
     })
   })
+
+  it('pre-selects detected local agents in a fresh interactive setup', async () => {
+    const dir = tempDir()
+    const detected = [
+      'claude-code',
+      'opencode',
+      'codex',
+      'hermes',
+      'antigravity',
+    ] as const
+    let agentInitialValues: readonly string[] | undefined
+    const prompt = scriptedPrompt({
+      text: (options) => options.defaultValue ?? '',
+      password: () => '',
+      confirm: () => false,
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+      multiselect: (options) => {
+        if (options.message === 'Alexa locales to enable') {
+          return ['en-US'] as never
+        }
+        if (options.message === 'Agent drivers to enable') {
+          agentInitialValues = options.initialValues
+          return ['generic-cli'] as never
+        }
+        return options.options.map((option) => option.value) as never
+      },
+    })
+    const result = await runSetupPromptJourney({
+      prompt,
+      draft: {},
+      configPath: join(dir, 'config.json'),
+      existingConfig: false,
+      detectedAgents: new Set(detected),
+      allowedUserIds: [],
+      tunnelDetector: noTunnel,
+    })
+    expect(result.cancelled).toBe(false)
+    expect(agentInitialValues).toEqual([...detected])
+  })
+
+  it('keeps configured agents selected instead of detected ones when reconfiguring', async () => {
+    const dir = tempDir()
+    let agentInitialValues: readonly string[] | undefined
+    const draft = {
+      agents: {
+        claude: {
+          driver: 'claude-code',
+          displayName: 'Claude Code',
+          aliases: ['claude'],
+          enabled: true,
+          driverConfig: { command: 'claude' },
+        },
+        codex: {
+          driver: 'codex',
+          displayName: 'Codex',
+          aliases: ['codex'],
+          enabled: false,
+          driverConfig: { command: 'codex' },
+        },
+      },
+    }
+    const prompt = scriptedPrompt({
+      text: (options) => options.defaultValue ?? '',
+      select: (options) =>
+        options.initialValue ?? options.options[0]?.value ?? null,
+      multiselect: (options) => {
+        if (options.message === 'Which sections do you want to review?') {
+          return ['Agents'] as never
+        }
+        if (options.message === 'Agent drivers to enable') {
+          agentInitialValues = options.initialValues
+          return [...(options.initialValues ?? [])] as never
+        }
+        return options.options.map((option) => option.value) as never
+      },
+    })
+    const result = await runSetupPromptJourney({
+      prompt,
+      draft,
+      configPath: join(dir, 'config.json'),
+      existingConfig: true,
+      detectedAgents: new Set([
+        'claude-code',
+        'codex',
+        'opencode',
+        'hermes',
+        'antigravity',
+      ]),
+      allowedUserIds: [],
+    })
+    expect(result.cancelled).toBe(false)
+    expect(agentInitialValues).toEqual(['claude-code'])
+    const agents = result.draft['agents'] as Record<
+      string,
+      { enabled: boolean; driver: string }
+    >
+    expect(agents['claude']).toMatchObject({
+      driver: 'claude-code',
+      enabled: true,
+    })
+    expect(agents['codex']).toMatchObject({
+      driver: 'codex',
+      enabled: false,
+    })
+    expect(agents['opencode']).toBeUndefined()
+  })
 })
 
 describe('Antigravity CLI integration', () => {
