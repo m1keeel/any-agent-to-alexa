@@ -20,7 +20,7 @@ The bridge routes each spoken request to a local subprocess or a remote agent AP
 persists jobs and sessions in SQLite, and returns either a spoken answer or a
 pending acknowledgement that can be followed up with status and result intents.
 
-Current scope includes the bridge daemon, seven drivers, the Alexa skill package,
+Current scope includes the bridge daemon, eight drivers, the Alexa skill package,
 automated development-stage Alexa skill deployment through the official ASK CLI
 v2 (`aata skill`), the `aata-agents` CLI, four Alexa locales, a four-digit verbal
 PIN gate for `confirm-write`, live progress narration, Echo-first outbound
@@ -71,7 +71,7 @@ Do not revisit or contradict these decisions without explicit user confirmation.
 ```text
 packages/
 ├── core/            # contracts, config, SQLite, router, policy, jobs, voice
-├── drivers/         # acp, claude-code, codex, hermes, opencode, http-agent, generic-cli
+├── drivers/         # acp, antigravity, claude-code, codex, hermes, opencode, http-agent, generic-cli
 ├── alexa-skill/     # verifier, handlers, progressive responses, skill-package, publisher
 ├── bridge-server/   # Fastify public webhook + loopback admin/approvals API
 └── cli/             # `aata-agents` package and `aata` executable
@@ -173,6 +173,10 @@ Implemented drivers:
 - **`acp`:** spawns any ACP-compatible binary over stdio JSON-RPC, performs
   `initialize` + `session/new` (or `session/load`), maps updates to progress and
   completion events, and bridges permission requests to `needs_approval`.
+- **`antigravity`:** delegates to the ACP driver via `agy acp` (version-gated
+  >= 1.5.5), validates the ACP handshake and resume support, uses plan session
+  mode for `read-only`, and maps auth, quota, verification, model, and provider
+  errors; supports optional model, effort, sandbox, agent, and add-dir settings.
 - **`claude-code`:** uses `claude -p --output-format stream-json --verbose`, with
   `--resume` for continuations and `--permission-mode plan` for `read-only`.
 - **`codex`:** uses `codex exec --json` / `codex exec resume`, with
@@ -240,9 +244,9 @@ them to make an integration work.
   `(agent, workspace)`. `confirm-write` uses a strict 4-digit verbal PIN, stored
   only as a salted `scrypt` hash, with approval TTL and per-user lockout.
 - **Read-only is per driver:** `claude-code` uses its plan permission mode, `acp`
-  fails closed on write/execute tool calls, `opencode` 1.x rejects permission
-  requests and 2.x inherits the ACP guard, and `generic-cli` relies on its
-  configured command.
+  fails closed on write/execute tool calls, `antigravity` inherits the ACP guard
+  with plan session mode, `opencode` 1.x rejects permission requests and 2.x
+  inherits the ACP guard, and `generic-cli` relies on its configured command.
 - **Outbound isolation:** `alexacli` commands and webhook deliveries are
   asynchronous and audited. Never log webhook secrets, `Authorization` headers,
   or Amazon tokens. A failing Echo or webhook must never fail a job, delay

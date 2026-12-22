@@ -2,8 +2,8 @@
 
 Open-source, self-hosted **voice-to-agent bridge** that connects AI coding and
 assistant agents to **Amazon Alexa / Echo** devices. Supported agents include
-**Claude Code**, **Codex**, **OpenCode**, **Hermes**, **OpenClaw**, and any
-**ACP**, CLI, or HTTP agent.
+**Claude Code**, **Codex**, **OpenCode**, **Antigravity**, **Hermes**,
+**OpenClaw**, and any **ACP**, CLI, or HTTP agent.
 
 Talk to your agents naturally:
 
@@ -18,6 +18,26 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 
 ---
 
+## Why aata
+
+- **Zero firmware changes:** aata runs through an official Alexa Custom Skill on
+  a stock Echo. Nothing is rooted, unlocked, flashed, or soldered, so there is no
+  brick risk and no per-model firmware matrix. The install is reversible,
+  survives Amazon updates, and keeps stock Alexa available for timers, music,
+  routines, and multiroom.
+- **Works with every Echo:** because integration happens at the skill layer,
+  every Echo registered to your Amazon account works in the supported locales,
+  including the newest models and updated firmware.
+- **Multi-agent orchestration:** eight drivers behind one normalized contract,
+  with voice aliases and fuzzy matching, independent sessions per
+  `(user, agent, workspace)`, per-workspace execution policies, and the ability
+  to switch agents between requests without losing each agent's context.
+- **No extra hub required:** the bridge daemon, SQLite persistence, and Alexa
+  endpoint run on your own machine. No Home Assistant, add-on, or dedicated
+  satellite hardware is needed.
+
+---
+
 ## Features
 
 - **No AWS Lambda required:** the bridge daemon serves the Alexa skill HTTPS
@@ -26,8 +46,9 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 - **Wait-with-Budget:** fast answers are spoken in the same Alexa turn; longer
   jobs continue in the background and are available through status and result
   intents.
-- **Seven drivers:** `acp`, `claude-code`, `codex`, `hermes`, `opencode`,
-  `http-agent`, and `generic-cli`, behind one normalized `AgentDriver` contract.
+- **Eight drivers:** `acp`, `antigravity`, `claude-code`, `codex`, `hermes`,
+  `opencode`, `http-agent`, and `generic-cli`, behind one normalized
+  `AgentDriver` contract.
 - **Version-aware OpenCode:** detects OpenCode 1.x and 2.x, keeps HTTP + SSE for
   1.x, delegates 2.x to ACP, and fails closed on version or transport conflicts.
 - **Voice routing:** configurable agent and workspace aliases with exact, compact,
@@ -74,7 +95,7 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
                  ┌────────────────────────┬───────────────────────┬───────────────┴──────────┐
                  ▼                        ▼                       ▼                          ▼
         ┌─────────────────┐      ┌─────────────────┐     ┌─────────────────┐       ┌──────────────────┐
-        │   ACP Driver    │      │ Claude / Codex  │     │ OpenCode        │       │ Generic / HTTP   │
+        │   ACP Driver    │      │ Claude/Codex/Agy│     │ OpenCode        │       │ Generic / HTTP   │
         │  (stdio JSON)   │      │ (stream / JSONL)│     │ (ACP / v1 HTTP) │       │ (declarative)    │
         └─────────────────┘      └─────────────────┘     └─────────────────┘       └──────────────────┘
 ```
@@ -141,7 +162,7 @@ any-agent-to-alexa/
 │   │       ├── jobs/         # orchestration, approvals, wait-with-budget, cancel
 │   │       ├── outbound/     # alexacli provider, Echo/webhook channels, dispatcher
 │   │       └── voice/        # prompt hints, TTS cleanup, progress, Level-1 summarizer
-│   ├── drivers/              # acp, claude-code, codex, hermes, opencode, http-agent, generic-cli
+│   ├── drivers/              # acp, antigravity, claude-code, codex, hermes, opencode, http-agent, generic-cli
 │   ├── alexa-skill/          # verifier, ASK handlers, progressive responses, skill-package/
 │   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
 │   └── cli/                  # aata setup/start/doctor and typed config commands
@@ -176,9 +197,9 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 - **Validation:** Zod for the bridge config and every driver config.
 - **Persistence:** built-in `node:sqlite` (`DatabaseSync`, WAL, prepared
   statements).
-- **Drivers:** ACP over stdio JSON-RPC, Claude Code `stream-json`, Codex
-  `exec --json`, Hermes ACP/HTTP, OpenCode 1.x HTTP + SSE / 2.x ACP, universal
-  `http-agent`, and declarative `generic-cli`.
+- **Drivers:** ACP over stdio JSON-RPC, Antigravity `agy acp` (version-gated),
+  Claude Code `stream-json`, Codex `exec --json`, Hermes ACP/HTTP, OpenCode 1.x
+  HTTP + SSE / 2.x ACP, universal `http-agent`, and declarative `generic-cli`.
 - **Echo outbound:** `buddyh/alexa-cli` (`alexacli`) invoked with explicit
   argument arrays and `shell: false`; Echo and webhook notification channels
   live in `core` and share one dispatcher.
@@ -550,9 +571,9 @@ Package coverage:
   JobManager sync/async/timeout/cancel flows, session lifecycle, VoiceFormatter,
   quiet hours, outbound providers and channels, and notification firing rules.
 - **drivers:** Claude NDJSON, ACP JSON-RPC over stdio (session load, replay
-  isolation, retries, permission gates), Codex JSONL, Hermes version/env/ACP,
-  HTTP agent modes, OpenCode 1.x SSE and 2.x ACP matrices, generic-cli injection
-  checks.
+  isolation, retries, permission gates), Antigravity version/handshake/error
+  mapping, Codex JSONL, Hermes version/env/ACP, HTTP agent modes, OpenCode 1.x
+  SSE and 2.x ACP matrices, generic-cli injection checks.
 - **alexa-skill:** verifier behavior, every request and intent fixture in all four
   locales, device-id forwarding, agent parsing, progressive responses, PIN
   confirmation, skill-package structure including `sslCertificateType`, the
