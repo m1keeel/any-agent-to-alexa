@@ -54,6 +54,9 @@ import {
 } from './commands/skill.js'
 import { runSetup, type SetupCommandOptions } from './commands/setup.js'
 import type { GlobalCliOptions } from './commands/common.js'
+import { suppressSqliteExperimentalWarning } from './node-warnings.js'
+
+suppressSqliteExperimentalWarning()
 
 export const CLI_VERSION = '0.1.0'
 
