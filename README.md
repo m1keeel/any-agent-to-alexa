@@ -132,7 +132,7 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 
 `LaunchRequest` keeps the conversation going by default. With
 `sessions.resetOnLaunch: true` it deletes the user's agent sessions but keeps
-`last_job_id`, so unrelated asks start fresh while _«léeme el resultado»_ still
+`last_job_id`, so unrelated asks start fresh while _"read me the result"_ still
 works. Sessions are never cleared while a job is queued, running, or waiting for a
 PIN. `sessions.ttlMs` lazily expires idle sessions at ask time.
 
@@ -355,12 +355,12 @@ pass `--deploy-skill` to `aata setup`).
    it to `allowedUserIds`.
 7. Start `aata start` and expose only port `3456`, never the admin API on `3457`.
 8. Test:
-   - _«dile a Claude que revise los tests»_ / _"ask Claude to check the tests"_
-   - _«pregunta qué hora es»_ / _"check the time"_
-   - _«cómo va»_ / _"how is it going"_
-   - _«léeme el resultado»_ / _"read me the result"_
-   - _«nueva conversación»_ / _"start a new conversation"_
-   - _«cancela la tarea»_ / _"cancel the task"_
+   - _"ask Claude to check the tests"_
+   - _"check the time"_
+   - _"how is it going"_
+   - _"read me the result"_
+   - _"start a new conversation"_
+   - _"cancel the task"_
 
 ### OpenCode 1.x and 2.x
 
