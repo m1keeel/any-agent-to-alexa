@@ -2298,6 +2298,51 @@ describe('setup', () => {
     expect(capture.err.join('\n')).not.toContain('Amazon changes: manual')
   })
 
+  it('reflects ask-cli deployment during --resume and hides the removed setup state path', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const env = fakeAskEnv(dir)
+    const deployed = captureIo()
+    const deployCode = await runSetup({
+      configPath,
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      deploySkill: true,
+      yes: true,
+      json: true,
+      io: deployed.io,
+      interactive: false,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => fakeSkillPublisher(),
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+    })
+    expect(deployCode).toBe(1)
+    expect(loadSetupState(join(dir, 'setup.json'))?.draft).toMatchObject({
+      alexa: { publishing: { profile: 'default', vendorId: 'VENDOR_1' } },
+    })
+
+    const resumed = captureIo()
+    const resumeCode = await runSetup({
+      configPath,
+      resume: true,
+      userId: ['amzn1.ask.account.test'],
+      io: resumed.io,
+      interactive: false,
+    })
+    expect(resumeCode).toBe(0)
+    const plan = resumed.err.join('\n')
+    expect(plan).toContain(
+      'Amazon changes: automated development-stage deployment via ask-cli',
+    )
+    expect(plan).not.toContain('Amazon changes: manual')
+    expect(plan).not.toContain('Setup state path:')
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    expect(existsSync(configPath)).toBe(true)
+  })
+
   it('skips the Skill ID prompt during --resume when setup state has an applicationId', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

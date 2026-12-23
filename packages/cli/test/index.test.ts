@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { buildProgram, main } from '../src/index.js'
-import { tempDir, writeCliConfig } from './helpers.js'
+import { buildProgram, main, runSetup } from '../src/index.js'
+import { freePort, tempDir, writeCliConfig } from './helpers.js'
 
 describe('AATA CLI program', () => {
   it('exposes the new command tree and no legacy commands', () => {
@@ -300,6 +300,126 @@ describe('AATA CLI program', () => {
     expect(result.stderr).not.toContain('ExperimentalWarning')
     expect(result.stderr).not.toContain('SQLite')
   })
+
+  it('does not emit SQLite warnings during doctor', () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const cliPath = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+    const result = spawnSync(
+      process.execPath,
+      [cliPath, 'doctor', '--config', configPath, '--json'],
+      { encoding: 'utf8' },
+    )
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true })
+    expect(result.stderr).not.toContain('ExperimentalWarning')
+    expect(result.stderr).not.toContain('SQLite')
+  })
+
+  it('does not emit SQLite warnings during setup --resume', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const setupCode = await runSetup({
+      configPath,
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      yes: true,
+      json: true,
+      io: { out: () => undefined, err: () => undefined },
+      interactive: false,
+    })
+    expect(setupCode).toBe(1)
+    const cliPath = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+    const result = spawnSync(
+      process.execPath,
+      [
+        cliPath,
+        'setup',
+        '--resume',
+        '--config',
+        configPath,
+        '--application-id',
+        'amzn1.ask.skill.test',
+        '--user-id',
+        'amzn1.ask.account.test',
+        '--json',
+      ],
+      { encoding: 'utf8' },
+    )
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: 'ready' })
+    expect(result.stdout).not.toContain('ExperimentalWarning')
+    expect(result.stderr).not.toContain('ExperimentalWarning')
+    expect(result.stderr).not.toContain('SQLite')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not emit SQLite warnings when starting the bridge',
+    async () => {
+      const dir = tempDir()
+      const serverPort = await freePort()
+      let localPort = await freePort()
+      while (localPort === serverPort) {
+        localPort = await freePort()
+      }
+      const configPath = writeCliConfig(dir, { serverPort, localPort })
+      const cliPath = fileURLToPath(
+        new URL('../dist/index.js', import.meta.url),
+      )
+      const child = spawn(
+        process.execPath,
+        [cliPath, 'start', '--config', configPath],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk
+      })
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk
+      })
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            clearTimeout(timeout)
+            reject(
+              new Error(
+                `Timed out waiting for bridge start. stdout=${stdout} stderr=${stderr}`,
+              ),
+            )
+          }, 10000)
+          const onData = (): void => {
+            if (stdout.includes('Alexa webhook listening')) {
+              clearTimeout(timeout)
+              resolve()
+            }
+          }
+          child.stdout.on('data', onData)
+          child.once('exit', (code, signal) => {
+            clearTimeout(timeout)
+            reject(
+              new Error(
+                `Bridge exited before listening (code=${String(code)}, signal=${String(signal)}): ${stderr}`,
+              ),
+            )
+          })
+        })
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGTERM')
+          await new Promise<void>((resolve) => {
+            child.once('exit', () => resolve())
+          })
+        }
+      }
+      expect(stdout).toContain('Alexa webhook listening')
+      expect(stderr).not.toContain('ExperimentalWarning')
+      expect(stderr).not.toContain('SQLite')
+    },
+  )
 
   it('returns 1 through main for an invalid config', async () => {
     const dir = tempDir()
