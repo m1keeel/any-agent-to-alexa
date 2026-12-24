@@ -75,6 +75,8 @@ export class VoiceFormatter {
       basename(value),
     )
 
+    text = text.replace(/[\^~|\\<>`\u00B2\u00B3\u00B9\u2070-\u209F]/gu, ' ')
+
     text = text.replace(/\s+/g, ' ').trim()
     if (text === '') {
       return message(locale, 'emptyAgentResponse')

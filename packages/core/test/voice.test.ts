@@ -125,6 +125,36 @@ describe('VoiceFormatter.formatForSpeech', () => {
     expect(spoken).not.toMatch(/\s\.\.\.$/)
   })
 
+  it('replaces TTS-hostile symbols with spaces', () => {
+    const formatter = new VoiceFormatter()
+    expect(
+      formatter.formatForSpeech(
+        'foo^bar~baz|qux\\quux<tag>end`tail',
+        undefined,
+        'en-US',
+      ),
+    ).toBe('foo bar baz qux quux tag end tail')
+    expect(
+      formatter.formatForSpeech('Área 10m² y volumen 5m³', undefined, 'es-ES'),
+    ).toBe('Área 10m y volumen 5m')
+  })
+
+  it('keeps normal speech punctuation and UTF-8 accents', () => {
+    const formatter = new VoiceFormatter()
+    const raw = '¿Qué tal? ¡Bien! (sí) 50% $5 €10 - año/canción: "ok"; \'fin\'.'
+    expect(formatter.formatForSpeech(raw, undefined, 'es-ES')).toBe(raw)
+  })
+
+  it('returns a localized empty-response message when only symbols remain', () => {
+    const formatter = new VoiceFormatter()
+    expect(
+      formatter.formatForSpeech('^~|\\<>`²³¹', undefined, 'es-ES'),
+    ).toContain('ninguna respuesta')
+    expect(
+      formatter.formatForSpeech('^~|\\<>`²³¹', undefined, 'en-US'),
+    ).toContain('did not return')
+  })
+
   it('returns a localized empty-response message', () => {
     const formatter = new VoiceFormatter()
     expect(formatter.formatForSpeech('   ', undefined, 'es-ES')).toContain(

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   AlexacliOutboundProvider,
   AlexacliProviderError,
+  sanitizeTextForAlexacli,
 } from '../src/outbound/alexacli-provider.js'
 
 const fixture = fileURLToPath(
@@ -55,6 +56,40 @@ function setup(
     },
   }
 }
+
+describe('sanitizeTextForAlexacli', () => {
+  it('transliterates Spanish accents and diacritics to ASCII', () => {
+    expect(
+      sanitizeTextForAlexacli('Canción, pingüino, café, árbol, útil, ÁÉÍÓÚÜÇ'),
+    ).toBe('Cancion, pinguino, cafe, arbol, util, AEIOUUC')
+  })
+
+  it('transliterates Spanish ñ before stripping diacritics', () => {
+    expect(
+      sanitizeTextForAlexacli('año mañana español niño niñito añil ñiqui'),
+    ).toBe('anio maniana espaniol ninio ninito anil niqui')
+    expect(sanitizeTextForAlexacli('ESPAÑA AÑO Ñandú')).toBe(
+      'ESPANIA ANIO Niandu',
+    )
+  })
+
+  it('strips inverted punctuation and normalizes typographic punctuation', () => {
+    expect(sanitizeTextForAlexacli('¿Cómo estás? ¡Hola!')).toBe(
+      'Como estas? Hola!',
+    )
+    expect(
+      sanitizeTextForAlexacli('“Hola” «adiós» ‘fin’ – sí — ya…\u00A0ok'),
+    ).toBe('"Hola" "adios" \'fin\' - si - ya... ok')
+  })
+
+  it('replaces residual non-ASCII characters and collapses whitespace', () => {
+    expect(sanitizeTextForAlexacli('  Hola\t\nmundo 😀 x²  ')).toBe(
+      'Hola mundo x',
+    )
+    expect(sanitizeTextForAlexacli('😀🎉')).toBe('')
+    expect(sanitizeTextForAlexacli('¿¡')).toBe('')
+  })
+})
 
 describe('AlexacliOutboundProvider', () => {
   it('reports a valid authenticated session', async () => {
@@ -175,6 +210,43 @@ describe('AlexacliOutboundProvider', () => {
       code: 'ALEXACLI_INVALID_ARGUMENT',
     })
     await expect(provider.speak({ text: '   ' })).rejects.toMatchObject({
+      code: 'ALEXACLI_INVALID_ARGUMENT',
+    })
+  })
+
+  it('sanitizes spoken, command, and ask text before invoking alexacli', async () => {
+    const { provider, args } = setup()
+    await provider.speak({
+      text: '¿Mañana canción? ¡Sí!',
+      device: 'Salón',
+    })
+    await provider.command({
+      text: '“Pon” la luz — año…',
+      device: 'Cocina',
+    })
+    await provider.ask({
+      text: '¿Qué tal? Niño',
+      device: 'Office',
+    })
+
+    expect(args()).toEqual([
+      ['speak', 'Maniana cancion? Si!', '-d', 'Salón'],
+      ['command', '"Pon" la luz - anio...', '-d', 'Cocina'],
+      ['ask', 'Que tal? Ninio', '-d', 'Office', '--json'],
+    ])
+  })
+
+  it('rejects text that becomes empty after sanitization', async () => {
+    const { provider } = setup()
+    await expect(
+      provider.speak({ text: '😀', device: 'Office' }),
+    ).rejects.toMatchObject({
+      code: 'ALEXACLI_INVALID_ARGUMENT',
+    })
+    await expect(provider.command({ text: '¿¡' })).rejects.toMatchObject({
+      code: 'ALEXACLI_INVALID_ARGUMENT',
+    })
+    await expect(provider.ask({ text: '   ' })).rejects.toMatchObject({
       code: 'ALEXACLI_INVALID_ARGUMENT',
     })
   })
