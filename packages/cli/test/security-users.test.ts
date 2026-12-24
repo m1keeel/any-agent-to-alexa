@@ -1,0 +1,289 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  runSecurityUsersAdd,
+  runSecurityUsersList,
+  runSecurityUsersRemove,
+} from '../src/commands/security.js'
+import { runSetupInit } from '../src/commands/setup-init.js'
+import { loadSetupState } from '../src/config/setup-state.js'
+import { captureIo, readConfig, tempDir, writeCliConfig } from './helpers.js'
+
+function parseJson(lines: readonly string[]): Record<string, unknown> {
+  return JSON.parse(lines.join('\n')) as Record<string, unknown>
+}
+
+describe('aata security users', () => {
+  it('lists, adds, and removes users in setup mode', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const emptyList = captureIo()
+    expect(
+      await runSecurityUsersList({
+        configPath,
+        json: true,
+        io: emptyList.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(emptyList.out)).toMatchObject({
+      status: 'ready',
+      data: { mode: 'setup', allowedUserIds: [] },
+    })
+
+    const addCapture = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.first', {
+        configPath,
+        yes: true,
+        json: true,
+        io: addCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(addCapture.out)).toMatchObject({
+      status: 'updated',
+      changed: true,
+      data: {
+        mode: 'setup',
+        allowedUserIds: ['amzn1.ask.account.first'],
+      },
+    })
+    expect(loadSetupState(join(dir, 'setup.json'))?.allowedUserIds).toEqual([
+      'amzn1.ask.account.first',
+    ])
+    expect(parseJson(addCapture.out).nextSteps).toEqual(
+      expect.arrayContaining([expect.stringContaining('setup.json')]),
+    )
+
+    const idempotent = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.first', {
+        configPath,
+        yes: true,
+        json: true,
+        io: idempotent.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(idempotent.out)).toMatchObject({
+      status: 'ready',
+      changed: false,
+      data: { allowedUserIds: ['amzn1.ask.account.first'] },
+    })
+
+    const listCapture = captureIo()
+    expect(
+      await runSecurityUsersList({
+        configPath,
+        json: true,
+        io: listCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(listCapture.out)).toMatchObject({
+      data: {
+        mode: 'setup',
+        allowedUserIds: ['amzn1.ask.account.first'],
+      },
+    })
+
+    const removeCapture = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.first', {
+        configPath,
+        yes: true,
+        json: true,
+        io: removeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(removeCapture.out)).toMatchObject({
+      status: 'updated',
+      data: { mode: 'setup', allowedUserIds: [] },
+    })
+    expect(loadSetupState(join(dir, 'setup.json'))?.allowedUserIds).toEqual([])
+  })
+
+  it('manages config.json allowlist and refuses removing the last user', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      allowedUserIds: ['amzn1.ask.account.one'],
+    })
+    const initial = captureIo()
+    expect(
+      await runSecurityUsersList({
+        configPath,
+        json: true,
+        io: initial.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(initial.out)).toMatchObject({
+      data: {
+        mode: 'config',
+        allowedUserIds: ['amzn1.ask.account.one'],
+      },
+    })
+
+    const addCapture = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        yes: true,
+        json: true,
+        io: addCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(addCapture.out)).toMatchObject({
+      status: 'updated',
+      changed: true,
+      data: {
+        mode: 'config',
+        allowedUserIds: ['amzn1.ask.account.one', 'amzn1.ask.account.two'],
+      },
+    })
+    expect(
+      (readConfig(configPath) as { alexa: { allowedUserIds: string[] } }).alexa
+        .allowedUserIds,
+    ).toEqual(['amzn1.ask.account.one', 'amzn1.ask.account.two'])
+
+    const idempotent = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        yes: true,
+        json: true,
+        io: idempotent.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(idempotent.out)).toMatchObject({
+      status: 'ready',
+      changed: false,
+    })
+
+    const remove = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.one', {
+        configPath,
+        yes: true,
+        json: true,
+        io: remove.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(remove.out)).toMatchObject({
+      status: 'updated',
+      data: { allowedUserIds: ['amzn1.ask.account.two'] },
+    })
+
+    const beforeLast = readFileSync(configPath, 'utf8')
+    const last = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.two', {
+        configPath,
+        yes: true,
+        json: true,
+        io: last.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(last.out)).toMatchObject({
+      error: {
+        code: 'SECURITY_LAST_USER_REQUIRED',
+        message:
+          'Cannot remove the last allowed Alexa user from config.json (fail-closed). Add another user first.',
+      },
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(beforeLast)
+  })
+
+  it('validates IDs and requires confirmation in non-interactive mode', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      allowedUserIds: ['amzn1.ask.account.one'],
+    })
+    const empty = captureIo()
+    expect(
+      await runSecurityUsersAdd('   ', {
+        configPath,
+        yes: true,
+        json: true,
+        io: empty.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(empty.out)).toMatchObject({
+      error: { code: 'SECURITY_USER_ID_INVALID' },
+    })
+
+    const missing = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.missing', {
+        configPath,
+        yes: true,
+        json: true,
+        io: missing.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(missing.out)).toMatchObject({
+      error: { code: 'SECURITY_USER_NOT_FOUND' },
+    })
+
+    const before = readFileSync(configPath, 'utf8')
+    const needsConfirm = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        json: true,
+        io: needsConfirm.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(needsConfirm.out)).toMatchObject({
+      status: 'needs_confirmation',
+      changed: true,
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const beforeRemove = readFileSync(configPath, 'utf8')
+    const removeNeedsConfirm = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.one', {
+        configPath,
+        json: true,
+        io: removeNeedsConfirm.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(removeNeedsConfirm.out)).toMatchObject({
+      status: 'needs_confirmation',
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(beforeRemove)
+  })
+})

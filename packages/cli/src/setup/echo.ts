@@ -68,7 +68,7 @@ function shortDeviceId(deviceId: string): string {
   return deviceId.length <= 12 ? deviceId : `…${deviceId.slice(-12)}`
 }
 
-function setEchoConfig(
+export function setEchoConfig(
   draft: JsonRecord,
   options: {
     mode: 'speak' | 'announce'

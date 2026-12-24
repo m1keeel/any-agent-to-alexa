@@ -4,24 +4,38 @@ import {
   AlexacliProviderError,
   ConfigError,
   SqliteStore,
+  type AlexaOutboundProvider,
   type BridgeConfig,
   type EchoDevice,
 } from '@any-agent-alexa/core'
+import { isExecutableAvailable } from '@any-agent-alexa/drivers'
+import { isEditableState, loadEditableState } from '../config/editable-state.js'
+import { cloneRecord } from '../setup/planner.js'
 import {
   createCommandContext,
   emitResult,
   errorFromUnknown,
-  savePlanForCandidate,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
 } from './common.js'
-import { promptEchoOnboarding } from '../setup/echo.js'
+import { promptEchoOnboarding, setEchoConfig } from '../setup/echo.js'
 
-export type EchoDevicesOptions = CommandOptions
+export interface EchoDevicesOptions extends CommandOptions {
+  env?: NodeJS.ProcessEnv
+  provider?: AlexaOutboundProvider
+}
 
 export interface EchoSetupOptions extends CommandOptions {
   binary?: string
+  device?: string
+  announce?: boolean
+  proactive?: boolean
+  disable?: boolean
+  /** Test/embedding hooks for offline Echo setup. */
+  provider?: AlexaOutboundProvider
+  isAvailable?: (binary: string, env: NodeJS.ProcessEnv) => boolean
+  env?: NodeJS.ProcessEnv
 }
 
 export interface EchoSpeakOptions extends CommandOptions {
@@ -38,6 +52,8 @@ export interface EchoCommandInvokeOptions extends CommandOptions {
 export interface EchoBindOptions extends CommandOptions {
   device?: string
   askDeviceId?: string
+  env?: NodeJS.ProcessEnv
+  provider?: AlexaOutboundProvider
 }
 
 interface EchoServiceConfig {
@@ -64,10 +80,17 @@ function loadEchoConfig(ctx: CommandContext): EchoServiceConfig {
   return { raw: loaded.raw, config, sha256: loaded.sha256 }
 }
 
-function providerFor(config: BridgeConfig): AlexacliOutboundProvider {
+function providerFor(
+  config: BridgeConfig,
+  options: { env?: NodeJS.ProcessEnv; provider?: AlexaOutboundProvider } = {},
+): AlexaOutboundProvider {
+  if (options.provider !== undefined) {
+    return options.provider
+  }
   return new AlexacliOutboundProvider({
     binary: config.outbound.alexa.binary,
     timeoutMs: config.outbound.alexa.timeoutMs,
+    ...(options.env !== undefined ? { env: options.env } : {}),
   })
 }
 
@@ -151,8 +174,15 @@ export async function runEchoDevices(
 ): Promise<number> {
   const ctx = createCommandContext(options)
   try {
-    const { config } = loadEchoConfig(ctx)
-    const devices = await providerFor(config).listDevices()
+    const state = loadEditableState(ctx)
+    if (!isEditableState(state)) {
+      return emitResult(ctx.io, state, {
+        json: ctx.options.json === true,
+        nonInteractive: !ctx.interactive,
+      })
+    }
+    const { config } = state
+    const devices = await providerFor(config, options).listDevices()
     const summaries = devices.map((device) => deviceSummary(device, config))
     return emitResult(
       ctx.io,
@@ -359,49 +389,171 @@ export async function runEchoAsk(
   }
 }
 
+function applyEchoDisable(draft: Record<string, unknown>): void {
+  const outbound = record(draft['outbound'])
+  const alexa = record(outbound['alexa'])
+  alexa['enabled'] = false
+  outbound['alexa'] = alexa
+  draft['outbound'] = outbound
+
+  const notifications = record(draft['notifications'])
+  const channels = Array.isArray(notifications['channels'])
+    ? (notifications['channels'] as unknown[])
+        .map((channel) => record(channel))
+        .filter((channel) => channel['id'] !== 'echo-default')
+    : []
+  const hasOtherEnabled = channels.some(
+    (channel) => channel['enabled'] !== false,
+  )
+  notifications['channels'] = channels
+  if (!hasOtherEnabled) {
+    notifications['enabled'] = false
+  }
+  draft['notifications'] = notifications
+}
+
+function echoSetupFlagsRequired(ctx: CommandContext): number {
+  return emitResult(
+    ctx.io,
+    {
+      status: 'error',
+      actions: [],
+      changed: false,
+      configPath: ctx.paths.configPath,
+      error: {
+        code: 'ECHO_SETUP_FLAGS_REQUIRED',
+        message:
+          'Non-interactive Echo setup requires --device <name>, --announce, or --disable.',
+      },
+      nextSteps: [
+        'Use --device "<name>" or --announce to enable Echo outbound, or --disable to turn it off.',
+      ],
+    },
+    { json: ctx.options.json === true, nonInteractive: !ctx.interactive },
+  )
+}
+
 export async function runEchoSetup(
   options: EchoSetupOptions = {},
 ): Promise<number> {
   const interactive =
-    options.interactive ??
-    (options.json === true ? false : streamsAreInteractive(options))
+    options.dryRun === true
+      ? false
+      : (options.interactive ??
+        (options.json === true ? false : streamsAreInteractive(options)))
   const ctx = createCommandContext({ ...options, interactive })
   try {
-    const { raw, sha256 } = loadEchoConfig(ctx)
-    const prompt = ctx.prompt
-    if (!ctx.interactive || prompt === null) {
-      return emitResult(
-        ctx.io,
-        {
-          status: 'error',
-          actions: [],
-          changed: false,
-          configPath: ctx.paths.configPath,
-          error: {
-            code: 'ECHO_SETUP_INTERACTIVE_REQUIRED',
-            message:
-              'Echo setup is interactive. Run "aata echo setup" in a terminal (TTY).',
+    const state = loadEditableState(ctx)
+    if (!isEditableState(state)) {
+      return emitResult(ctx.io, state, {
+        json: ctx.options.json === true,
+        nonInteractive: !ctx.interactive,
+      })
+    }
+    const modeFlagsPassed =
+      options.device !== undefined ||
+      options.announce === true ||
+      options.disable === true ||
+      options.proactive !== undefined
+    if (ctx.interactive && ctx.prompt !== null && !modeFlagsPassed) {
+      const prompt = ctx.prompt
+      const candidate = cloneRecord(state.raw)
+      const binary =
+        options.binary?.trim() || state.config.outbound.alexa.binary
+      const echo = await promptEchoOnboarding({
+        prompt,
+        draft: candidate,
+        binary,
+        skipOptInConfirm: true,
+        ...(options.env !== undefined ? { env: options.env } : {}),
+        ...(options.provider !== undefined
+          ? { provider: options.provider }
+          : {}),
+        ...(options.isAvailable !== undefined
+          ? { isAvailable: options.isAvailable }
+          : {}),
+      })
+      if (!echo.configured) {
+        if (echo.warning !== undefined) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+              error: { code: 'ECHO_SETUP_SKIPPED', message: echo.warning },
+            },
+            { json: ctx.options.json === true, nonInteractive: false },
+          )
+        }
+        return emitResult(
+          ctx.io,
+          {
+            status: 'cancelled',
+            actions: [],
+            changed: false,
+            configPath: ctx.paths.configPath,
           },
-        },
-        { json: ctx.options.json === true, nonInteractive: true },
+          {
+            json: ctx.options.json === true,
+            humanLines: ['Cancelled. No changes were made.'],
+          },
+        )
+      }
+      return await runEditableMutation({
+        ctx,
+        target: state,
+        candidateRaw: candidate,
+        planLines: [
+          'Configure Echo outbound announcements and reverse control.',
+        ],
+        humanLines: ['Echo settings updated.'],
+        nextSteps: ["Restart 'aata start' for Echo settings to take effect."],
+        setupNextSteps: ['Echo settings were updated in setup.json.'],
+        requireConfirmation: ctx.interactive,
+        successStatus: 'updated',
+      })
+    }
+
+    const deviceName = options.device?.trim()
+    if (
+      options.disable === true &&
+      (options.device !== undefined || options.announce === true)
+    ) {
+      throw new ConfigError(
+        'ECHO_MODE_CONFLICT',
+        '--disable cannot be combined with --device or --announce.',
       )
     }
-    const candidate = structuredClone(raw)
-    const existingAlexa = record(record(candidate['outbound'])['alexa'])
-    const binary =
-      options.binary?.trim() ||
-      (typeof existingAlexa['binary'] === 'string' &&
-      existingAlexa['binary'] !== ''
-        ? existingAlexa['binary']
-        : undefined)
-    const echo = await promptEchoOnboarding({
-      prompt,
-      draft: candidate,
-      ...(binary !== undefined ? { binary } : {}),
-      skipOptInConfirm: true,
-    })
-    if (!echo.configured) {
-      if (echo.warning !== undefined) {
+    if (options.device !== undefined && options.announce === true) {
+      throw new ConfigError(
+        'ECHO_MODE_CONFLICT',
+        '--device cannot be combined with --announce.',
+      )
+    }
+    if (
+      options.disable !== true &&
+      options.announce !== true &&
+      (deviceName === undefined || deviceName === '')
+    ) {
+      return echoSetupFlagsRequired(ctx)
+    }
+
+    const candidate = cloneRecord(state.raw)
+    let planLine: string
+    let humanLine: string
+    if (options.disable === true) {
+      applyEchoDisable(candidate)
+      planLine =
+        'Disable Echo outbound and the echo-default notification channel.'
+      humanLine = 'Echo outbound disabled.'
+    } else {
+      const binary =
+        options.binary?.trim() || state.config.outbound.alexa.binary
+      const env = options.env ?? process.env
+      const isAvailable = options.isAvailable ?? isExecutableAvailable
+      if (!isAvailable(binary, env)) {
         return emitResult(
           ctx.io,
           {
@@ -409,35 +561,114 @@ export async function runEchoSetup(
             actions: [],
             changed: false,
             configPath: ctx.paths.configPath,
-            error: { code: 'ECHO_SETUP_SKIPPED', message: echo.warning },
+            error: {
+              code: 'ALEXACLI_NOT_FOUND',
+              message: `alexacli binary "${binary}" was not found. Install alexacli (brew install buddyh/tap/alexacli) or pass --binary <path>.`,
+            },
+            nextSteps: [
+              'Install alexacli and run "alexacli auth" yourself, then re-run this command.',
+            ],
           },
-          { json: ctx.options.json === true, nonInteractive: false },
+          {
+            json: ctx.options.json === true,
+            nonInteractive: !ctx.interactive,
+          },
         )
       }
-      return emitResult(
-        ctx.io,
-        {
-          status: 'cancelled',
-          actions: [],
-          changed: false,
-          configPath: ctx.paths.configPath,
-        },
-        {
-          json: ctx.options.json === true,
-          humanLines: ['Cancelled. No changes were made.'],
-        },
-      )
+      const provider =
+        options.provider ??
+        new AlexacliOutboundProvider({
+          binary,
+          timeoutMs: state.config.outbound.alexa.timeoutMs,
+          env,
+        })
+      let devices: EchoDevice[]
+      try {
+        devices = await provider.listDevices()
+      } catch (error) {
+        if (
+          error instanceof AlexacliProviderError &&
+          error.code === 'ALEXACLI_AUTH_EXPIRED'
+        ) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+              error: {
+                code: 'ALEXACLI_AUTH_EXPIRED',
+                message:
+                  'alexacli authentication is missing or expired. Run "alexacli auth" in your terminal and retry.',
+              },
+              nextSteps: [
+                'Run "alexacli auth" yourself in a terminal/browser, then re-run this command.',
+              ],
+            },
+            {
+              json: ctx.options.json === true,
+              nonInteractive: !ctx.interactive,
+            },
+          )
+        }
+        throw error
+      }
+      if (options.announce === true) {
+        setEchoConfig(candidate, {
+          mode: 'announce',
+          binary,
+          proactiveNotifications: options.proactive !== false,
+        })
+        planLine = 'Enable Echo outbound announcements in announce mode.'
+        humanLine = 'Echo outbound configured in announce mode.'
+      } else {
+        const selected = findDevice(devices, deviceName ?? '')
+        if (selected === undefined) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+              error: {
+                code: 'ECHO_DEVICE_NOT_FOUND',
+                message: `Echo device "${deviceName ?? ''}" was not returned by alexacli.`,
+              },
+              ...(devices.length > 0
+                ? {
+                    nextSteps: [
+                      `Available devices: ${devices.map((device) => device.name).join(', ')}`,
+                    ],
+                  }
+                : {}),
+            },
+            {
+              json: ctx.options.json === true,
+              nonInteractive: !ctx.interactive,
+            },
+          )
+        }
+        setEchoConfig(candidate, {
+          mode: 'speak',
+          device: selected.name,
+          binary,
+          proactiveNotifications: options.proactive !== false,
+        })
+        planLine = `Enable Echo outbound speaking on ${selected.name}.`
+        humanLine = `Echo outbound configured for ${selected.name}.`
+      }
     }
-    const transaction = savePlanForCandidate(ctx, candidate, {
-      configBeforeSha256: sha256,
-    })
-    return await runMutation({
+
+    return await runEditableMutation({
       ctx,
+      target: state,
       candidateRaw: candidate,
-      transaction: transaction.input,
-      planLines: ['Configure Echo outbound announcements and reverse control.'],
-      humanLines: ['Echo settings updated.'],
+      planLines: [planLine],
+      humanLines: [humanLine],
       nextSteps: ["Restart 'aata start' for Echo settings to take effect."],
+      setupNextSteps: ['Echo settings were updated in setup.json.'],
       requireConfirmation: ctx.interactive,
       successStatus: 'updated',
     })
@@ -451,7 +682,14 @@ export async function runEchoBind(
 ): Promise<number> {
   const ctx = createCommandContext(options)
   try {
-    const { raw, config, sha256 } = loadEchoConfig(ctx)
+    const state = loadEditableState(ctx)
+    if (!isEditableState(state)) {
+      return emitResult(ctx.io, state, {
+        json: ctx.options.json === true,
+        nonInteractive: !ctx.interactive,
+      })
+    }
+    const { raw, config } = state
     let observedDeviceId = options.askDeviceId?.trim()
     if (observedDeviceId === undefined || observedDeviceId === '') {
       if (
@@ -490,7 +728,7 @@ export async function runEchoBind(
       )
     }
 
-    const devices = await providerFor(config).listDevices()
+    const devices = await providerFor(config, options).listDevices()
     let selected: EchoDevice | undefined
     if (options.device !== undefined && options.device.trim() !== '') {
       selected = findDevice(devices, options.device)
@@ -579,7 +817,7 @@ export async function runEchoBind(
       )
     }
 
-    const candidate = structuredClone(raw)
+    const candidate = cloneRecord(raw)
     const outbound = record(candidate['outbound'])
     const alexa = record(outbound['alexa'])
     const deviceMap = record(alexa['deviceMap'])
@@ -588,13 +826,10 @@ export async function runEchoBind(
     outbound['alexa'] = alexa
     candidate['outbound'] = outbound
 
-    const transaction = savePlanForCandidate(ctx, candidate, {
-      configBeforeSha256: sha256,
-    })
-    return await runMutation({
+    return await runEditableMutation({
       ctx,
+      target: state,
       candidateRaw: candidate,
-      transaction: transaction.input,
       planLines: [
         `Bind Ask device ${shortDeviceId(observedDeviceId)} to ${selected.name}.`,
       ],
@@ -604,6 +839,7 @@ export async function runEchoBind(
       nextSteps: [
         "Restart 'aata start' for the device binding to take effect.",
       ],
+      setupNextSteps: ['The device binding was updated in setup.json.'],
       successStatus: 'updated',
     })
   } catch (error) {

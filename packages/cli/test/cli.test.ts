@@ -438,7 +438,7 @@ describe('config inspection', () => {
     expect(code).toBe(1)
     expect(parseJson(capture.out)).toMatchObject({
       status: 'error',
-      error: { code: 'CONFIG_NOT_FOUND' },
+      error: { code: 'CONFIG_OR_SETUP_REQUIRED' },
     })
   })
 })
@@ -2676,7 +2676,7 @@ describe('setup', () => {
       tunnelDetector: async () => ({
         kind: 'tailscale',
         suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
-        suggestedSslCertificateType: 'Wildcard',
+        suggestedSslCertificateType: 'Trusted',
         funnelActive: false,
         startCommand: 'tailscale funnel 3456',
         cloudflareFallbackCommand:
@@ -2761,7 +2761,7 @@ describe('setup', () => {
       tunnelDetector: async () => ({
         kind: 'tailscale',
         suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
-        suggestedSslCertificateType: 'Wildcard',
+        suggestedSslCertificateType: 'Trusted',
         funnelActive: false,
         startCommand: 'tailscale funnel 3456',
         cloudflareFallbackCommand:

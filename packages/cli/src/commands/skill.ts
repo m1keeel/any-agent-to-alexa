@@ -17,7 +17,8 @@ import {
   createCommandContext,
   emitPlan,
   emitResult,
-  errorFromUnknown,
+  restartNextSteps,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
@@ -41,7 +42,11 @@ import {
   type TunnelDetector,
 } from '../setup/skill.js'
 import { RESTART_REMINDER } from '../ui/output.js'
-import { loadSetupState, type SetupState } from '../config/setup-state.js'
+import {
+  isEditableState,
+  loadEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
 import { cloneRecord, rawSettings, type JsonRecord } from '../setup/planner.js'
 
 export interface SkillCommandOptions extends CommandOptions {
@@ -67,97 +72,29 @@ export interface SkillDeployCommandOptions extends SkillCommandOptions {
   skillId?: string
 }
 
+export interface SkillConfigureCommandOptions extends SkillCommandOptions {
+  endpointUrl?: string
+  sslCert?: string
+  skillId?: string
+  regeneratePackage?: boolean
+}
+
 function record(value: unknown): JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as JsonRecord)
     : {}
 }
 
-type SkillState =
-  | {
-      mode: 'config'
-      raw: JsonRecord
-      applicationId: string
-      sha256: string
-    }
-  | {
-      mode: 'setup'
-      raw: JsonRecord
-      applicationId?: string
-      state: SetupState
-    }
-
-function isCommandResult(
-  value: SkillState | CommandResult,
-): value is CommandResult {
-  return 'status' in value
-}
-
 function loadSkillState(
   context: CommandContext,
-  options: { strictConfig?: boolean } = {},
-): SkillState | CommandResult {
-  let loaded
-  let configError: unknown
-  try {
-    loaded = context.store.load()
-  } catch (error) {
-    configError = error
-    if (options.strictConfig === true) {
-      return errorFromUnknown(context.paths, error)
-    }
-  }
+): EditableState | CommandResult {
+  return loadEditableState(context)
+}
 
-  if (loaded !== undefined && loaded.exists) {
-    try {
-      const config = context.store.validate(loaded.raw)
-      return {
-        mode: 'config',
-        raw: loaded.raw,
-        applicationId: config.alexa.applicationId,
-        sha256: loaded.sha256,
-      }
-    } catch (error) {
-      configError = error
-      if (options.strictConfig === true) {
-        return errorFromUnknown(context.paths, error)
-      }
-    }
-  }
-
-  let state: SetupState | null = null
-  try {
-    state = loadSetupState(context.paths.setupStatePath)
-  } catch (error) {
-    if (configError === undefined) {
-      return errorFromUnknown(context.paths, error)
-    }
-  }
-  if (state !== null) {
-    return {
-      mode: 'setup',
-      raw: state.draft,
-      ...(state.applicationId !== undefined
-        ? { applicationId: state.applicationId }
-        : {}),
-      state,
-    }
-  }
-
-  if (configError !== undefined) {
-    return errorFromUnknown(context.paths, configError)
-  }
-  return {
-    status: 'error',
-    actions: [],
-    changed: false,
-    configPath: context.paths.configPath,
-    error: {
-      code: 'SKILL_SETUP_REQUIRED',
-      message:
-        "No config.json or setup.json was found. Run 'aata setup' first.",
-    },
-  }
+function skillApplicationId(state: EditableState): string | undefined {
+  return state.mode === 'config'
+    ? state.config.alexa.applicationId
+    : state.applicationId
 }
 
 function skillError(context: CommandContext, error: unknown): number {
@@ -208,9 +145,9 @@ export async function runSkillAuth(
   const context = createCommandContext(options)
   try {
     let raw: JsonRecord = {}
-    const state = loadSkillState(context, { strictConfig: true })
-    if (isCommandResult(state)) {
-      if (state.error?.code !== 'SKILL_SETUP_REQUIRED') {
+    const state = loadSkillState(context)
+    if (!isEditableState(state)) {
+      if (state.error?.code !== 'CONFIG_OR_SETUP_REQUIRED') {
         return emitResult(context.io, state, {
           json: context.options.json === true,
           nonInteractive: !context.interactive,
@@ -331,7 +268,7 @@ export async function runSkillDeploy(
   const context = createCommandContext(options)
   try {
     const state = loadSkillState(context)
-    if (isCommandResult(state)) {
+    if (!isEditableState(state)) {
       return emitResult(context.io, state, {
         json: context.options.json === true,
         nonInteractive: !context.interactive,
@@ -354,7 +291,7 @@ export async function runSkillDeploy(
     const existingSkillId =
       options.skillId?.trim() !== undefined && options.skillId?.trim() !== ''
         ? options.skillId.trim()
-        : state.applicationId
+        : skillApplicationId(state)
     const configuredVendorId =
       options.vendorId?.trim() !== undefined && options.vendorId?.trim() !== ''
         ? options.vendorId.trim()
@@ -771,6 +708,121 @@ export async function runSkillDeploy(
   }
 }
 
+export async function runSkillConfigure(
+  options: SkillConfigureCommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  try {
+    const state = loadSkillState(context)
+    if (!isEditableState(state)) {
+      return emitResult(context.io, state, {
+        json: context.options.json === true,
+        nonInteractive: !context.interactive,
+      })
+    }
+    const hasAnyChange =
+      options.endpointUrl !== undefined ||
+      options.sslCert !== undefined ||
+      options.skillId !== undefined ||
+      options.regeneratePackage === true
+    if (!hasAnyChange) {
+      throw new ConfigError(
+        'SKILL_CONFIGURE_NO_CHANGES',
+        'Pass at least one of --endpoint-url, --ssl-cert, --skill-id, or --regenerate-package.',
+      )
+    }
+    const candidate = cloneRecord(state.raw)
+    const planLines: string[] = []
+    if (options.endpointUrl !== undefined) {
+      if (isPlaceholderEndpointUrl(options.endpointUrl)) {
+        throw new ConfigError('ENDPOINT_INVALID', PLACEHOLDER_ENDPOINT_MESSAGE)
+      }
+      const parsed = AlexaEndpointUrlSchema.safeParse(
+        options.endpointUrl.trim(),
+      )
+      if (!parsed.success) {
+        throw new ConfigError(
+          'ENDPOINT_INVALID',
+          parsed.error.issues[0]?.message ?? 'Invalid endpointUrl.',
+        )
+      }
+      applyEndpointToRaw(candidate, parsed.data)
+      planLines.push(`Set Alexa endpoint URL to ${parsed.data}.`)
+    }
+    if (options.sslCert !== undefined) {
+      const sslCertificateType = resolveSslCertificateType(options.sslCert)
+      applySslCertificateToRaw(candidate, sslCertificateType)
+      planLines.push(`Set SSL certificate type to ${sslCertificateType}.`)
+    }
+    let nextApplicationId =
+      state.mode === 'setup' ? state.applicationId : undefined
+    if (options.skillId !== undefined) {
+      const skillId = options.skillId.trim()
+      if (skillId === '') {
+        throw new ConfigError(
+          'SKILL_ID_INVALID',
+          'Provide a non-empty Alexa Skill ID.',
+        )
+      }
+      if (state.mode === 'config') {
+        const alexa = record(candidate['alexa'])
+        alexa['applicationId'] = skillId
+        candidate['alexa'] = alexa
+      } else {
+        nextApplicationId = skillId
+      }
+      planLines.push(`Set Alexa applicationId to ${skillId}.`)
+    }
+    if (options.regeneratePackage === true) {
+      planLines.push('Regenerate the local Alexa skill package.')
+    }
+
+    const alexaView = record(candidate['alexa'])
+    const effectiveApplicationId =
+      state.mode === 'config'
+        ? typeof alexaView['applicationId'] === 'string'
+          ? alexaView['applicationId']
+          : undefined
+        : nextApplicationId
+    return await runEditableMutation({
+      ctx: context,
+      target: state,
+      candidateRaw: candidate,
+      ...(state.mode === 'setup' && nextApplicationId !== undefined
+        ? { identity: { applicationId: nextApplicationId } }
+        : {}),
+      regenerateSkillPackage: true,
+      forceSkillPackage: options.regeneratePackage === true,
+      planLines,
+      humanLines: ['Skill configuration updated.'],
+      nextSteps: restartNextSteps([
+        'Run "aata skill deploy" to sync the skill with Amazon (or update the Alexa Developer Console manually).',
+      ]),
+      setupNextSteps: [
+        'Run "aata skill deploy" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).',
+        'Run "aata setup pair" to capture your Alexa user ID.',
+      ],
+      requireConfirmation: false,
+      successStatus: 'updated',
+      skillPackagePath: context.paths.skillPackagePath,
+      data: {
+        mode: state.mode,
+        ...(typeof alexaView['endpointUrl'] === 'string'
+          ? { endpointUrl: alexaView['endpointUrl'] }
+          : {}),
+        ...(typeof alexaView['sslCertificateType'] === 'string'
+          ? { sslCertificateType: alexaView['sslCertificateType'] }
+          : {}),
+        ...(effectiveApplicationId !== undefined
+          ? { applicationId: effectiveApplicationId }
+          : {}),
+      },
+    })
+  } catch (error) {
+    return skillError(context, error)
+  }
+}
+
 function statusLines(
   report: SkillRemoteReport,
   state: { built: boolean; failed: boolean },
@@ -827,13 +879,14 @@ export async function runSkillStatus(
   const context = createCommandContext(options)
   try {
     const state = loadSkillState(context)
-    if (isCommandResult(state)) {
+    if (!isEditableState(state)) {
       return emitResult(context.io, state, {
         json: context.options.json === true,
         nonInteractive: !context.interactive,
       })
     }
-    if (state.applicationId === undefined) {
+    const applicationId = skillApplicationId(state)
+    if (applicationId === undefined) {
       return emitResult(
         context.io,
         {
@@ -861,7 +914,7 @@ export async function runSkillStatus(
     const publisher = publisherFor(options, runtime)
     const settings = rawSettings(state.raw)
     const report = await inspectSkillStatus(publisher, {
-      skillId: state.applicationId,
+      skillId: applicationId,
       settings,
     })
     const failed =

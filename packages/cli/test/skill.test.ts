@@ -742,7 +742,7 @@ describe('aata skill deploy', () => {
       skillDetectTunnel: async () => ({
         kind: 'tailscale',
         suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
-        suggestedSslCertificateType: 'Wildcard',
+        suggestedSslCertificateType: 'Trusted',
         funnelActive: false,
         startCommand: 'tailscale funnel 3456',
         cloudflareFallbackCommand:
@@ -1480,7 +1480,7 @@ describe('endpoint validation', () => {
       detectTunnel: async () => ({
         kind: 'tailscale',
         suggestedEndpointUrl: suggested,
-        suggestedSslCertificateType: 'Wildcard',
+        suggestedSslCertificateType: 'Trusted',
         funnelActive: false,
         startCommand: 'tailscale funnel 3456',
         cloudflareFallbackCommand:

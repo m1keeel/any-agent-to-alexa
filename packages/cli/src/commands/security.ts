@@ -7,6 +7,11 @@ import {
   type BridgeConfig,
   type SecurityMode,
 } from '@any-agent-alexa/core'
+import {
+  loadEditableState,
+  isEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { promptPinTwice } from '../setup/prompts.js'
 import {
@@ -14,11 +19,17 @@ import {
   emitResult,
   errorFromUnknown,
   restartNextSteps,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
 } from './common.js'
+
+function record(value: unknown): JsonRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : {}
+}
 
 export interface SecurityCommandOptions extends CommandOptions {
   agent?: string
@@ -37,22 +48,8 @@ interface SecurityRow {
   source: ModeSource
 }
 
-function ensureLoaded(
-  ctx: CommandContext,
-): { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return { raw: loaded.raw, config, sha256: loaded.sha256 }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-function isLoaded(
-  value:
-    { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult,
-): value is { raw: JsonRecord; config: BridgeConfig; sha256: string } {
-  return !('status' in value)
+function ensureLoaded(ctx: CommandContext): EditableState | CommandResult {
+  return loadEditableState(ctx)
 }
 
 function sourceFor(
@@ -139,7 +136,7 @@ export async function runSecurityShow(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -175,7 +172,7 @@ export async function runSecurityMode(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -315,14 +312,10 @@ export async function runSecurityMode(
       setPin(candidate, pin)
     }
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [
         `Set ${mode} for agent "${agentId}"${
           workspaceId !== undefined ? ` in workspace "${workspaceId}"` : ''
@@ -352,13 +345,14 @@ export async function runSecurityPin(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
     })
   }
   try {
+    const targetFile = loaded.mode === 'config' ? 'config.json' : 'setup.json'
     if (options.clear === true) {
       if (context.options.yes !== true && context.options.dryRun !== true) {
         if (context.interactive && context.prompt !== null) {
@@ -397,15 +391,11 @@ export async function runSecurityPin(
       }
       const candidate = cloneRecord(loaded.raw)
       clearPin(candidate)
-      return await runMutation({
+      return await runEditableMutation({
         ctx: context,
+        target: loaded,
         candidateRaw: candidate,
-        transaction: {
-          configPath: context.paths.configPath,
-          configText: context.store.serialize(candidate),
-          configBeforeSha256: loaded.sha256,
-        },
-        planLines: ['Remove pinHash and pinSalt from config.json.'],
+        planLines: [`Remove pinHash and pinSalt from ${targetFile}.`],
         humanLines: ['Verbal PIN cleared.'],
         nextSteps: restartNextSteps([
           'confirm-write agents will fail closed until a new PIN is configured.',
@@ -449,20 +439,200 @@ export async function runSecurityPin(
     }
     const candidate = cloneRecord(loaded.raw)
     setPin(candidate, pin)
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [
-        'Store only the salted scrypt PIN hash and salt in config.json.',
+        `Store only the salted scrypt PIN hash and salt in ${targetFile}.`,
       ],
       humanLines: ['Verbal PIN saved.'],
       nextSteps: restartNextSteps(),
       requireConfirmation: false,
+    })
+  } catch (error) {
+    return emitResult(context.io, errorFromUnknown(context.paths, error), {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+}
+
+function editableAllowedUserIds(state: EditableState): string[] {
+  return state.mode === 'config'
+    ? [...state.config.alexa.allowedUserIds]
+    : [...state.allowedUserIds]
+}
+
+export async function runSecurityUsersList(
+  options: CommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  const loaded = ensureLoaded(context)
+  if (!isEditableState(loaded)) {
+    return emitResult(context.io, loaded, {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+  const allowedUserIds = editableAllowedUserIds(loaded)
+  const human =
+    allowedUserIds.length === 0
+      ? ['No allowed Alexa users configured.']
+      : ['ALLOWED ALEXA USER IDS', ...allowedUserIds.map((id) => `- ${id}`)]
+  return emitResult(
+    context.io,
+    {
+      status: 'ready',
+      actions: [],
+      changed: false,
+      configPath: context.paths.configPath,
+      data: { mode: loaded.mode, allowedUserIds },
+    },
+    {
+      json: context.options.json === true,
+      humanLines: human,
+      nonInteractive: !context.interactive,
+    },
+  )
+}
+
+export async function runSecurityUsersAdd(
+  userId: string,
+  options: CommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  const loaded = ensureLoaded(context)
+  if (!isEditableState(loaded)) {
+    return emitResult(context.io, loaded, {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+  try {
+    const trimmed = userId.trim()
+    if (trimmed === '') {
+      throw new ConfigError(
+        'SECURITY_USER_ID_INVALID',
+        'Provide a non-empty Alexa user ID.',
+      )
+    }
+    const current = editableAllowedUserIds(loaded)
+    if (current.includes(trimmed)) {
+      return emitResult(
+        context.io,
+        {
+          status: 'ready',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          data: { mode: loaded.mode, allowedUserIds: current },
+        },
+        {
+          json: context.options.json === true,
+          humanLines: [
+            `Alexa user ${trimmed} is already allowed. No changes were made.`,
+          ],
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+    const next = [...current, trimmed]
+    if (loaded.mode === 'config') {
+      const candidate = cloneRecord(loaded.raw)
+      const alexa = record(candidate['alexa'])
+      alexa['allowedUserIds'] = next
+      candidate['alexa'] = alexa
+      return await runEditableMutation({
+        ctx: context,
+        target: loaded,
+        candidateRaw: candidate,
+        planLines: [`Add allowed Alexa user ${trimmed}.`],
+        humanLines: [`Allowed Alexa user ${trimmed} added.`],
+        nextSteps: restartNextSteps(),
+        requireConfirmation: true,
+        data: { mode: loaded.mode, allowedUserIds: next },
+      })
+    }
+    return await runEditableMutation({
+      ctx: context,
+      target: loaded,
+      candidateRaw: cloneRecord(loaded.raw),
+      identity: { allowedUserIds: next },
+      planLines: [`Add allowed Alexa user ${trimmed} to the setup draft.`],
+      humanLines: [`Allowed Alexa user ${trimmed} added to setup.json.`],
+      nextSteps: restartNextSteps(),
+      requireConfirmation: true,
+      data: { mode: loaded.mode, allowedUserIds: next },
+    })
+  } catch (error) {
+    return emitResult(context.io, errorFromUnknown(context.paths, error), {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+}
+
+export async function runSecurityUsersRemove(
+  userId: string,
+  options: CommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  const loaded = ensureLoaded(context)
+  if (!isEditableState(loaded)) {
+    return emitResult(context.io, loaded, {
+      json: context.options.json === true,
+      nonInteractive: !context.interactive,
+    })
+  }
+  try {
+    const trimmed = userId.trim()
+    if (trimmed === '') {
+      throw new ConfigError(
+        'SECURITY_USER_ID_INVALID',
+        'Provide a non-empty Alexa user ID.',
+      )
+    }
+    const current = editableAllowedUserIds(loaded)
+    if (!current.includes(trimmed)) {
+      throw new ConfigError(
+        'SECURITY_USER_NOT_FOUND',
+        `Allowed Alexa user "${trimmed}" was not found.`,
+      )
+    }
+    const next = current.filter((id) => id !== trimmed)
+    if (loaded.mode === 'config' && next.length === 0) {
+      throw new ConfigError(
+        'SECURITY_LAST_USER_REQUIRED',
+        'Cannot remove the last allowed Alexa user from config.json (fail-closed). Add another user first.',
+      )
+    }
+    if (loaded.mode === 'config') {
+      const candidate = cloneRecord(loaded.raw)
+      const alexa = record(candidate['alexa'])
+      alexa['allowedUserIds'] = next
+      candidate['alexa'] = alexa
+      return await runEditableMutation({
+        ctx: context,
+        target: loaded,
+        candidateRaw: candidate,
+        planLines: [`Remove allowed Alexa user ${trimmed}.`],
+        humanLines: [`Allowed Alexa user ${trimmed} removed.`],
+        nextSteps: restartNextSteps(),
+        requireConfirmation: true,
+        data: { mode: loaded.mode, allowedUserIds: next },
+      })
+    }
+    return await runEditableMutation({
+      ctx: context,
+      target: loaded,
+      candidateRaw: cloneRecord(loaded.raw),
+      identity: { allowedUserIds: next },
+      planLines: [`Remove allowed Alexa user ${trimmed} from the setup draft.`],
+      humanLines: [`Allowed Alexa user ${trimmed} removed from setup.json.`],
+      nextSteps: restartNextSteps(),
+      requireConfirmation: true,
+      data: { mode: loaded.mode, allowedUserIds: next },
     })
   } catch (error) {
     return emitResult(context.io, errorFromUnknown(context.paths, error), {

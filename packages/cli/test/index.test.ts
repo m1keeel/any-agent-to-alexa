@@ -79,6 +79,25 @@ describe('AATA CLI program', () => {
         '--invocation',
       ]),
     )
+    expect(setup?.commands.map((command) => command.name())).toEqual([
+      'status',
+      'init',
+      'pair',
+    ])
+    const security = program.commands.find(
+      (command) => command.name() === 'security',
+    )
+    expect(security?.commands.map((command) => command.name())).toEqual([
+      'show',
+      'mode',
+      'pin',
+      'users',
+    ])
+    expect(
+      security?.commands
+        .find((command) => command.name() === 'users')
+        ?.commands.map((command) => command.name()),
+    ).toEqual(['list', 'add', 'remove'])
     const echo = program.commands.find((command) => command.name() === 'echo')
     expect(echo?.commands.map((command) => command.name())).toEqual([
       'devices',
@@ -98,6 +117,7 @@ describe('AATA CLI program', () => {
     expect(skill?.commands.map((command) => command.name())).toEqual([
       'auth',
       'deploy',
+      'configure',
       'status',
     ])
     const deploy = skill?.commands.find(
@@ -233,8 +253,8 @@ describe('AATA CLI program', () => {
         error: { code: string; message: string }
       }
       expect(result.status).toBe('error')
-      expect(result.error.code).toBe('ECHO_SETUP_INTERACTIVE_REQUIRED')
-      expect(result.error.message).toContain('TTY')
+      expect(result.error.code).toBe('ECHO_SETUP_FLAGS_REQUIRED')
+      expect(result.error.message).toContain('--device')
     } finally {
       process.exitCode = previousExitCode
       writeSpy.mockRestore()
