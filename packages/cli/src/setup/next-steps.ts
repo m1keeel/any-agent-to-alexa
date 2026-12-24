@@ -1,9 +1,23 @@
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   defaultInvocationName,
+  resolveConfigPath,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import type { SkillPackageSettings } from '@any-agent-alexa/alexa-skill'
+
+function formatSkillDeployCommand(configPath?: string): string {
+  if (
+    configPath === undefined ||
+    resolve(configPath) === resolve(resolveConfigPath())
+  ) {
+    return 'aata skill deploy'
+  }
+  const quoted = /^[A-Za-z0-9_./:@%+=,-]+$/.test(configPath)
+    ? configPath
+    : `'${configPath.replaceAll("'", "'\\''")}'`
+  return `aata --config ${quoted} skill deploy`
+}
 
 function invocation(
   settings: SkillPackageSettings,
@@ -74,10 +88,17 @@ export function initialConsoleInstructions(
   return lines
 }
 
+export interface FinalStartInstructionsOptions {
+  amazonMode?: 'deploy' | 'manual'
+  configPath?: string
+}
+
 export function finalStartInstructions(
   settings: SkillPackageSettings,
   publicPort: number,
+  options: FinalStartInstructionsOptions = {},
 ): string[] {
+  const amazonMode = options.amazonMode ?? 'manual'
   const lines = [
     ...(settings.endpointUrl === undefined
       ? [
@@ -99,17 +120,26 @@ export function finalStartInstructions(
     '',
     '3. Keep the local admin API private; do not expose port 3457.',
     '',
-    '4. In Alexa Developer Console, open Test and select Development.',
-    '',
-    '5. Test in the simulator or on an Echo registered to the same Amazon developer',
-    '   account:',
+    ...(amazonMode === 'deploy'
+      ? [
+          '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+          '   account:',
+        ]
+      : [
+          '4. In Alexa Developer Console, open Test and select Development.',
+          '',
+          '5. Test in the simulator or on an Echo registered to the same Amazon developer',
+          '   account:',
+        ]),
   ]
   for (const locale of settings.enabledLocales) {
     lines.push(`   ${phraseFor(locale, invocation(settings, locale))}`)
   }
   lines.push(
     '',
-    'If the model or endpoint changed, save/build the model again before testing.',
+    amazonMode === 'deploy'
+      ? `If the model or endpoint changes later, run '${formatSkillDeployCommand(options.configPath)}' before testing.`
+      : 'If the model or endpoint changed, save/build the model again before testing.',
     "If the bridge is already running, restart 'aata start' for the changes to take effect.",
   )
   return lines

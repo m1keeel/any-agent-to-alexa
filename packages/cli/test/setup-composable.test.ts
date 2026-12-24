@@ -11,6 +11,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { resolveConfigPath } from '@any-agent-alexa/core'
 import { main } from '../src/index.js'
 import { runSetupStatus } from '../src/commands/setup-status.js'
 import { runSetupInit } from '../src/commands/setup-init.js'
@@ -20,6 +21,7 @@ import { runInvocationSet } from '../src/commands/invocation.js'
 import { runSkillConfigure } from '../src/commands/skill.js'
 import { runSecurityUsersAdd } from '../src/commands/security.js'
 import { runSetup } from '../src/commands/setup.js'
+import { finalStartInstructions } from '../src/setup/next-steps.js'
 import type { TunnelSuggestion } from '../src/setup/tunnel.js'
 import {
   loadSetupState,
@@ -1373,6 +1375,158 @@ describe('setup --resume non-interactive handoff', () => {
     expect(config.alexa.applicationId).toBe('amzn1.ask.skill.both')
     expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.both'])
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
+})
+
+describe('finalStartInstructions amazonMode', () => {
+  const settings = {
+    enabledLocales: ['en-US' as const],
+    defaultLocale: 'en-US' as const,
+    invocationNames: { 'en-US': 'my agent' },
+    endpointUrl: 'https://voice.example.test/alexa',
+  }
+
+  it('defaults to the manual console instructions', () => {
+    const lines = finalStartInstructions(settings, 3456).join('\n')
+    expect(lines).toContain(
+      '4. In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(lines).toContain(
+      '5. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(lines).toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
+    expect(lines).not.toContain('aata skill deploy')
+  })
+
+  it('omits manual console steps in deploy mode and formats the config path', () => {
+    const lines = finalStartInstructions(settings, 3456, {
+      amazonMode: 'deploy',
+      configPath: '/tmp/custom dir/config.json',
+    }).join('\n')
+    expect(lines).not.toContain('In Alexa Developer Console, open Test')
+    expect(lines).toContain(
+      '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(lines).not.toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
+    expect(lines).toContain(
+      "If the model or endpoint changes later, run 'aata --config '/tmp/custom dir/config.json' skill deploy' before testing.",
+    )
+  })
+
+  it('omits --config for the deploy skill command at the default path', () => {
+    const lines = finalStartInstructions(settings, 3456, {
+      amazonMode: 'deploy',
+      configPath: resolveConfigPath(),
+    }).join('\n')
+    expect(lines).toContain("run 'aata skill deploy' before testing.")
+  })
+})
+
+describe('setup --resume amazonMode', () => {
+  it('uses deploy nextSteps when the draft has ask-cli publishing configured', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.deployed-draft',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state).not.toBeNull()
+    const alexa = state!.draft['alexa'] as Record<string, unknown>
+    alexa['publishing'] = { profile: 'default' }
+    writeFileSync(join(dir, 'setup.json'), serializeSetupState(state!))
+
+    const capture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        userId: ['amzn1.ask.account.deployed-draft'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).not.toContain(
+      'In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(nextSteps).toContain(
+      '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(nextSteps).toContain(
+      `run 'aata --config ${configPath} skill deploy' before testing.`,
+    )
+  })
+
+  it('keeps manual console steps when no publishing config exists', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.manual-draft',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const capture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        userId: ['amzn1.ask.account.manual-draft'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).toContain(
+      '4. In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(nextSteps).toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
   })
 })
 

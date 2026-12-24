@@ -292,7 +292,7 @@ async function finalizeSetup(
   options: {
     requireConfirmation: boolean
     directoriesToCreate?: string[]
-    amazonMode?: 'manual' | 'deploy' | 'optional'
+    amazonMode?: 'manual' | 'deploy'
     deployResult?: DeploySkillResult
     extraNextSteps?: string[]
   },
@@ -337,6 +337,12 @@ async function finalizeSetup(
     ...(createDirectories.length > 0 ? { createDirectories } : {}),
   })
 
+  const resolvedAmazonMode: 'deploy' | 'manual' =
+    options.amazonMode ??
+    (options.deployResult !== undefined ||
+    record(draft['alexa'])['publishing'] !== undefined
+      ? 'deploy'
+      : 'manual')
   const planLines = planSummaryLines(
     context,
     finalRaw,
@@ -345,8 +351,7 @@ async function finalizeSetup(
     files,
     'final',
     createDirectories,
-    options.amazonMode ??
-      (options.deployResult !== undefined ? 'deploy' : 'manual'),
+    resolvedAmazonMode,
   )
   const decision = await maybeConfirm(context, planLines, {
     requireConfirmation: options.requireConfirmation,
@@ -393,7 +398,10 @@ async function finalizeSetup(
   const instructions = [
     ...(options.extraNextSteps ?? []),
     ...deployLines,
-    ...finalStartInstructions(settings, config.server.port),
+    ...finalStartInstructions(settings, config.server.port, {
+      amazonMode: resolvedAmazonMode,
+      configPath: context.paths.configPath,
+    }),
   ]
   const doctorLines = doctor.ok
     ? []
