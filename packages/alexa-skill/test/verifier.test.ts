@@ -106,18 +106,47 @@ describe('AskSdkAlexaVerifier', () => {
     expect(result).toMatchObject({ ok: false, statusCode: 401 })
   })
 
-  it('rejects invalid signatures/timestamps with 401', async () => {
+  it('rejects invalid signatures with a sanitized 401 reason', async () => {
     const envelope = fixture()
+    const timestamp = {
+      verify: vi.fn<TimestampVerifierLike['verify']>(async () => undefined),
+    }
     const result = await verifier(undefined, {
       signature: {
         verify: vi.fn(async () => Promise.reject(new Error('bad signature'))),
+      },
+      timestamp,
+    }).verify({
+      rawBody: bodyOf(envelope),
+      headers: headers(),
+      envelope,
+    })
+    expect(result).toEqual({
+      ok: false,
+      statusCode: 401,
+      reason: 'Invalid Alexa request signature',
+    })
+    expect(timestamp.verify).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid timestamps with a sanitized 401 reason', async () => {
+    const envelope = fixture()
+    const result = await verifier(undefined, {
+      timestamp: {
+        verify: vi.fn(async () =>
+          Promise.reject(new Error('stale timestamp secret')),
+        ),
       },
     }).verify({
       rawBody: bodyOf(envelope),
       headers: headers(),
       envelope,
     })
-    expect(result).toMatchObject({ ok: false, statusCode: 401 })
+    expect(result).toEqual({
+      ok: false,
+      statusCode: 401,
+      reason: 'Invalid Alexa request timestamp',
+    })
   })
 
   it('rejects a wrong applicationId with 403', async () => {

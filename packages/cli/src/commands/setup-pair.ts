@@ -183,6 +183,11 @@ export async function runSetupPair(
         candidate = received
         resolveWait()
       },
+      onRejected: (reason) => {
+        context.io.err(
+          `Pairing listener ignored a POST /alexa request: ${reason}.`,
+        )
+      },
       ...(options.signatureVerifier !== undefined
         ? { signatureVerifier: options.signatureVerifier }
         : {}),

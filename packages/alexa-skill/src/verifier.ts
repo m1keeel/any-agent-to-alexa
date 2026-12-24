@@ -116,12 +116,20 @@ export class AskSdkAlexaVerifier implements AlexaRequestVerifier {
           body,
           input.headers as IncomingHttpHeaders,
         )
+      } catch {
+        return {
+          ok: false,
+          statusCode: 401,
+          reason: 'Invalid Alexa request signature',
+        }
+      }
+      try {
         await this.timestampVerifier.verify(body)
       } catch {
         return {
           ok: false,
           statusCode: 401,
-          reason: 'Invalid Alexa request signature or timestamp',
+          reason: 'Invalid Alexa request timestamp',
         }
       }
     }

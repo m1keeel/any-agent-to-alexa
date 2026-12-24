@@ -29,15 +29,21 @@ function makeServer(
   options: {
     applicationId?: string
     signatureVerify?: () => Promise<void>
+    timestampVerify?: () => Promise<void>
+    onRejected?: (reason: string) => void
   } = {},
 ) {
   const signatureVerify = options.signatureVerify ?? (async () => undefined)
+  const timestampVerify = options.timestampVerify ?? (async () => undefined)
   return createPairingServer({
     applicationId: options.applicationId ?? APP_ID,
     port: 0,
     onCandidate,
+    ...(options.onRejected !== undefined
+      ? { onRejected: options.onRejected }
+      : {}),
     signatureVerifier: { verify: vi.fn(signatureVerify) },
-    timestampVerifier: { verify: vi.fn(async () => undefined) },
+    timestampVerifier: { verify: vi.fn(timestampVerify) },
   })
 }
 
@@ -72,12 +78,32 @@ describe('pairing-only server', () => {
     expect(missing.statusCode).toBe(404)
   })
 
+  it('reports missing signature headers while still rejecting with 403', async () => {
+    const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: { 'content-type': 'application/json' },
+      payload: fixture(),
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Missing Alexa signature headers'])
+  })
+
   it('never produces a candidate for an invalid signature', async () => {
     const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
     const server = makeServer((candidate) => candidates.push(candidate), {
       signatureVerify: async () => {
-        throw new Error('bad signature')
+        throw new Error('bad signature secret')
       },
+      onRejected: (reason) => rejected.push(reason),
     })
     const response = await server.app.inject({
       method: 'POST',
@@ -86,12 +112,38 @@ describe('pairing-only server', () => {
       payload: fixture(),
     })
     expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
     expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Invalid Alexa request signature'])
+  })
+
+  it('never produces a candidate for an invalid timestamp', async () => {
+    const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      timestampVerify: async () => {
+        throw new Error('stale timestamp secret')
+      },
+      onRejected: (reason) => rejected.push(reason),
+    })
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: headers(),
+      payload: fixture(),
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Invalid Alexa request timestamp'])
   })
 
   it('never produces a candidate for the wrong applicationId', async () => {
     const candidates: PairingCandidate[] = []
-    const server = makeServer((candidate) => candidates.push(candidate))
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
     const envelope = fixture()
     ;(
       envelope['context'] as {
@@ -105,12 +157,98 @@ describe('pairing-only server', () => {
       payload: envelope,
     })
     expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['applicationId mismatch'])
+    expect(rejected.join('\n')).not.toContain('amzn1.ask.skill.other')
+  })
+
+  it('reports an invalid JSON body without leaking the body', async () => {
+    const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: headers(),
+      payload: '{"broken":"top-secret-body"',
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Invalid JSON request body'])
+    expect(rejected.join('\n')).not.toContain('top-secret-body')
+  })
+
+  it('rejects non-JSON content types with 403 without leaking the raw body', async () => {
+    const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: {
+        'content-type': 'text/plain',
+        ...headers(),
+      },
+      payload: 'top-secret-plain-body',
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Invalid JSON request body'])
+    expect(rejected.join('\n')).not.toContain('top-secret-plain-body')
+  })
+
+  it('reports a missing Alexa userId when the allowlist reason has no userId', async () => {
+    const candidates: PairingCandidate[] = []
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
+    const envelope = fixture()
+    delete (envelope['context'] as { System: { user?: unknown } }).System.user
+    delete (envelope['session'] as { user?: unknown }).user
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: headers(),
+      payload: envelope,
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(candidates).toHaveLength(0)
+    expect(rejected).toEqual(['Missing Alexa userId in request'])
+  })
+
+  it('keeps HTTP 403 fail-closed when onRejected throws', async () => {
+    const candidates: PairingCandidate[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: () => {
+        throw new Error('callback failure')
+      },
+    })
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: { 'content-type': 'application/json' },
+      payload: fixture(),
+    })
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'pairing_required' })
     expect(candidates).toHaveLength(0)
   })
 
   it('emits exactly one candidate per verified unknown-user request', async () => {
     const candidates: PairingCandidate[] = []
-    const server = makeServer((candidate) => candidates.push(candidate))
+    const rejected: string[] = []
+    const server = makeServer((candidate) => candidates.push(candidate), {
+      onRejected: (reason) => rejected.push(reason),
+    })
     const envelope = fixture()
     ;(
       envelope['context'] as { System: { user: { userId: string } } }
@@ -124,6 +262,7 @@ describe('pairing-only server', () => {
     expect(response.statusCode).toBe(403)
     expect(candidates).toHaveLength(1)
     expect(candidates[0]?.userId).toBe('amzn1.ask.account.intruder')
+    expect(rejected).toEqual([])
   })
 
   it('omits deviceId when the request has no Echo device context', async () => {

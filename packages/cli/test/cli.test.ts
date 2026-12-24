@@ -1794,6 +1794,48 @@ describe('setup', () => {
     expect(result.status).toBe('timed_out')
   })
 
+  it('warns interactively when an incoming pairing request is rejected', async () => {
+    const port = await freePort()
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+    })
+    const flowPromise = runPairingFlow({
+      applicationId: 'amzn1.ask.skill.test',
+      host: '127.0.0.1',
+      port,
+      prompt,
+      signatureVerifier: {
+        verify: async () => {
+          throw new Error('bad signature secret')
+        },
+      },
+      timestampVerifier: { verify: async () => undefined },
+      onListening: listening,
+      timeoutMs: 500,
+    })
+    await ready
+    const response = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify({ secret: 'top-secret-body' }),
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'pairing_required' })
+    expect(await flowPromise).toEqual({ status: 'timed_out' })
+    expect(prompt.logs).toContainEqual(
+      'warn:Ignored an incoming POST /alexa request: Invalid Alexa request signature.',
+    )
+    expect(prompt.logs.join('\n')).not.toContain('top-secret-body')
+  })
+
   it('deploys the skill interactively when the opt-in is accepted', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

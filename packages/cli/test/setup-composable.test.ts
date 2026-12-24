@@ -665,6 +665,100 @@ describe('aata setup pair', () => {
     expect(existsSync(configPath)).toBe(false)
   })
 
+  it('logs sanitized rejection diagnostics to stderr while keeping stdout JSON clean', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const port = await freePort()
+    const capture = captureIo()
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const runPromise = runSetupPair({
+      configPath,
+      applicationId: 'amzn1.ask.skill.test',
+      port,
+      timeoutMs: 5000,
+      onListening: listening,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      signatureVerifier: {
+        verify: async (_body, headers) => {
+          if (headers['signature'] === 'secret-bad-signature') {
+            throw new Error('bad signature secret-bad-signature')
+          }
+        },
+      },
+      timestampVerifier: { verify: async () => undefined },
+    })
+    await ready
+    const badSignature = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://secret.example/cert.pem',
+        signature: 'secret-bad-signature',
+      },
+      body: JSON.stringify({ secret: 'top-secret-body' }),
+    })
+    expect(badSignature.status).toBe(403)
+    expect(await badSignature.json()).toEqual({ error: 'pairing_required' })
+
+    const mismatch = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify({
+        ...envelopeFor(
+          'amzn1.ask.account.secret-other',
+          'amzn1.ask.device.secret-other',
+          'amzn1.ask.skill.secret-other',
+        ),
+        secret: 'top-secret-body',
+      }),
+    })
+    expect(mismatch.status).toBe(403)
+    expect(await mismatch.json()).toEqual({ error: 'pairing_required' })
+
+    const paired = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify(
+        envelopeFor('amzn1.ask.account.paired', 'amzn1.ask.device.paired'),
+      ),
+    })
+    expect(paired.status).toBe(403)
+    expect(await runPromise).toBe(0)
+
+    const err = capture.err.join('\n')
+    expect(err).toContain(
+      'Pairing listener ignored a POST /alexa request: Invalid Alexa request signature.',
+    )
+    expect(err).toContain(
+      'Pairing listener ignored a POST /alexa request: applicationId mismatch.',
+    )
+    expect(err).not.toContain('secret-bad-signature')
+    expect(err).not.toContain('secret.example')
+    expect(err).not.toContain('secret-other')
+    expect(err).not.toContain('top-secret-body')
+    expect(capture.out.join('\n')).not.toContain('Pairing listener ignored')
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'ready',
+      data: {
+        applicationId: 'amzn1.ask.skill.test',
+        userId: 'amzn1.ask.account.paired',
+      },
+    })
+  })
+
   it('uses setup.json applicationId and suggests security users add for config.json', async () => {
     const draftDir = tempDir()
     const draftConfig = join(draftDir, 'config.json')
