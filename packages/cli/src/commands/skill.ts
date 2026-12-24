@@ -36,7 +36,6 @@ import {
   resolveSslCertificateType,
   resolveVendorForDeploy,
   skillUiFor,
-  ASK_INSTALL_INSTRUCTIONS,
   PLACEHOLDER_ENDPOINT_MESSAGE,
   type SkillAvailabilityCheck,
   type SkillCommandRunner,
@@ -290,6 +289,7 @@ export async function runSkillList(
       interactive: false,
       yes: true,
       noBrowser: noBrowserFor(options),
+      healthcheckFirst: true,
       ...(options.skillIsAvailable !== undefined
         ? { isAvailable: options.skillIsAvailable }
         : {}),
@@ -313,27 +313,6 @@ export async function runSkillList(
           ...(ready.vendors !== undefined
             ? { data: { vendors: ready.vendors } }
             : {}),
-        },
-        {
-          json: context.options.json === true,
-          nonInteractive: !context.interactive,
-        },
-      )
-    }
-    const health = await ready.publisher.healthcheck()
-    if (!health.ok) {
-      const detail = health.detail?.trim()
-      return emitResult(
-        context.io,
-        {
-          status: 'error',
-          actions: [],
-          changed: false,
-          configPath: context.paths.configPath,
-          error: {
-            code: 'ASK_NOT_INSTALLED',
-            message: `${runtime.binary} is not ready${detail !== undefined && detail !== '' ? `: ${detail}` : ''}. ${ASK_INSTALL_INSTRUCTIONS}`,
-          },
         },
         {
           json: context.options.json === true,
@@ -853,7 +832,7 @@ export async function runSkillDeploy(
                 ]),
           ]
         : [
-            `Restart '${formatAataCommand('start', context.paths.configPath)}' for the changes to take effect.`,
+            `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
             'Test the skill from the Alexa Developer Console or an Echo.',
           ]
     const humanLines = [
@@ -991,7 +970,7 @@ export async function runSkillConfigure(
       humanLines: ['Skill configuration updated.'],
       nextSteps: [
         `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or update the Alexa Developer Console manually).`,
-        `Restart '${formatAataCommand('start', context.paths.configPath)}' for the changes to take effect.`,
+        `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
       ],
       setupNextSteps: [
         `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).`,
@@ -1133,17 +1112,17 @@ export async function runSkillStatus(
     const nextSteps: string[] = []
     if (failed) {
       nextSteps.push(
-        'Fix the reported build errors, then run "aata skill deploy".',
+        `Fix the reported build errors, then run "${formatAataCommand('skill deploy', context.paths.configPath)}".`,
       )
     } else {
       if (!built && inProgress) {
         nextSteps.push(
-          'The skill is still building; re-run "aata skill status" shortly.',
+          `The skill is still building; re-run "${formatAataCommand('skill status', context.paths.configPath)}" shortly.`,
         )
       }
       if (!report.inSync || (!built && !inProgress)) {
         nextSteps.push(
-          'Run "aata skill deploy" to sync the remote skill with local settings.',
+          `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the remote skill with local settings.`,
         )
       }
     }

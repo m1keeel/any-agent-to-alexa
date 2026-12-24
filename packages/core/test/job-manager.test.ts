@@ -4,6 +4,7 @@ import {
   DriverError,
   JobManager,
   SqliteStore,
+  hashPin,
   message,
   type AgentDriver,
   type BridgeConfig,
@@ -275,6 +276,75 @@ describe('JobManager', () => {
     expect(job?.progressSummary).toBe('File src/app.ts')
     expect(job?.errorMessage).toBe('Write approval denied: Write notas.txt.')
     expect(job?.errorMessage).not.toContain('../')
+  })
+
+  it('persists sanitized approval summaries in confirm-write mode', async () => {
+    const workspace = '/tmp/aata-onboarding-test/workspace'
+    const driver: AgentDriver = {
+      ...fakeDriver(async (_input, emit) => {
+        setTimeout(() => {
+          emit({
+            type: 'needs_approval',
+            approvalId: 'approval-path',
+            summary:
+              'Write ../../../../tmp/aata-onboarding-test/workspace/notas.txt.',
+          })
+        }, 20)
+        return {
+          cancel: async () => undefined,
+          respondApproval: async () => undefined,
+        }
+      }),
+      capabilities: {
+        streaming: true,
+        resumeSession: false,
+        cancel: true,
+        readOnlyFlag: false,
+        approvalGate: true,
+      },
+    }
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+        const agents = input['agents'] as Record<
+          string,
+          Record<string, unknown>
+        >
+        agents['claude']!['securityMode'] = 'confirm-write'
+        input['workspaces'] = {
+          dev: {
+            path: workspace,
+            displayName: 'Dev',
+            aliases: ['dev'],
+          },
+        }
+      },
+    })
+
+    const ask = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+      workspaceHint: 'dev',
+    })
+    expect(ask.outcome).toBe('needs_approval')
+    expect(ask.approvalId).toBeDefined()
+
+    const confirmPromise = manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    await vi.advanceTimersByTimeAsync(20)
+    const confirmed = await confirmPromise
+    expect(confirmed.outcome).toBe('needs_approval')
+    const job = store.getJob(ask.jobId ?? '')
+    expect(job?.status).toBe('needs_approval')
+    expect(job?.progressSummary).toBe('Write notas.txt.')
+    const pending = store.listPendingApprovals({ status: 'pending' })
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.summary).toBe('Write notas.txt.')
   })
 
   it('fails closed when a read-only driver requests approval', async () => {

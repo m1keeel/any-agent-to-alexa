@@ -75,6 +75,11 @@ function isWindowsStylePath(value: string): boolean {
   return value.includes('\\') || /^[A-Za-z]:/.test(value)
 }
 
+function windowsDriveLetter(value: string): string | undefined {
+  const match = /^([A-Za-z]):[/\\]/.exec(value)
+  return match?.[1]?.toLowerCase()
+}
+
 function normalizePathSegments(value: string): string[] {
   const normalized = value.replaceAll('\\', '/').replace(/^[A-Za-z]:\//, '')
   const raw = normalized
@@ -128,14 +133,25 @@ function sanitizePathToken(token: string, workspaceCwd?: string): string {
   const isAbsolute =
     normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
   const segments = normalizePathSegments(pathPart)
-  if (segments.length === 0 || (isAbsolute && segments.length < 3)) {
+  const pathDrive = windowsDriveLetter(pathPart)
+  if (
+    segments.length === 0 ||
+    (isAbsolute && segments.length < 3 && pathDrive === undefined)
+  ) {
     return token
   }
   if (workspaceCwd !== undefined) {
     const workspaceSegments = normalizePathSegments(workspaceCwd)
     const caseInsensitive =
       isWindowsStylePath(pathPart) || isWindowsStylePath(workspaceCwd)
-    if (matchesWorkspacePrefix(segments, workspaceSegments, caseInsensitive)) {
+    const workspaceDrive = windowsDriveLetter(workspaceCwd)
+    const drivesCompatible =
+      pathDrive === undefined ||
+      (workspaceDrive !== undefined && pathDrive === workspaceDrive)
+    if (
+      drivesCompatible &&
+      matchesWorkspacePrefix(segments, workspaceSegments, caseInsensitive)
+    ) {
       const separator =
         pathPart.includes('\\') && !pathPart.includes('/') ? '\\' : '/'
       return `${segments.slice(workspaceSegments.length).join(separator)}${suffix}`

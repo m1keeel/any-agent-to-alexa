@@ -82,7 +82,7 @@ async function applyLocalesChange(
     regenerateSkillPackage: true,
     planLines,
     humanLines: [humanLine],
-    nextSteps: manualAlexaUpdateReminder(),
+    nextSteps: manualAlexaUpdateReminder(context.paths.configPath),
     requireConfirmation: false,
     skillPackagePath: context.paths.skillPackagePath,
   })

@@ -91,7 +91,7 @@ export function finalStartInstructions(
     ...(settings.endpointUrl === undefined
       ? [
           'Endpoint: no public HTTPS /alexa endpoint is configured yet.',
-          `Run '${formatAataCommand('setup', options.configPath)}' and set the Endpoint section before testing the Echo.`,
+          `Run "${formatAataCommand('setup', options.configPath)}" and set the Endpoint section before testing the Echo.`,
           '',
         ]
       : []),
@@ -126,9 +126,9 @@ export function finalStartInstructions(
   lines.push(
     '',
     amazonMode === 'deploy'
-      ? `If the model or endpoint changes later, run '${formatAataCommand('skill deploy', options.configPath)}' before testing.`
+      ? `If the model or endpoint changes later, run "${formatAataCommand('skill deploy', options.configPath)}" before testing.`
       : 'If the model or endpoint changed, save/build the model again before testing.',
-    `If the bridge is already running, restart '${formatAataCommand('start', options.configPath)}' for the changes to take effect.`,
+    `If the bridge is already running, restart "${formatAataCommand('start', options.configPath)}" for the changes to take effect.`,
   )
   return lines
 }
@@ -136,9 +136,9 @@ export function finalStartInstructions(
 export function manualAlexaUpdateReminder(configPath?: string): string[] {
   return [
     'The local skill package was updated.',
-    `Run '${formatAataCommand('skill deploy', configPath)}' to sync Amazon automatically via ask-cli.`,
+    `Run "${formatAataCommand('skill deploy', configPath)}" to sync Amazon automatically via ask-cli.`,
     'Manual fallback: in Alexa Developer Console, open the affected locale(s), paste',
     'the updated JSON in CUSTOM → Interaction Model → JSON Editor, then choose Save',
-    `Model and Build Model. Restart '${formatAataCommand('start', configPath)}' for the changes to take effect.`,
+    `Model and Build Model. Restart "${formatAataCommand('start', configPath)}" for the changes to take effect.`,
   ]
 }

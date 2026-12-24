@@ -98,6 +98,14 @@ if (scenario === 'hang') {
   await new Promise(() => {})
 }
 
+if (args.includes('--version')) {
+  if (scenario === 'version-fail') {
+    fail('ask-cli version check failed')
+  }
+  process.stdout.write('ask-cli 2.30.0\n')
+  process.exit(0)
+}
+
 if (scenario === 'auth-fail') {
   fail('401 Unauthorized: profile is not configured')
 }
@@ -128,14 +136,6 @@ if (scenario === 'structured-error') {
       access_token: 'Atza|abc.def',
     })}`,
   )
-}
-
-if (args.includes('--version')) {
-  if (scenario === 'version-fail') {
-    fail('ask-cli version check failed')
-  }
-  process.stdout.write('ask-cli 2.30.0\n')
-  process.exit(0)
 }
 
 if (args[0] !== 'smapi') {

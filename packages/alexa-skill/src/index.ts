@@ -39,5 +39,4 @@ export {
   type SkillPackageSettings,
   type ValidatedSkillPackage,
 } from './skill-package.js'
-export type { RemoteSkillSummary } from './publisher/index.js'
 export * from './publisher/index.js'

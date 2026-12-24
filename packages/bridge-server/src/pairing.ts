@@ -175,7 +175,15 @@ export function createPairingServer(
 
   app.setErrorHandler(async (error, request, reply) => {
     if (request.url.startsWith('/alexa')) {
-      notifyRejected('Invalid JSON request body')
+      const statusCode = (error as { statusCode?: unknown }).statusCode
+      const code = (error as { code?: unknown }).code
+      const nonJsonContentType =
+        statusCode === 415 || code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE'
+      notifyRejected(
+        nonJsonContentType
+          ? 'Missing or non-JSON request body'
+          : 'Invalid JSON request body',
+      )
       return reply.code(403).send({ error: 'pairing_required' })
     }
     const rawStatus = (error as { statusCode?: unknown }).statusCode

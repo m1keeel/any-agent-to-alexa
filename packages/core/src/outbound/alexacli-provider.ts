@@ -64,8 +64,9 @@ function scrubSecrets(value: string): string {
 
 export function sanitizeTextForAlexacli(text: string): string {
   return text
+    .normalize('NFC')
     .replace(/ñ(?=[iIíÍ])/g, 'n')
-    .replace(/Ñ(?=[IÍ])/g, 'N')
+    .replace(/Ñ(?=[iIíÍ])/g, 'N')
     .replace(/ñ/g, 'ni')
     .replace(/Ñ(?=\p{Lu})/gu, 'NI')
     .replace(/Ñ/g, 'Ni')

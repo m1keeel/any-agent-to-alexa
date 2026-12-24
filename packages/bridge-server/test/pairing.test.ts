@@ -188,20 +188,37 @@ describe('pairing-only server', () => {
     const server = makeServer((candidate) => candidates.push(candidate), {
       onRejected: (reason) => rejected.push(reason),
     })
-    const response = await server.app.inject({
+    const plain = await server.app.inject({
       method: 'POST',
       url: '/alexa',
       headers: {
-        'content-type': 'text/plain',
         ...headers(),
+        'content-type': 'text/plain',
       },
       payload: 'top-secret-plain-body',
     })
-    expect(response.statusCode).toBe(403)
-    expect(response.json()).toEqual({ error: 'pairing_required' })
+    expect(plain.statusCode).toBe(403)
+    expect(plain.json()).toEqual({ error: 'pairing_required' })
     expect(candidates).toHaveLength(0)
-    expect(rejected).toEqual(['Invalid JSON request body'])
+    expect(rejected).toEqual(['Missing or non-JSON request body'])
     expect(rejected.join('\n')).not.toContain('top-secret-plain-body')
+
+    const xml = await server.app.inject({
+      method: 'POST',
+      url: '/alexa',
+      headers: {
+        ...headers(),
+        'content-type': 'application/xml',
+      },
+      payload: '<secret>top-secret-xml-body</secret>',
+    })
+    expect(xml.statusCode).toBe(403)
+    expect(xml.json()).toEqual({ error: 'pairing_required' })
+    expect(rejected).toEqual([
+      'Missing or non-JSON request body',
+      'Missing or non-JSON request body',
+    ])
+    expect(rejected.join('\n')).not.toContain('top-secret-xml-body')
   })
 
   it('reports a missing Alexa userId when the allowlist reason has no userId', async () => {

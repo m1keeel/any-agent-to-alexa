@@ -191,6 +191,30 @@ describe('sanitizeProgressSummary', () => {
     ).toBe('File notes.txt')
   })
 
+  it('matches Windows drive letters case-insensitively and rejects mismatched or missing drives', () => {
+    expect(
+      sanitizeProgressSummary(
+        'Edit D:\\workspace\\src\\app.ts',
+        'd:\\workspace',
+      ),
+    ).toBe('Edit src\\app.ts')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\file.txt', 'D:\\workspace'),
+    ).toBe('Edit file.txt')
+    expect(
+      sanitizeProgressSummary(
+        'Edit D:\\workspace\\src\\app.ts',
+        'C:\\workspace',
+      ),
+    ).toBe('Edit D:\\workspace\\src\\app.ts')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\file.txt', 'C:\\workspace'),
+    ).toBe('Edit D:\\workspace\\file.txt')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\src\\app.ts', '/workspace'),
+    ).toBe('Edit D:\\workspace\\src\\app.ts')
+  })
+
   it('shortens absolute paths inside the workspace and preserves other absolute paths', () => {
     expect(
       sanitizeProgressSummary(

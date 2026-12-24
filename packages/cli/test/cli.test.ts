@@ -986,7 +986,14 @@ describe('locale and invocation management', () => {
         join(dir, 'skill-package', 'interactionModels', 'custom', 'es-ES.json'),
       ),
     ).toBe(true)
-    expect(capture.out.join('\n')).toContain('aata start')
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const next = payload.nextSteps.join('\n')
+    expect(next).toContain(
+      `Run "aata --config ${configPath} skill deploy" to sync Amazon automatically via ask-cli.`,
+    )
+    expect(next).toContain(
+      `Restart "aata --config ${configPath} start" for the changes to take effect.`,
+    )
   })
 
   it('requires a replacement when disabling the default locale', async () => {

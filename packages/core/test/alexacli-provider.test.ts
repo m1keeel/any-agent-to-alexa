@@ -71,6 +71,10 @@ describe('sanitizeTextForAlexacli', () => {
     expect(sanitizeTextForAlexacli('ESPAÑA AÑO Ñandú')).toBe(
       'ESPANIA ANIO Niandu',
     )
+    expect(sanitizeTextForAlexacli('Ñiqui Ñi')).toBe('Niqui Ni')
+    expect(sanitizeTextForAlexacli('an\u0303o man\u0303ana')).toBe(
+      'anio maniana',
+    )
   })
 
   it('strips inverted punctuation and normalizes typographic punctuation', () => {

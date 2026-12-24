@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -524,6 +525,14 @@ describe('aata skill list', () => {
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
     const recorded = askCalls(env)
     expect(
+      recorded.filter((call) => call.args.includes('--version')),
+    ).toHaveLength(1)
+    expect(
+      recorded.findIndex((call) => call.args.includes('--version')),
+    ).toBeLessThan(
+      recorded.findIndex((call) => call.args.includes('get-vendor-list')),
+    )
+    expect(
       recorded.some((call) => call.args.includes('list-skills-for-vendor')),
     ).toBe(true)
     expect(
@@ -531,6 +540,36 @@ describe('aata skill list', () => {
         (call) => call.args[0] === 'configure' || call.args[0] === 'npm',
       ),
     ).toBe(false)
+  })
+
+  it('checks publisher health before vendor discovery and skips redundant healthchecks', async () => {
+    const dir = testDir()
+    const events: string[] = []
+    const publisher = fakePublisher({
+      healthcheck: async () => {
+        events.push('healthcheck')
+        return { ok: true, version: '2.30.0' }
+      },
+      listVendors: async () => {
+        events.push('listVendors')
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
+      listSkills: async () => {
+        events.push('listSkills')
+        return []
+      },
+    })
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath: join(dir, 'config.json'),
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    expect(events).toEqual(['healthcheck', 'listVendors', 'listSkills'])
   })
 
   it('reports an empty development-stage list in human output', async () => {
@@ -727,10 +766,15 @@ describe('aata skill list', () => {
     )
   })
 
-  it('fails closed when the publisher healthcheck fails', async () => {
+  it('fails closed when the publisher healthcheck fails before vendor discovery', async () => {
     const dir = testDir()
+    let listVendorsCalls = 0
     const publisher = fakePublisher({
       healthcheck: async () => ({ ok: false, detail: 'broken ask binary' }),
+      listVendors: async () => {
+        listVendorsCalls += 1
+        return [{ id: 'VENDOR_1', name: 'Fake Vendor', roles: [] }]
+      },
     })
     const capture = captureIo()
     const code = await runSkillList({
@@ -745,6 +789,7 @@ describe('aata skill list', () => {
     expect(parseJson(capture.out)).toMatchObject({
       error: { code: 'ASK_NOT_INSTALLED' },
     })
+    expect(listVendorsCalls).toBe(0)
   })
 })
 
@@ -1424,7 +1469,7 @@ describe('aata skill status', () => {
     expect(payload.data.built).toBe(false)
     expect(payload.data.report.status.manifest.status).toBe('IN_PROGRESS')
     expect(payload.nextSteps.join('\n')).toContain('still building')
-    expect(payload.nextSteps.join('\n')).not.toContain('aata skill deploy')
+    expect(payload.nextSteps.join('\n')).not.toContain('skill deploy')
 
     const human = captureIo()
     const humanCode = await runSkillStatus({
@@ -1491,7 +1536,9 @@ describe('aata skill status', () => {
     expect(payload.data.report.drift.map((item) => item.kind)).toContain(
       'interactionModel',
     )
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `Run "aata --config ${configPath} skill deploy"`,
+    )
     expect(payload.nextSteps.join('\n')).not.toContain('still building')
 
     const human = captureIo()
@@ -1624,7 +1671,9 @@ describe('aata skill status', () => {
     expect(payload.data.report.drift.map((item) => item.kind)).toContain(
       'extraLocale',
     )
-    expect(payload.nextSteps?.join('\n')).toContain('aata skill deploy')
+    expect(payload.nextSteps?.join('\n')).toContain(
+      `Run "aata --config ${configPath} skill deploy"`,
+    )
     expect(payload.nextSteps?.join('\n')).not.toContain('still building')
   })
 
@@ -1668,7 +1717,9 @@ describe('aata skill status', () => {
     expect(kinds).toContain('extraLocale')
     expect(kinds).toContain('invocationName')
     expect(kinds).toContain('enablement')
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `Run "aata --config ${configPath} skill deploy"`,
+    )
   })
 
   it('exits 1 when a build failed', async () => {
@@ -1720,6 +1771,43 @@ describe('aata skill status', () => {
     const lines = human.out.join('\n')
     expect(lines).toContain('en-US: FAILED')
     expect(lines).toContain('Warning: one or more builds failed.')
+  })
+
+  it('formats custom --config paths in nextSteps with double outer quotes', async () => {
+    const dir = testDir()
+    const spacedDir = join(dir, 'my config')
+    mkdirSync(spacedDir)
+    const configPath = writeCliConfig(spacedDir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const publisher = fakePublisher({
+      getSkillStatus: async () => ({
+        manifest: { status: 'IN_PROGRESS', errors: [] },
+        interactionModels: { 'en-US': { status: 'IN_PROGRESS', errors: [] } },
+      }),
+      getManifestSummary: async () => ({
+        endpointUrl: 'https://old.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        locales: ['en-US'],
+      }),
+      getInteractionModelInvocationName: async () => 'my agent',
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const next = payload.nextSteps.join('\n')
+    expect(next).toContain(`"aata --config '${configPath}' skill status"`)
+    expect(next).toContain(`"aata --config '${configPath}' skill deploy"`)
+    expect(next).not.toContain("'aata --config")
   })
 
   it('requires an applicationId', async () => {

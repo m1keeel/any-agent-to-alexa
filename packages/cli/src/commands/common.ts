@@ -255,9 +255,7 @@ function setupNextStepsFor(
   }
   const cleaned = options.nextSteps
     .map((line) =>
-      line
-        .replace(" Restart 'aata start' for the changes to take effect.", '')
-        .trim(),
+      line.replace(/ Restart .* for the changes to take effect\.$/, '').trim(),
     )
     .filter((line) => line !== '' && line !== RESTART_REMINDER)
   return [...new Set([...cleaned, SETUP_DRAFT_UPDATED_NOTE])]

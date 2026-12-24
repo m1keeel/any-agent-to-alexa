@@ -205,10 +205,10 @@ export async function runSetupPair(
           errorResult(
             context.paths,
             'PAIRING_PORT_IN_USE',
-            `Cannot start the pairing listener on ${host}:${String(port)} because the port is already in use. Stop '${formatAataCommand('start', context.paths.configPath)}' or any other process using that port before pairing.`,
+            `Cannot start the pairing listener on ${host}:${String(port)} because the port is already in use. Stop "${formatAataCommand('start', context.paths.configPath)}" or any other process using that port before pairing.`,
             {
               nextSteps: [
-                `Stop the process using port ${String(port)} (for example '${formatAataCommand('start', context.paths.configPath)}'), then re-run '${formatAataCommand('setup pair', context.paths.configPath)}'.`,
+                `Stop the process using port ${String(port)} (for example "${formatAataCommand('start', context.paths.configPath)}"), then re-run "${formatAataCommand('setup pair', context.paths.configPath)}".`,
               ],
             },
           ),

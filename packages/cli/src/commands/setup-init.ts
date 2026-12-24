@@ -264,8 +264,8 @@ export async function runSetupInit(
         nextSteps: [
           `Setup draft written to ${context.paths.setupStatePath}.`,
           'Customize it with typed commands: aata agents, aata workspaces, aata locales, aata invocation, aata security.',
-          `Configure the Alexa skill with '${formatAataCommand('skill deploy', context.paths.configPath)}' or '${formatAataCommand('skill configure --endpoint-url <url> --ssl-cert <type>', context.paths.configPath)}'.`,
-          `Expose port ${String(port)} and run '${formatAataCommand('setup pair --timeout 180 --json', context.paths.configPath)}', then finalize with '${formatAataCommand('setup --resume --user-id <id> --yes --json', context.paths.configPath)}'.`,
+          `Configure the Alexa skill with "${formatAataCommand('skill deploy', context.paths.configPath)}" or "${formatAataCommand('skill configure --endpoint-url <url> --ssl-cert <type>', context.paths.configPath)}".`,
+          `Expose port ${String(port)} and run "${formatAataCommand('setup pair --timeout 180 --json', context.paths.configPath)}", then finalize with "${formatAataCommand('setup --resume --user-id <id> --yes --json', context.paths.configPath)}".`,
         ],
       },
       {

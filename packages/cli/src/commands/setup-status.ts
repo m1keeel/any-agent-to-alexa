@@ -226,42 +226,42 @@ function nextStepsForState(
   switch (state) {
     case 'unconfigured':
       return [
-        `Run '${formatAataCommand('setup init --agent <driver> --locale <locale> --yes --json', configPath)}' to create a setup draft.`,
+        `Run "${formatAataCommand('setup init --agent <driver> --locale <locale> --yes --json', configPath)}" to create a setup draft.`,
       ]
     case 'local_ready':
       return [
-        `Deploy the Alexa skill with '${formatAataCommand('skill deploy', configPath)}' or configure the Skill ID with '${formatAataCommand('skill configure --skill-id <id>', configPath)}'.`,
+        `Deploy the Alexa skill with "${formatAataCommand('skill deploy', configPath)}" or configure the Skill ID with "${formatAataCommand('skill configure --skill-id <id>', configPath)}".`,
         exposeNextStep(publicPort, tunnel),
-        `Run '${formatAataCommand('setup pair --timeout 180 --json', configPath)}' while triggering the skill from Alexa.`,
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
       ]
     case 'console_ready':
       return [
         exposeNextStep(publicPort, tunnel),
-        `Run '${formatAataCommand('setup pair --timeout 180 --json', configPath)}' while triggering the skill from Alexa.`,
-        `After confirming the captured user, run '${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}'.`,
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
+        `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}".`,
       ]
     case 'pairing':
       return [
-        `Run '${formatAataCommand('setup pair --timeout 180 --json', configPath)}' while triggering the skill from Alexa.`,
-        `After confirming the captured user, run '${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}'.`,
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
+        `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}".`,
       ]
     case 'ready':
       return [
-        `Run '${formatAataCommand('doctor --json', configPath)}' to verify the installation.`,
-        `Start the bridge with '${formatAataCommand('start', configPath)}'.`,
+        `Run "${formatAataCommand('doctor --json', configPath)}" to verify the installation.`,
+        `Start the bridge with "${formatAataCommand('start', configPath)}".`,
       ]
     case 'invalid_config': {
       const target = invalidPath ?? configPath
       if (target === setupStatePath) {
         return [
           `Fix the invalid setup draft at ${target}.`,
-          `Or reset it with '${formatAataCommand('setup init --force --agent <driver> --locale <locale> --yes --json', configPath)}'.`,
-          `Then re-run '${formatAataCommand('setup status --json', configPath)}' to verify the next onboarding step.`,
+          `Or reset it with "${formatAataCommand('setup init --force --agent <driver> --locale <locale> --yes --json', configPath)}".`,
+          `Then re-run "${formatAataCommand('setup status --json', configPath)}" to verify the next onboarding step.`,
         ]
       }
       return [
         `Fix the invalid configuration at ${target}.`,
-        `Then re-run '${formatAataCommand('setup status --json', configPath)}' to verify the next onboarding step.`,
+        `Then re-run "${formatAataCommand('setup status --json', configPath)}" to verify the next onboarding step.`,
       ]
     }
   }

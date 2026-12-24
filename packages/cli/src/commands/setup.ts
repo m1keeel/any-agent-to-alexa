@@ -1008,7 +1008,7 @@ export async function runSetup(
           configPath: context.paths.configPath,
           error: {
             code: 'SETUP_STATE_EXISTS',
-            message: `A resumable setup was found. Run '${formatAataCommand('setup --resume', context.paths.configPath)}' to continue.`,
+            message: `A resumable setup was found. Run "${formatAataCommand('setup --resume', context.paths.configPath)}" to continue.`,
           },
         },
         { json: context.options.json === true, nonInteractive: true },
@@ -1349,7 +1349,7 @@ export async function runSetup(
           const fallbackNote =
             outcome.kind === 'declined'
               ? [
-                  `You can run '${formatAataCommand('skill deploy', context.paths.configPath)}' later to automate the manual steps.`,
+                  `You can run "${formatAataCommand('skill deploy', context.paths.configPath)}" later to automate the manual steps.`,
                 ]
               : []
           return setupResult(context, 'needs_alexa_setup', applied.actions, {
@@ -1424,7 +1424,7 @@ async function runSetupResume(
           changed: false,
           configPath: context.paths.configPath,
           nextSteps: [
-            `Run '${formatAataCommand('setup --resume', context.paths.configPath)}' in an interactive terminal to enter the Skill ID.`,
+            `Run "${formatAataCommand('setup --resume', context.paths.configPath)}" in an interactive terminal to enter the Skill ID.`,
           ],
         },
         { json: context.options.json === true, nonInteractive: true },
@@ -1464,7 +1464,7 @@ async function runSetupResume(
         configPath: context.paths.configPath,
         nextSteps: [
           'Dry run: pairing was not started and setup state was not modified.',
-          `Run '${formatAataCommand('setup --resume', context.paths.configPath)}' in an interactive terminal to pair a user.`,
+          `Run "${formatAataCommand('setup --resume', context.paths.configPath)}" in an interactive terminal to pair a user.`,
         ],
       },
       { json: context.options.json === true, nonInteractive: true },

@@ -322,12 +322,46 @@ describe('aata setup status', () => {
       ),
     ).toBe(0)
     const activePayload = parseJson(activeCapture.out) as {
+      data: { state: string }
       nextSteps: string[]
     }
+    expect(activePayload.data.state).toBe('local_ready')
     const activeNext = activePayload.nextSteps.join('\n')
     expect(activeNext).toContain('Tailscale Funnel is already active')
     expect(activeNext).not.toContain('tailscale funnel')
     expect(activeNext).not.toContain('cloudflared')
+
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.console',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const consoleCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, consoleCapture.io, {
+          detectTunnel: async () => ({
+            ...tunnelSuggestion,
+            suggestedEndpointUrl: 'https://host.ts.net/alexa',
+            funnelActive: true,
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const consolePayload = parseJson(consoleCapture.out) as {
+      data: { state: string }
+      nextSteps: string[]
+    }
+    expect(consolePayload.data.state).toBe('console_ready')
+    const consoleNext = consolePayload.nextSteps.join('\n')
+    expect(consoleNext).toContain('Tailscale Funnel is already active')
+    expect(consoleNext).not.toContain('tailscale funnel')
+    expect(consoleNext).not.toContain('cloudflared')
 
     const stoppedCapture = captureIo()
     expect(
@@ -653,6 +687,7 @@ describe('aata setup init', () => {
     const payload = parseJson(capture.out) as { nextSteps: string[] }
     const nextSteps = payload.nextSteps.join('\n')
     expect(nextSteps).toContain(`aata --config '${configPath}' skill deploy`)
+    expect(nextSteps).toContain(`"aata --config '${configPath}' skill deploy"`)
     expect(nextSteps).toContain(
       `aata --config '${configPath}' skill configure --endpoint-url <url> --ssl-cert <type>`,
     )
@@ -662,6 +697,54 @@ describe('aata setup init', () => {
     expect(nextSteps).toContain(
       `aata --config '${configPath}' setup --resume --user-id <id> --yes --json`,
     )
+    expect(nextSteps).not.toContain("'aata --config")
+  })
+
+  it('propagates custom config paths with double-quoted hints into locale and invocation reminders', async () => {
+    const dir = tempDir()
+    const spacedDir = join(dir, 'my config')
+    mkdirSync(spacedDir, { recursive: true })
+    const configPath = writeCliConfig(spacedDir)
+    const localeCapture = captureIo()
+    expect(
+      await runLocalesEnable('es-ES', {
+        configPath,
+        yes: true,
+        json: true,
+        io: localeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const localeNext = (
+      parseJson(localeCapture.out) as { nextSteps: string[] }
+    ).nextSteps.join('\n')
+    expect(localeNext).toContain(`"aata --config '${configPath}' skill deploy"`)
+    expect(localeNext).toContain(
+      `Restart "aata --config '${configPath}' start"`,
+    )
+    expect(localeNext).not.toContain("'aata --config")
+
+    const invocationCapture = captureIo()
+    expect(
+      await runInvocationSet(['mi', 'agente'], {
+        configPath,
+        locale: 'es-ES',
+        yes: true,
+        json: true,
+        io: invocationCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const invocationNext = (
+      parseJson(invocationCapture.out) as { nextSteps: string[] }
+    ).nextSteps.join('\n')
+    expect(invocationNext).toContain(
+      `"aata --config '${configPath}' skill deploy"`,
+    )
+    expect(invocationNext).toContain(
+      `Restart "aata --config '${configPath}' start"`,
+    )
+    expect(invocationNext).not.toContain("'aata --config")
   })
 
   it('supports --dry-run and non-interactive confirmation', async () => {
@@ -1509,7 +1592,7 @@ describe('finalStartInstructions amazonMode', () => {
       'If the model or endpoint changed, save/build the model again before testing.',
     )
     expect(lines).toContain(
-      "If the model or endpoint changes later, run 'aata --config '/tmp/custom dir/config.json' skill deploy' before testing.",
+      `If the model or endpoint changes later, run "aata --config '/tmp/custom dir/config.json' skill deploy" before testing.`,
     )
   })
 
@@ -1518,7 +1601,7 @@ describe('finalStartInstructions amazonMode', () => {
       amazonMode: 'deploy',
       configPath: resolveConfigPath(),
     }).join('\n')
-    expect(lines).toContain("run 'aata skill deploy' before testing.")
+    expect(lines).toContain('run "aata skill deploy" before testing.')
   })
 })
 
@@ -1574,7 +1657,7 @@ describe('setup --resume amazonMode', () => {
       '4. Test in the simulator or on an Echo registered to the same Amazon developer',
     )
     expect(nextSteps).toContain(
-      `run 'aata --config ${configPath} skill deploy' before testing.`,
+      `run "aata --config ${configPath} skill deploy" before testing.`,
     )
   })
 
