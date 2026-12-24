@@ -62,6 +62,9 @@ import { runSetupStatus } from './commands/setup-status.js'
 import { runSetupInit, type SetupInitOptions } from './commands/setup-init.js'
 import { runSetupPair } from './commands/setup-pair.js'
 import type { GlobalCliOptions } from './commands/common.js'
+import { suppressSqliteExperimentalWarning } from './node-warnings.js'
+
+suppressSqliteExperimentalWarning()
 
 export const CLI_VERSION = '0.1.0'
 

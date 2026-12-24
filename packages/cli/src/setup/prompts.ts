@@ -506,10 +506,16 @@ async function promptAgents(
           ? { hint: template.note }
           : {}),
   }))
+  const initialKinds =
+    Object.keys(agents).length === 0
+      ? AGENT_TEMPLATES.map((template) => template.kind).filter((kind) =>
+          detectedAgents.has(kind),
+        )
+      : [...currentKinds].filter(isAgentKind)
   const selected = await prompt.multiselect({
     message: 'Agent drivers to enable',
     options,
-    initialValues: [...currentKinds].filter(isAgentKind),
+    initialValues: initialKinds,
     required: true,
   })
   if (selected === null || selected.length === 0) {

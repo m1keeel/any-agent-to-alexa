@@ -167,7 +167,9 @@ function planSummaryLines(
   )
   return [
     `Config path: ${context.paths.configPath}`,
-    `Setup state path: ${context.paths.setupStatePath}`,
+    ...(authMode === 'state'
+      ? [`Setup state path: ${context.paths.setupStatePath}`]
+      : []),
     `Locales: ${enabled.join(', ')} (default ${String(alexa['defaultLocale'])})`,
     `Agents: ${agents.join(', ') || '(none)'}`,
     `Workspaces: ${workspaces.join(', ') || '(none)'}`,
@@ -1418,6 +1420,8 @@ async function runSetupResume(
   }
 
   const draft = ensureDraftShape(state.draft, context.paths.configPath)
+  const amazonMode =
+    record(draft['alexa'])['publishing'] !== undefined ? 'deploy' : 'manual'
   validateWorkspacePaths(draft, [])
   if (options.sslCert !== undefined) {
     applySslCertFlag(draft, options.sslCert)
@@ -1433,6 +1437,7 @@ async function runSetupResume(
   if (userIds.length > 0) {
     return await finalizeSetup(context, draft, applicationId, userIds, state, {
       requireConfirmation: false,
+      amazonMode,
     })
   }
 
@@ -1559,5 +1564,6 @@ async function runSetupResume(
   const confirmed = [...new Set([...userIds, pairing.candidate.userId])]
   return await finalizeSetup(context, draft, applicationId, confirmed, state, {
     requireConfirmation: false,
+    amazonMode,
   })
 }
