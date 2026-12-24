@@ -66,6 +66,105 @@ const CATEGORY_RULES: readonly CategoryRule[] = [
   },
 ]
 
+const TRAVERSAL_PATH_PATTERN = /(^|[\s([{"'=:])((?:\.\.[/\\])+[^\s]+)/g
+const ABSOLUTE_PATH_PATTERN =
+  /(^|[\s([{"'=:])((?:\/[^\s/]+){3,}\/?|[A-Za-z]:[/\\][^\s]+|\\\\[^\s]+)/g
+const TRAILING_PUNCTUATION_PATTERN = /[.,:;)\]}'"]+$/
+
+function isWindowsStylePath(value: string): boolean {
+  return value.includes('\\') || /^[A-Za-z]:/.test(value)
+}
+
+function normalizePathSegments(value: string): string[] {
+  const normalized = value.replaceAll('\\', '/').replace(/^[A-Za-z]:\//, '')
+  const raw = normalized
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+  let index = 0
+  while (index < raw.length && raw[index] === '..') {
+    index += 1
+  }
+  const segments: string[] = []
+  for (const segment of raw.slice(index)) {
+    if (segment === '..') {
+      segments.pop()
+    } else {
+      segments.push(segment)
+    }
+  }
+  return segments
+}
+
+function matchesWorkspacePrefix(
+  segments: readonly string[],
+  workspaceSegments: readonly string[],
+  caseInsensitive: boolean,
+): boolean {
+  if (
+    workspaceSegments.length === 0 ||
+    segments.length <= workspaceSegments.length
+  ) {
+    return false
+  }
+  return workspaceSegments.every((segment, index) => {
+    const candidate = segments[index]
+    if (candidate === undefined) {
+      return false
+    }
+    return caseInsensitive
+      ? candidate.toLowerCase() === segment.toLowerCase()
+      : candidate === segment
+  })
+}
+
+function sanitizePathToken(token: string, workspaceCwd?: string): string {
+  const punctuation = TRAILING_PUNCTUATION_PATTERN.exec(token)
+  const suffix = punctuation?.[0] ?? ''
+  const pathPart = suffix === '' ? token : token.slice(0, -suffix.length)
+  if (pathPart === '') {
+    return token
+  }
+  const normalized = pathPart.replaceAll('\\', '/')
+  const isAbsolute =
+    normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
+  const segments = normalizePathSegments(pathPart)
+  if (segments.length === 0 || (isAbsolute && segments.length < 3)) {
+    return token
+  }
+  if (workspaceCwd !== undefined) {
+    const workspaceSegments = normalizePathSegments(workspaceCwd)
+    const caseInsensitive =
+      isWindowsStylePath(pathPart) || isWindowsStylePath(workspaceCwd)
+    if (matchesWorkspacePrefix(segments, workspaceSegments, caseInsensitive)) {
+      const separator =
+        pathPart.includes('\\') && !pathPart.includes('/') ? '\\' : '/'
+      return `${segments.slice(workspaceSegments.length).join(separator)}${suffix}`
+    }
+  }
+  if (isAbsolute) {
+    return token
+  }
+  const basename = segments[segments.length - 1]
+  return basename === undefined ? token : `${basename}${suffix}`
+}
+
+export function sanitizeProgressSummary(
+  summary: string,
+  workspaceCwd?: string,
+): string {
+  if (summary === '') {
+    return summary
+  }
+  const replaceToken = (
+    _match: string,
+    prefix: string,
+    token: string,
+  ): string => `${prefix}${sanitizePathToken(token, workspaceCwd)}`
+  return summary
+    .replace(TRAVERSAL_PATH_PATTERN, replaceToken)
+    .replace(ABSOLUTE_PATH_PATTERN, replaceToken)
+}
+
 export function classifyToolCategory(
   toolName?: string | null,
   progressSummary?: string | null,

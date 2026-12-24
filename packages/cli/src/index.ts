@@ -75,17 +75,12 @@ interface StartCliOptions {
   localPort?: string
 }
 
-interface DoctorCliOptions {
-  json?: boolean
-}
-
 interface EchoSetupCommandOptions {
   binary?: string
   device?: string
   announce?: boolean
   proactive?: boolean
   disable?: boolean
-  json?: boolean
 }
 
 interface LocaleCliOptions {
@@ -193,6 +188,7 @@ export function buildProgram(): Command {
     .option('--json', 'print a redacted JSON result')
     .option('--yes', 'approve the resolved scope without prompting')
     .option('--accessible', 'use accessible prompt rendering')
+  program.configureHelp({ showGlobalOptions: true })
 
   const setup = program
     .command('setup')
@@ -239,12 +235,8 @@ export function buildProgram(): Command {
   setup
     .command('status')
     .description('Read-only preflight of runtime, onboarding state and tools')
-    .option('--json', 'print a JSON result')
-    .action(async (options: { json?: boolean }) => {
-      process.exitCode = await runSetupStatus({
-        ...globalOptions(program),
-        ...(options.json === true ? { json: true } : {}),
-      })
+    .action(async () => {
+      process.exitCode = await runSetupStatus(globalOptions(program))
     })
 
   setup
@@ -276,8 +268,7 @@ export function buildProgram(): Command {
     )
     .option('--create-directory', 'create missing workspace directories')
     .option('--force', 'replace an existing setup.json draft')
-    .option('--json', 'print a JSON result')
-    .action(async (options: SetupInitOptions & { json?: boolean }) => {
+    .action(async (options: SetupInitOptions) => {
       // Commander assigns options shared with the root setup command to the
       // parent command even when they appear after `init`.
       const parent = setup.opts<SetupInitOptions>()
@@ -310,7 +301,7 @@ export function buildProgram(): Command {
       if (options.force === true) {
         merged.force = true
       }
-      if (options.json === true || program.opts().json === true) {
+      if (program.opts().json === true) {
         merged.json = true
       }
       process.exitCode = await runSetupInit(merged)
@@ -322,13 +313,11 @@ export function buildProgram(): Command {
     .option('--application-id <id>', 'Alexa Skill ID')
     .option('--port <n>', 'local port for the pairing listener')
     .option('--timeout <seconds>', 'pairing timeout in seconds (5-600)')
-    .option('--json', 'print a JSON result')
     .action(
       async (options: {
         applicationId?: string
         port?: string
         timeout?: string
-        json?: boolean
       }) => {
         const port = parseStrictIntOption(options.port)
         const timeout = parseStrictIntOption(options.timeout)
@@ -339,7 +328,6 @@ export function buildProgram(): Command {
           ...(applicationId !== undefined ? { applicationId } : {}),
           ...(port !== undefined ? { port } : {}),
           ...(timeout !== undefined ? { timeout } : {}),
-          ...(options.json === true ? { json: true } : {}),
         })
       },
     )
@@ -363,12 +351,11 @@ export function buildProgram(): Command {
   program
     .command('doctor')
     .description('Check runtime, config, security, database and drivers')
-    .option('--json', 'print a JSON report')
-    .action(async (options: DoctorCliOptions) => {
+    .action(async () => {
       const global = globalOptions(program)
       process.exitCode = await runDoctor({
         ...(global.config !== undefined ? { configPath: global.config } : {}),
-        json: options.json === true || program.opts().json === true,
+        ...(global.json === true ? { json: true } : {}),
       })
     })
 
@@ -570,34 +557,28 @@ export function buildProgram(): Command {
   securityUsers
     .command('list')
     .description('List allowed Alexa user IDs')
-    .option('--json', 'print a JSON result')
-    .action(async (options: { json?: boolean }) => {
-      process.exitCode = await runSecurityUsersList({
-        ...globalOptions(program),
-        ...(options.json === true ? { json: true } : {}),
-      })
+    .action(async () => {
+      process.exitCode = await runSecurityUsersList(globalOptions(program))
     })
   securityUsers
     .command('add')
     .description('Allow an Alexa user ID')
     .argument('<userId>', 'Alexa user ID')
-    .option('--json', 'print a JSON result')
-    .action(async (userId: string, options: { json?: boolean }) => {
-      process.exitCode = await runSecurityUsersAdd(userId, {
-        ...globalOptions(program),
-        ...(options.json === true ? { json: true } : {}),
-      })
+    .action(async (userId: string) => {
+      process.exitCode = await runSecurityUsersAdd(
+        userId,
+        globalOptions(program),
+      )
     })
   securityUsers
     .command('remove')
     .description('Remove an allowed Alexa user ID')
     .argument('<userId>', 'Alexa user ID')
-    .option('--json', 'print a JSON result')
-    .action(async (userId: string, options: { json?: boolean }) => {
-      process.exitCode = await runSecurityUsersRemove(userId, {
-        ...globalOptions(program),
-        ...(options.json === true ? { json: true } : {}),
-      })
+    .action(async (userId: string) => {
+      process.exitCode = await runSecurityUsersRemove(
+        userId,
+        globalOptions(program),
+      )
     })
 
   const invocation = program
@@ -651,11 +632,11 @@ export function buildProgram(): Command {
   echo
     .command('devices')
     .description('List discovered Echo devices')
-    .option('--json', 'print a JSON result')
-    .action(async (options: { json?: boolean }) => {
+    .option('--binary <path>', 'alexacli executable')
+    .action(async (options: { binary?: string }) => {
       process.exitCode = await runEchoDevices({
         ...globalOptions(program),
-        ...(options.json === true ? { json: true } : {}),
+        ...options,
       })
     })
   echo
@@ -664,16 +645,14 @@ export function buildProgram(): Command {
     .argument('<text...>', 'text to speak')
     .option('-d, --device <name>', 'target Echo device')
     .option('--announce', 'announce on all Echo devices')
-    .option('--json', 'print a JSON result')
     .action(
       async (
         text: string[],
-        options: { device?: string; announce?: boolean; json?: boolean },
+        options: { device?: string; announce?: boolean },
       ) => {
         process.exitCode = await runEchoSpeak({
           ...globalOptions(program),
           ...options,
-          ...(options.json === true ? { json: true } : {}),
           text: text.join(' '),
         })
       },
@@ -683,33 +662,25 @@ export function buildProgram(): Command {
     .description('Send a natural-language command to Alexa')
     .argument('<text...>', 'command to send')
     .option('-d, --device <name>', 'target Echo device')
-    .option('--json', 'print a JSON result')
-    .action(
-      async (text: string[], options: { device?: string; json?: boolean }) => {
-        process.exitCode = await runEchoCommand({
-          ...globalOptions(program),
-          ...options,
-          ...(options.json === true ? { json: true } : {}),
-          text: text.join(' '),
-        })
-      },
-    )
+    .action(async (text: string[], options: { device?: string }) => {
+      process.exitCode = await runEchoCommand({
+        ...globalOptions(program),
+        ...options,
+        text: text.join(' '),
+      })
+    })
   echo
     .command('ask')
     .description('Ask Alexa a question and print the response')
     .argument('<text...>', 'question to ask')
     .option('-d, --device <name>', 'target Echo device')
-    .option('--json', 'print a JSON result')
-    .action(
-      async (text: string[], options: { device?: string; json?: boolean }) => {
-        process.exitCode = await runEchoAsk({
-          ...globalOptions(program),
-          ...options,
-          ...(options.json === true ? { json: true } : {}),
-          text: text.join(' '),
-        })
-      },
-    )
+    .action(async (text: string[], options: { device?: string }) => {
+      process.exitCode = await runEchoAsk({
+        ...globalOptions(program),
+        ...options,
+        text: text.join(' '),
+      })
+    })
   echo
     .command('bind')
     .description('Bind an observed Ask device id to an Echo')
@@ -730,12 +701,10 @@ export function buildProgram(): Command {
     .option('--proactive', 'enable proactive Echo notifications')
     .option('--no-proactive', 'disable proactive Echo notifications')
     .option('--disable', 'disable Echo outbound and echo-default notifications')
-    .option('--json', 'print a JSON result')
     .action(async (options: EchoSetupCommandOptions) => {
       process.exitCode = await runEchoSetup({
         ...globalOptions(program),
         ...options,
-        ...(options.json === true ? { json: true } : {}),
       })
     })
 
@@ -784,16 +753,12 @@ export function buildProgram(): Command {
     )
     .option('--skill-id <id>', 'Alexa skill ID (applicationId)')
     .option('--regenerate-package', 'force regeneration of the skill package')
-    .option('--json', 'print a JSON result')
-    .action(
-      async (options: SkillConfigureCommandOptions & { json?: boolean }) => {
-        process.exitCode = await runSkillConfigure({
-          ...globalOptions(program),
-          ...options,
-          ...(options.json === true ? { json: true } : {}),
-        })
-      },
-    )
+    .action(async (options: SkillConfigureCommandOptions) => {
+      process.exitCode = await runSkillConfigure({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
   skill
     .command('status')
     .description('Compare the remote development skill with local settings')

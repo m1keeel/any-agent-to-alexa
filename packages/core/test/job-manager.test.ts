@@ -229,6 +229,54 @@ describe('JobManager', () => {
     expect(store.listJobs()).toHaveLength(1)
   })
 
+  it('sanitizes traversal paths before storing progress and approval summaries', async () => {
+    const workspace = '/tmp/aata-onboarding-test/workspace'
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary:
+            'File ../../../../tmp/aata-onboarding-test/workspace/src/app.ts',
+          toolName: 'edit',
+        })
+        emit({
+          type: 'needs_approval',
+          approvalId: 'approval-path',
+          summary:
+            'Write ../../../../tmp/aata-onboarding-test/workspace/notas.txt.',
+        })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        input['workspaces'] = {
+          dev: {
+            path: workspace,
+            displayName: 'Dev',
+            aliases: ['dev'],
+          },
+        }
+      },
+    })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+      workspaceHint: 'dev',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.progressSummary).toBe('File src/app.ts')
+    expect(job?.errorMessage).toBe('Write approval denied: Write notas.txt.')
+    expect(job?.errorMessage).not.toContain('../')
+  })
+
   it('fails closed when a read-only driver requests approval', async () => {
     let cancelCalls = 0
     const driver = fakeDriver(async (_input, emit) => {

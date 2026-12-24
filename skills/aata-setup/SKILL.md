@@ -192,6 +192,10 @@ If the user wants proactive announcements or `aata echo`:
    npx aata-agents doctor --json
    ```
 
+   Verify `status === "ready"` and `data.ok === true`, then inspect
+   `data.checks` for any `warn` or `fail` entries and resolve them before
+   starting the bridge.
+
 2. Give the user the exact start command:
 
    ```bash

@@ -22,6 +22,7 @@ import {
 import { promptEchoOnboarding, setEchoConfig } from '../setup/echo.js'
 
 export interface EchoDevicesOptions extends CommandOptions {
+  binary?: string
   env?: NodeJS.ProcessEnv
   provider?: AlexaOutboundProvider
 }
@@ -118,9 +119,10 @@ function echoError(ctx: CommandContext, error: unknown): number {
 
 function deviceSummary(
   device: EchoDevice,
-  config: BridgeConfig,
+  defaultDevice: string | undefined,
+  deviceMap: Readonly<Record<string, string>>,
 ): Record<string, unknown> {
-  const boundAskDeviceIds = Object.entries(config.outbound.alexa.deviceMap)
+  const boundAskDeviceIds = Object.entries(deviceMap)
     .filter(([, name]) => name === device.name)
     .map(([askDeviceId]) => askDeviceId)
   return {
@@ -132,7 +134,7 @@ function deviceSummary(
       ? { deviceType: device.deviceType }
       : {}),
     ...(device.online !== undefined ? { online: device.online } : {}),
-    isDefault: config.outbound.alexa.defaultDevice === device.name,
+    isDefault: defaultDevice === device.name,
     boundAskDeviceIds,
   }
 }
@@ -175,15 +177,39 @@ export async function runEchoDevices(
   const ctx = createCommandContext(options)
   try {
     const state = loadEditableState(ctx)
+    let binary: string
+    let timeoutMs: number
+    let defaultDevice: string | undefined
+    let deviceMap: Readonly<Record<string, string>>
     if (!isEditableState(state)) {
-      return emitResult(ctx.io, state, {
-        json: ctx.options.json === true,
-        nonInteractive: !ctx.interactive,
-      })
+      if (state.error?.code !== 'CONFIG_OR_SETUP_REQUIRED') {
+        return emitResult(ctx.io, state, {
+          json: ctx.options.json === true,
+          nonInteractive: !ctx.interactive,
+        })
+      }
+      binary = options.binary?.trim() || 'alexacli'
+      timeoutMs = 15000
+      defaultDevice = undefined
+      deviceMap = {}
+    } else {
+      const { config } = state
+      binary = options.binary?.trim() || config.outbound.alexa.binary
+      timeoutMs = config.outbound.alexa.timeoutMs
+      defaultDevice = config.outbound.alexa.defaultDevice
+      deviceMap = config.outbound.alexa.deviceMap
     }
-    const { config } = state
-    const devices = await providerFor(config, options).listDevices()
-    const summaries = devices.map((device) => deviceSummary(device, config))
+    const provider =
+      options.provider ??
+      new AlexacliOutboundProvider({
+        binary,
+        timeoutMs,
+        ...(options.env !== undefined ? { env: options.env } : {}),
+      })
+    const devices = await provider.listDevices()
+    const summaries = devices.map((device) =>
+      deviceSummary(device, defaultDevice, deviceMap),
+    )
     return emitResult(
       ctx.io,
       {
