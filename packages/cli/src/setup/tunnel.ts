@@ -210,7 +210,7 @@ export async function detectTunnelSuggestion(
   return {
     kind: 'tailscale',
     suggestedEndpointUrl: `https://${hostname}/alexa`,
-    suggestedSslCertificateType: 'Wildcard',
+    suggestedSslCertificateType: 'Trusted',
     funnelActive,
     startCommand: `tailscale funnel ${String(publicPort)}`,
     cloudflareFallbackCommand,

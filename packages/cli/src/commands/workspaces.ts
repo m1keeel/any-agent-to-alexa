@@ -9,13 +9,18 @@ import {
   type WorkspaceConfig,
 } from '@any-agent-alexa/core'
 import { normalizeAliases, slugifyId } from '../catalog/agents.js'
+import {
+  loadEditableState,
+  isEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import {
   createCommandContext,
   emitResult,
   errorFromUnknown,
   restartNextSteps,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
@@ -37,22 +42,8 @@ function record(value: unknown): JsonRecord {
     : {}
 }
 
-function ensureLoaded(
-  ctx: CommandContext,
-): { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return { raw: loaded.raw, config, sha256: loaded.sha256 }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-function isLoaded(
-  value:
-    { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult,
-): value is { raw: JsonRecord; config: BridgeConfig; sha256: string } {
-  return !('status' in value)
+function ensureLoaded(ctx: CommandContext): EditableState | CommandResult {
+  return loadEditableState(ctx)
 }
 
 function enabledAgents(config: BridgeConfig): Array<[string, string]> {
@@ -175,7 +166,7 @@ export async function runWorkspacesList(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -224,7 +215,7 @@ export async function runWorkspacesAdd(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -413,15 +404,11 @@ export async function runWorkspacesAdd(
     }
     candidate['defaults'] = defaults
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-        createDirectories: createDirectory ? [path] : [],
-      },
+      createDirectories: createDirectory ? [path] : [],
       planLines: [
         `Add workspace "${id}" at ${path}.`,
         ...(createDirectory ? [`Create an empty directory at ${path}.`] : []),
@@ -444,7 +431,7 @@ export async function runWorkspacesConfigure(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -589,15 +576,11 @@ export async function runWorkspacesConfigure(
     }
     candidate['workspaces'] = workspaces
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-        createDirectories: createDirectory ? [path] : [],
-      },
+      createDirectories: createDirectory ? [path] : [],
       planLines: [
         `Configure workspace "${workspaceId}" at ${path}.`,
         ...(createDirectory ? [`Create an empty directory at ${path}.`] : []),
@@ -620,7 +603,7 @@ export async function runWorkspacesRemove(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -643,14 +626,10 @@ export async function runWorkspacesRemove(
     const workspaces = record(candidate['workspaces'])
     delete workspaces[workspaceId]
     candidate['workspaces'] = workspaces
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [`Remove workspace "${workspaceId}".`],
       humanLines: [`Workspace "${workspaceId}" removed.`],
       nextSteps: restartNextSteps(),
@@ -670,7 +649,7 @@ export async function runWorkspacesDefault(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -687,14 +666,10 @@ export async function runWorkspacesDefault(
     const defaults = record(candidate['defaults'])
     defaults['workspaceId'] = workspaceId
     candidate['defaults'] = defaults
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [`Set default workspace to "${workspaceId}".`],
       humanLines: [`Default workspace set to "${workspaceId}".`],
       nextSteps: restartNextSteps(),

@@ -40,7 +40,7 @@ describe('detectTunnelSuggestion', () => {
     expect(suggestion).toEqual({
       kind: 'tailscale',
       suggestedEndpointUrl: 'https://my-mac.tail1234.ts.net/alexa',
-      suggestedSslCertificateType: 'Wildcard',
+      suggestedSslCertificateType: 'Trusted',
       funnelActive: true,
       startCommand: 'tailscale funnel 3456',
       cloudflareFallbackCommand:

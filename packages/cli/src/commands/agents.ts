@@ -16,6 +16,11 @@ import {
   slugifyId,
   type AgentTemplate,
 } from '../catalog/agents.js'
+import {
+  loadEditableState,
+  isEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { promptAgentConfiguration } from '../setup/prompts.js'
 import {
@@ -23,7 +28,7 @@ import {
   createCommandContext,
   errorFromUnknown,
   restartNextSteps,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
@@ -255,22 +260,8 @@ function createAgentEntry(
   }
 }
 
-function ensureLoaded(
-  ctx: CommandContext,
-): { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return { raw: loaded.raw, config, sha256: loaded.sha256 }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-function isLoaded(
-  value:
-    { raw: JsonRecord; config: BridgeConfig; sha256: string } | CommandResult,
-): value is { raw: JsonRecord; config: BridgeConfig; sha256: string } {
-  return !('status' in value)
+function ensureLoaded(ctx: CommandContext): EditableState | CommandResult {
+  return loadEditableState(ctx)
 }
 
 function enabledAgentEntries(
@@ -285,7 +276,7 @@ export async function runAgentsList(
   const ctx = { ...options }
   const context = createCommandContext(ctx)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -329,13 +320,14 @@ export async function runAgentsList(
 async function promptAgentIdentity(
   context: CommandContext,
   template: AgentTemplate,
+  existingAgents: JsonRecord,
   initialId?: string,
 ): Promise<{ id: string; displayName: string; aliases: string[] } | null> {
   const prompt = context.prompt
   if (prompt === null) {
     return null
   }
-  const agents = record((context.store.load().raw as JsonRecord)['agents'])
+  const agents = existingAgents
   let id = initialId ?? template.defaultId
   if (initialId === undefined) {
     const answer = await prompt.text({
@@ -382,7 +374,7 @@ export async function runAgentsAdd(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -434,7 +426,11 @@ export async function runAgentsAdd(
     const template = agentTemplateFor(kind)
     let identity: { id: string; displayName: string; aliases: string[] }
     if (context.prompt !== null) {
-      const prompted = await promptAgentIdentity(context, template)
+      const prompted = await promptAgentIdentity(
+        context,
+        template,
+        record(loaded.raw['agents']),
+      )
       if (prompted === null) {
         return emitResult(
           context.io,
@@ -510,14 +506,10 @@ export async function runAgentsAdd(
     }
     candidate['defaults'] = defaults
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [
         `Add agent "${identity.id}" (${kind}).`,
         `Default agent: ${String(defaults['agentId'])}`,
@@ -540,7 +532,7 @@ export async function runAgentsConfigure(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -701,14 +693,10 @@ export async function runAgentsConfigure(
     }
     candidate['agents'] = candidateAgents
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [`Configure agent "${agentId}" (${kind}).`],
       humanLines: [`Agent "${agentId}" updated.`],
       nextSteps: restartNextSteps(),
@@ -728,7 +716,7 @@ export async function runAgentsRemove(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -779,14 +767,10 @@ export async function runAgentsRemove(
     }
     candidate['workspaces'] = workspaces
 
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [
         `Remove agent "${agentId}" and its workspace security overrides.`,
       ],
@@ -808,7 +792,7 @@ export async function runAgentsDefault(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -832,14 +816,10 @@ export async function runAgentsDefault(
     const defaults = record(candidate['defaults'])
     defaults['agentId'] = agentId
     candidate['defaults'] = defaults
-    return await runMutation({
+    return await runEditableMutation({
       ctx: context,
+      target: loaded,
       candidateRaw: candidate,
-      transaction: {
-        configPath: context.paths.configPath,
-        configText: context.store.serialize(candidate),
-        configBeforeSha256: loaded.sha256,
-      },
       planLines: [`Set default agent to "${agentId}".`],
       humanLines: [`Default agent set to "${agentId}".`],
       nextSteps: restartNextSteps(),

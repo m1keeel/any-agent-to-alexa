@@ -4,20 +4,19 @@ import {
   enabledLocalesOf,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
-import { localeLabel, isSupportedLocale } from '../catalog/locales.js'
 import {
-  cloneRecord,
-  packageMatches,
-  projectPackage,
-  rawSettings,
-  type JsonRecord,
-} from '../setup/planner.js'
+  loadEditableState,
+  isEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
+import { localeLabel, isSupportedLocale } from '../catalog/locales.js'
+import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { manualAlexaUpdateReminder } from '../setup/next-steps.js'
 import {
   createCommandContext,
   emitResult,
   errorFromUnknown,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
@@ -27,43 +26,8 @@ export interface LocaleCommandOptions extends CommandOptions {
   defaultLocale?: string
 }
 
-function ensureLoaded(ctx: CommandContext):
-  | {
-      raw: JsonRecord
-      sha256: string
-      enabled: SupportedLocale[]
-      defaultLocale: SupportedLocale
-    }
-  | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return {
-      raw: loaded.raw,
-      sha256: loaded.sha256,
-      enabled: enabledLocalesOf(config),
-      defaultLocale: config.alexa.defaultLocale,
-    }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-function isLoaded(
-  value:
-    | {
-        raw: JsonRecord
-        sha256: string
-        enabled: SupportedLocale[]
-        defaultLocale: SupportedLocale
-      }
-    | CommandResult,
-): value is {
-  raw: JsonRecord
-  sha256: string
-  enabled: SupportedLocale[]
-  defaultLocale: SupportedLocale
-} {
-  return !('status' in value)
+function ensureLoaded(ctx: CommandContext): EditableState | CommandResult {
+  return loadEditableState(ctx)
 }
 
 function parseLocale(value: string): SupportedLocale {
@@ -106,32 +70,16 @@ function writeLocalesCandidate(
 
 async function applyLocalesChange(
   context: CommandContext,
-  loaded: { raw: JsonRecord; sha256: string },
+  loaded: EditableState,
   candidate: JsonRecord,
   planLines: string[],
   humanLine: string,
 ): Promise<number> {
-  const configText = context.store.serialize(candidate)
-  const configChanged =
-    configText !== JSON.stringify(loaded.raw, null, 2) + '\n'
-  const settings = rawSettings(candidate)
-  const files = projectPackage(settings)
-  const packageChanged = !packageMatches(files, context.paths.skillPackagePath)
-  return await runMutation({
+  return await runEditableMutation({
     ctx: context,
+    target: loaded,
     candidateRaw: candidate,
-    transaction: {
-      configPath: context.paths.configPath,
-      ...(configChanged
-        ? { configText, configBeforeSha256: loaded.sha256 }
-        : {}),
-      ...(packageChanged
-        ? {
-            skillPackagePath: context.paths.skillPackagePath,
-            skillPackageFiles: files,
-          }
-        : {}),
-    },
+    regenerateSkillPackage: true,
     planLines,
     humanLines: [humanLine],
     nextSteps: manualAlexaUpdateReminder(),
@@ -145,17 +93,19 @@ export async function runLocalesList(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
     })
   }
+  const enabled = enabledLocalesOf(loaded.config)
+  const defaultLocale = loaded.config.alexa.defaultLocale
   const rows = SUPPORTED_LOCALES.map((locale) => ({
     locale,
     label: localeLabel(locale),
-    enabled: loaded.enabled.includes(locale),
-    default: loaded.defaultLocale === locale,
+    enabled: enabled.includes(locale),
+    default: defaultLocale === locale,
   }))
   const human = [
     'LOCALE\tENABLED\tDEFAULT\tLABEL',
@@ -187,7 +137,7 @@ export async function runLocalesEnable(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -195,14 +145,12 @@ export async function runLocalesEnable(
   }
   try {
     const locale = parseLocale(rawLocale)
-    const enabled = loaded.enabled.includes(locale)
-      ? [...loaded.enabled]
-      : [...loaded.enabled, locale]
-    const candidate = writeLocalesCandidate(
-      loaded.raw,
-      enabled,
-      loaded.defaultLocale,
-    )
+    const currentEnabled = enabledLocalesOf(loaded.config)
+    const currentDefault = loaded.config.alexa.defaultLocale
+    const enabled = currentEnabled.includes(locale)
+      ? [...currentEnabled]
+      : [...currentEnabled, locale]
+    const candidate = writeLocalesCandidate(loaded.raw, enabled, currentDefault)
     return await applyLocalesChange(
       context,
       loaded,
@@ -224,7 +172,7 @@ export async function runLocalesDisable(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -232,20 +180,21 @@ export async function runLocalesDisable(
   }
   try {
     const locale = parseLocale(rawLocale)
-    if (!loaded.enabled.includes(locale)) {
+    const currentEnabled = enabledLocalesOf(loaded.config)
+    let defaultLocale = loaded.config.alexa.defaultLocale
+    if (!currentEnabled.includes(locale)) {
       throw new ConfigError(
         'LOCALE_NOT_ENABLED',
         `Locale ${locale} is not enabled.`,
       )
     }
-    if (loaded.enabled.length <= 1) {
+    if (currentEnabled.length <= 1) {
       throw new ConfigError(
         'LOCALE_LAST_ENABLED',
         'At least one locale must remain enabled.',
       )
     }
-    let defaultLocale = loaded.defaultLocale
-    if (loaded.defaultLocale === locale) {
+    if (defaultLocale === locale) {
       if (options.defaultLocale !== undefined) {
         defaultLocale = parseLocale(options.defaultLocale)
         if (defaultLocale === locale) {
@@ -257,7 +206,7 @@ export async function runLocalesDisable(
       } else if (context.interactive && context.prompt !== null) {
         const selected = await context.prompt.select<SupportedLocale>({
           message: `Choose a new default locale before disabling ${locale}`,
-          options: loaded.enabled
+          options: currentEnabled
             .filter((entry) => entry !== locale)
             .map((entry) => ({ value: entry, label: localeLabel(entry) })),
         })
@@ -284,7 +233,7 @@ export async function runLocalesDisable(
         )
       }
     }
-    const enabled = loaded.enabled.filter((entry) => entry !== locale)
+    const enabled = currentEnabled.filter((entry) => entry !== locale)
     if (!enabled.includes(defaultLocale)) {
       enabled.push(defaultLocale)
     }
@@ -314,7 +263,7 @@ export async function runLocalesDefault(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -322,9 +271,10 @@ export async function runLocalesDefault(
   }
   try {
     const locale = parseLocale(rawLocale)
-    const enabled = loaded.enabled.includes(locale)
-      ? [...loaded.enabled]
-      : [...loaded.enabled, locale]
+    const currentEnabled = enabledLocalesOf(loaded.config)
+    const enabled = currentEnabled.includes(locale)
+      ? [...currentEnabled]
+      : [...currentEnabled, locale]
     const candidate = writeLocalesCandidate(loaded.raw, enabled, locale)
     return await applyLocalesChange(
       context,

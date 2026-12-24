@@ -6,20 +6,19 @@ import {
   normalizeInvocationName,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
-import { isSupportedLocale, localeLabel } from '../catalog/locales.js'
 import {
-  cloneRecord,
-  packageMatches,
-  projectPackage,
-  rawSettings,
-  type JsonRecord,
-} from '../setup/planner.js'
+  loadEditableState,
+  isEditableState,
+  type EditableState,
+} from '../config/editable-state.js'
+import { isSupportedLocale, localeLabel } from '../catalog/locales.js'
+import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { manualAlexaUpdateReminder } from '../setup/next-steps.js'
 import {
   createCommandContext,
   emitResult,
   errorFromUnknown,
-  runMutation,
+  runEditableMutation,
   type CommandContext,
   type CommandOptions,
   type CommandResult,
@@ -29,43 +28,8 @@ export interface InvocationCommandOptions extends CommandOptions {
   locale?: string
 }
 
-function ensureLoaded(ctx: CommandContext):
-  | {
-      raw: JsonRecord
-      sha256: string
-      enabled: SupportedLocale[]
-      names: Record<string, string | undefined>
-    }
-  | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return {
-      raw: loaded.raw,
-      sha256: loaded.sha256,
-      enabled: enabledLocalesOf(config),
-      names: config.alexa.invocationNames,
-    }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-function isLoaded(
-  value:
-    | {
-        raw: JsonRecord
-        sha256: string
-        enabled: SupportedLocale[]
-        names: Record<string, string | undefined>
-      }
-    | CommandResult,
-): value is {
-  raw: JsonRecord
-  sha256: string
-  enabled: SupportedLocale[]
-  names: Record<string, string | undefined>
-} {
-  return !('status' in value)
+function ensureLoaded(ctx: CommandContext): EditableState | CommandResult {
+  return loadEditableState(ctx)
 }
 
 function parseLocale(value: string | undefined): SupportedLocale {
@@ -92,33 +56,17 @@ function ensureEnabled(
 
 async function applyInvocationChange(
   context: CommandContext,
-  loaded: { raw: JsonRecord; sha256: string },
+  loaded: EditableState,
   candidate: JsonRecord,
   planLines: string[],
   humanLine: string,
   requireConfirmation: boolean,
 ): Promise<number> {
-  const configText = context.store.serialize(candidate)
-  const configChanged =
-    configText !== JSON.stringify(loaded.raw, null, 2) + '\n'
-  const settings = rawSettings(candidate)
-  const files = projectPackage(settings)
-  const packageChanged = !packageMatches(files, context.paths.skillPackagePath)
-  return await runMutation({
+  return await runEditableMutation({
     ctx: context,
+    target: loaded,
     candidateRaw: candidate,
-    transaction: {
-      configPath: context.paths.configPath,
-      ...(configChanged
-        ? { configText, configBeforeSha256: loaded.sha256 }
-        : {}),
-      ...(packageChanged
-        ? {
-            skillPackagePath: context.paths.skillPackagePath,
-            skillPackageFiles: files,
-          }
-        : {}),
-    },
+    regenerateSkillPackage: true,
     planLines,
     humanLines: [humanLine],
     nextSteps: manualAlexaUpdateReminder(),
@@ -132,14 +80,16 @@ export async function runInvocationShow(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
     })
   }
-  const rows = loaded.enabled.map((locale) => {
-    const override = loaded.names[locale]
+  const enabled = enabledLocalesOf(loaded.config)
+  const names = loaded.config.alexa.invocationNames
+  const rows = enabled.map((locale) => {
+    const override = names[locale]
     return {
       locale,
       label: localeLabel(locale),
@@ -174,7 +124,7 @@ export async function runInvocationSet(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -182,7 +132,7 @@ export async function runInvocationSet(
   }
   try {
     const locale = parseLocale(options.locale)
-    ensureEnabled(loaded.enabled, locale)
+    ensureEnabled(enabledLocalesOf(loaded.config), locale)
     const phrase = phraseParts.join(' ').trim()
     if (phrase === '') {
       throw new ConfigError(
@@ -228,7 +178,7 @@ export async function runInvocationReset(
 ): Promise<number> {
   const context = createCommandContext(options)
   const loaded = ensureLoaded(context)
-  if (!isLoaded(loaded)) {
+  if (!isEditableState(loaded)) {
     return emitResult(context.io, loaded, {
       json: context.options.json === true,
       nonInteractive: !context.interactive,
@@ -236,7 +186,7 @@ export async function runInvocationReset(
   }
   try {
     const locale = parseLocale(options.locale)
-    ensureEnabled(loaded.enabled, locale)
+    ensureEnabled(enabledLocalesOf(loaded.config), locale)
     const candidate = cloneRecord(loaded.raw)
     const alexa = candidate['alexa'] as JsonRecord
     const names =

@@ -1,0 +1,370 @@
+import { existsSync } from 'node:fs'
+import {
+  ConfigError,
+  enabledLocalesOf,
+  type BridgeConfig,
+} from '@any-agent-alexa/core'
+import { isExecutableAvailable } from '@any-agent-alexa/drivers'
+import { ensureDraftShape, type JsonRecord } from '../setup/planner.js'
+import { loadSetupState, type SetupState } from '../config/setup-state.js'
+import {
+  stripSetupIdentity,
+  validateSetupDraft,
+  type EditableState,
+} from '../config/editable-state.js'
+import { detectAgentKinds } from '../setup/draft.js'
+import {
+  detectTunnelSuggestion,
+  type TunnelDetector,
+  type TunnelSuggestion,
+} from '../setup/tunnel.js'
+import {
+  createCommandContext,
+  emitResult,
+  type CommandContext,
+  type CommandOptions,
+} from './common.js'
+
+export type SetupOnboardingState =
+  | 'unconfigured'
+  | 'local_ready'
+  | 'console_ready'
+  | 'pairing'
+  | 'ready'
+  | 'invalid_config'
+
+export interface SetupStatusOptions extends CommandOptions {
+  detectAgents?:
+    (() => Iterable<string> | Promise<Iterable<string>>) | Iterable<string>
+  detectTunnel?: TunnelDetector
+  isAvailable?: (binary: string, env: NodeJS.ProcessEnv) => boolean
+  env?: NodeJS.ProcessEnv
+}
+
+interface RuntimeStatus {
+  ok: boolean
+  nodeVersion: string
+  hasSqlite: boolean
+}
+
+function nodeVersionAtLeast(major: number, minor: number): boolean {
+  const [currentMajor = 0, currentMinor = 0] = process.versions.node
+    .split('.')
+    .map((part) => Number.parseInt(part, 10))
+  return (
+    currentMajor > major || (currentMajor === major && currentMinor >= minor)
+  )
+}
+
+async function checkRuntime(): Promise<RuntimeStatus> {
+  const nodeOk = nodeVersionAtLeast(22, 13)
+  let hasSqlite = false
+  try {
+    const sqlite = await import('node:sqlite')
+    hasSqlite = typeof sqlite.DatabaseSync === 'function'
+  } catch {
+    hasSqlite = false
+  }
+  return {
+    ok: nodeOk && hasSqlite,
+    nodeVersion: process.versions.node,
+    hasSqlite,
+  }
+}
+
+function errorSummary(error: unknown): { code: string; message: string } {
+  return {
+    code: error instanceof ConfigError ? error.code : 'INVALID_CONFIG',
+    message: (error as Error).message,
+  }
+}
+
+interface ResolvedState {
+  state: SetupOnboardingState
+  editable: EditableState | null
+  error?: { code: string; message: string }
+  invalidPath?: string
+}
+
+function resolveOnboardingState(context: CommandContext): ResolvedState {
+  try {
+    const loaded = context.store.load()
+    if (loaded.exists) {
+      try {
+        const config = context.store.validate(loaded.raw)
+        return {
+          state: 'ready',
+          editable: {
+            mode: 'config',
+            raw: loaded.raw,
+            config,
+            sha256: loaded.sha256,
+          },
+        }
+      } catch (error) {
+        return {
+          state: 'invalid_config',
+          editable: null,
+          error: errorSummary(error),
+          invalidPath: context.paths.configPath,
+        }
+      }
+    }
+    let setup: SetupState | null
+    try {
+      setup = loadSetupState(context.paths.setupStatePath)
+    } catch (error) {
+      return {
+        state: 'invalid_config',
+        editable: null,
+        error: errorSummary(error),
+        invalidPath: context.paths.setupStatePath,
+      }
+    }
+    if (setup === null) {
+      return { state: 'unconfigured', editable: null }
+    }
+    try {
+      const raw = ensureDraftShape(
+        stripSetupIdentity(setup.draft),
+        context.paths.configPath,
+      )
+      const allowedUserIds = [...setup.allowedUserIds]
+      const config = validateSetupDraft(
+        context.store,
+        raw,
+        setup.applicationId,
+        allowedUserIds,
+      )
+      return {
+        state: setup.stage,
+        editable: {
+          mode: 'setup',
+          raw,
+          config,
+          state: setup,
+          ...(setup.applicationId !== undefined
+            ? { applicationId: setup.applicationId }
+            : {}),
+          allowedUserIds,
+        },
+      }
+    } catch (error) {
+      return {
+        state: 'invalid_config',
+        editable: null,
+        error: errorSummary(error),
+        invalidPath: context.paths.setupStatePath,
+      }
+    }
+  } catch (error) {
+    return {
+      state: 'invalid_config',
+      editable: null,
+      error: errorSummary(error),
+      invalidPath: context.paths.configPath,
+    }
+  }
+}
+
+function summaryFor(
+  editable: EditableState,
+  skillPackagePath: string,
+): Record<string, unknown> | null {
+  const config: BridgeConfig = editable.config
+  const hasApplicationId =
+    editable.mode === 'config'
+      ? config.alexa.applicationId.trim() !== ''
+      : editable.applicationId !== undefined
+  const allowedUserCount =
+    editable.mode === 'config'
+      ? config.alexa.allowedUserIds.length
+      : editable.allowedUserIds.length
+  return {
+    enabledLocales: enabledLocalesOf(config),
+    defaultLocale: config.alexa.defaultLocale,
+    agents: Object.entries(config.agents).map(([id, agent]) => ({
+      id,
+      driver: agent.driver,
+      enabled: agent.enabled,
+    })),
+    workspaces: Object.entries(config.workspaces).map(([id, workspace]) => ({
+      id,
+      path: workspace.path,
+    })),
+    defaultSecurityMode: config.defaults.securityMode,
+    hasPin: Boolean(config.security.pinHash && config.security.pinSalt),
+    hasEndpointUrl: config.alexa.endpointUrl !== undefined,
+    endpointUrl: config.alexa.endpointUrl ?? null,
+    sslCertificateType: config.alexa.sslCertificateType,
+    hasApplicationId,
+    allowedUserCount,
+    echoEnabled: config.outbound.alexa.enabled,
+    skillPackageExists: existsSync(skillPackagePath),
+  }
+}
+
+function nextStepsForState(
+  state: SetupOnboardingState,
+  publicPort: number,
+  configPath: string,
+  setupStatePath: string,
+  invalidPath: string | undefined,
+): string[] {
+  switch (state) {
+    case 'unconfigured':
+      return [
+        "Run 'aata setup init --agent <driver> --locale <locale> --yes --json' to create a setup draft.",
+      ]
+    case 'local_ready':
+      return [
+        "Deploy the Alexa skill with 'aata skill deploy' or configure the Skill ID with 'aata skill configure --skill-id <id>'.",
+        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
+        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
+      ]
+    case 'console_ready':
+      return [
+        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
+        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
+        "After confirming the captured user, run 'aata setup --resume --user-id <id> --yes --json'.",
+      ]
+    case 'pairing':
+      return [
+        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
+        "After confirming the captured user, run 'aata setup --resume --user-id <id> --yes --json'.",
+      ]
+    case 'ready':
+      return [
+        "Run 'aata doctor --json' to verify the installation.",
+        "Start the bridge with 'aata start'.",
+      ]
+    case 'invalid_config': {
+      const target = invalidPath ?? configPath
+      if (target === setupStatePath) {
+        return [
+          `Fix the invalid setup draft at ${target}.`,
+          "Or reset it with 'aata setup init --force --agent <driver> --locale <locale> --yes --json'.",
+          "Then re-run 'aata setup status --json' to verify the next onboarding step.",
+        ]
+      }
+      return [
+        `Fix the invalid configuration at ${target}.`,
+        "Then re-run 'aata setup status --json' to verify the next onboarding step.",
+      ]
+    }
+  }
+}
+
+export async function runSetupStatus(
+  options: SetupStatusOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  const env = options.env ?? process.env
+  const isAvailable = options.isAvailable ?? isExecutableAvailable
+  const detectTunnel = options.detectTunnel ?? detectTunnelSuggestion
+  const detectAgents = options.detectAgents ?? (() => detectAgentKinds(env))
+
+  const runtime = await checkRuntime()
+  const resolved = resolveOnboardingState(context)
+  const config = resolved.editable?.config
+  const publicPort = config?.server.port ?? 3456
+  const detectedAgents = Array.from(
+    await Promise.resolve(
+      typeof detectAgents === 'function'
+        ? (detectAgents as () => Iterable<string> | Promise<Iterable<string>>)()
+        : detectAgents,
+    ),
+  )
+
+  let tunnel: TunnelSuggestion
+  try {
+    tunnel = await detectTunnel(publicPort, { env })
+  } catch {
+    tunnel = {
+      kind: 'none',
+      suggestedSslCertificateType: 'Wildcard',
+      cloudflareFallbackCommand: `cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}`,
+      tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
+    }
+  }
+
+  let askBinary = 'ask'
+  let alexacliBinary = 'alexacli'
+  if (resolved.editable !== null) {
+    const raw = resolved.editable.raw
+    const alexa = record(raw['alexa'])
+    const publishing = record(alexa['publishing'])
+    if (
+      typeof publishing['binary'] === 'string' &&
+      publishing['binary'].trim() !== ''
+    ) {
+      askBinary = publishing['binary']
+    }
+    const outbound = record(raw['outbound'])
+    const outboundAlexa = record(outbound['alexa'])
+    if (
+      typeof outboundAlexa['binary'] === 'string' &&
+      outboundAlexa['binary'].trim() !== ''
+    ) {
+      alexacliBinary = outboundAlexa['binary']
+    }
+  }
+
+  const tools = {
+    askCliAvailable: isAvailable(askBinary, env),
+    alexacliAvailable: isAvailable(alexacliBinary, env),
+  }
+  const summary =
+    resolved.editable !== null
+      ? summaryFor(resolved.editable, context.paths.skillPackagePath)
+      : null
+  const nextSteps = nextStepsForState(
+    resolved.state,
+    publicPort,
+    context.paths.configPath,
+    context.paths.setupStatePath,
+    resolved.invalidPath,
+  )
+  return emitResult(
+    context.io,
+    {
+      status: 'ready',
+      actions: [],
+      changed: false,
+      configPath: context.paths.configPath,
+      data: {
+        state: resolved.state,
+        paths: {
+          configPath: context.paths.configPath,
+          setupStatePath: context.paths.setupStatePath,
+          skillPackagePath: context.paths.skillPackagePath,
+        },
+        runtime,
+        detectedAgents,
+        tunnel,
+        tools,
+        summary,
+        ...(resolved.error !== undefined ? { error: resolved.error } : {}),
+      },
+      nextSteps,
+    },
+    {
+      json: context.options.json === true,
+      humanLines: [
+        `State: ${resolved.state}`,
+        `Detected agents: ${
+          detectedAgents.length > 0 ? detectedAgents.join(', ') : '(none)'
+        }`,
+        `ask-cli available: ${String(tools.askCliAvailable)}`,
+        `alexacli available: ${String(tools.alexacliAvailable)}`,
+      ],
+      nonInteractive: !context.interactive,
+    },
+  )
+}
+
+function record(value: unknown): JsonRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : {}
+}

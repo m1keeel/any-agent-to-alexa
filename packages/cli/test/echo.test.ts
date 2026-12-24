@@ -331,21 +331,25 @@ describe('aata echo setup', () => {
     const capture = captureIo()
     const code = await runEchoSetup({
       configPath,
+      device: 'Office',
       dryRun: true,
       json: true,
       io: capture.io,
-      prompt: scriptedPrompt({
-        confirm: () => true,
-        select: stubSelect('device:Office'),
-      }),
       interactive: true,
     })
     expect(code).toBe(0)
-    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    const payload = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(payload.status).toBe('planned')
+    expect(payload.changed).toBe(true)
+    expect(payload.actions.length).toBeGreaterThan(0)
     expect(readFileSync(configPath, 'utf8')).toBe(before)
   })
 
-  it('plans --dry-run in a TTY without an explicit interactive override', async () => {
+  it('refuses --dry-run in a TTY without mode flags instead of entering the wizard', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir, {
       outboundAlexa: outbound({ enabled: false }),
@@ -354,12 +358,7 @@ describe('aata echo setup', () => {
     const before = readFileSync(configPath, 'utf8')
     const capture = captureIo()
     const prompt = scriptedPrompt({
-      confirm: (options) => {
-        if (options.message.startsWith('Announce long-running task')) {
-          return true
-        }
-        return options.initialValue ?? false
-      },
+      confirm: () => true,
       select: stubSelect('device:Office'),
     })
     const code = await runEchoSetup({
@@ -371,11 +370,9 @@ describe('aata echo setup', () => {
       stdout: { isTTY: true } as unknown as NodeJS.WriteStream,
       stderr: { isTTY: true } as unknown as NodeJS.WriteStream,
     })
-    expect(code).toBe(0)
-    expect(capture.err.join('\n')).toContain(
-      'Configure Echo outbound announcements and reverse control.',
-    )
-    expect(capture.err.join('\n')).toContain('Write config')
+    expect(code).toBe(1)
+    expect(capture.err.join('\n')).toContain('ECHO_SETUP_FLAGS_REQUIRED')
+    expect(prompt.logs).toEqual([])
     expect(readFileSync(configPath, 'utf8')).toBe(before)
   })
 
@@ -433,7 +430,7 @@ describe('aata echo setup', () => {
       stderr: { isTTY: false } as unknown as NodeJS.WriteStream,
     })
     expect(code).toBe(1)
-    expect(capture.err.join('\n')).toContain('ECHO_SETUP_INTERACTIVE_REQUIRED')
+    expect(capture.err.join('\n')).toContain('ECHO_SETUP_FLAGS_REQUIRED')
   })
 
   it('treats Ctrl+C at the alexacli auth prompt as a clean cancellation', async () => {
@@ -546,7 +543,7 @@ describe('aata echo setup', () => {
     })
     expect(code).toBe(1)
     expect(parseJson(nonInteractive.out)).toMatchObject({
-      error: { code: 'ECHO_SETUP_INTERACTIVE_REQUIRED' },
+      error: { code: 'ECHO_SETUP_FLAGS_REQUIRED' },
     })
 
     const missing = captureIo()
@@ -559,7 +556,7 @@ describe('aata echo setup', () => {
       }),
     ).toBe(1)
     expect(parseJson(missing.out)).toMatchObject({
-      error: { code: 'CONFIG_NOT_FOUND' },
+      error: { code: 'CONFIG_OR_SETUP_REQUIRED' },
     })
   })
 })

@@ -30,6 +30,9 @@ import {
   runSecurityMode,
   runSecurityPin,
   runSecurityShow,
+  runSecurityUsersAdd,
+  runSecurityUsersList,
+  runSecurityUsersRemove,
 } from './commands/security.js'
 import {
   runInvocationReset,
@@ -47,12 +50,17 @@ import {
 } from './commands/echo.js'
 import {
   runSkillAuth,
+  runSkillConfigure,
   runSkillDeploy,
   runSkillStatus,
   type SkillCommandOptions,
+  type SkillConfigureCommandOptions,
   type SkillDeployCommandOptions,
 } from './commands/skill.js'
 import { runSetup, type SetupCommandOptions } from './commands/setup.js'
+import { runSetupStatus } from './commands/setup-status.js'
+import { runSetupInit, type SetupInitOptions } from './commands/setup-init.js'
+import { runSetupPair } from './commands/setup-pair.js'
 import type { GlobalCliOptions } from './commands/common.js'
 import { suppressSqliteExperimentalWarning } from './node-warnings.js'
 
@@ -66,6 +74,15 @@ interface StartCliOptions {
 }
 
 interface DoctorCliOptions {
+  json?: boolean
+}
+
+interface EchoSetupCommandOptions {
+  binary?: string
+  device?: string
+  announce?: boolean
+  proactive?: boolean
+  disable?: boolean
   json?: boolean
 }
 
@@ -87,6 +104,14 @@ function parseIntOption(value: string | undefined): number | undefined {
   }
   const parsed = Number.parseInt(value, 10)
   return Number.isFinite(parsed) ? parsed : Number.NaN
+}
+
+function parseStrictIntOption(value: string | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  const trimmed = value.trim()
+  return /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN
 }
 
 function globalOptions(program: Command): GlobalCliOptions {
@@ -167,7 +192,7 @@ export function buildProgram(): Command {
     .option('--yes', 'approve the resolved scope without prompting')
     .option('--accessible', 'use accessible prompt rendering')
 
-  program
+  const setup = program
     .command('setup')
     .description('Guided first-run setup, reconciliation and resume')
     .option('--resume', 'resume a setup after the manual Alexa console steps')
@@ -208,6 +233,114 @@ export function buildProgram(): Command {
         ...options,
       })
     })
+
+  setup
+    .command('status')
+    .description('Read-only preflight of runtime, onboarding state and tools')
+    .option('--json', 'print a JSON result')
+    .action(async (options: { json?: boolean }) => {
+      process.exitCode = await runSetupStatus({
+        ...globalOptions(program),
+        ...(options.json === true ? { json: true } : {}),
+      })
+    })
+
+  setup
+    .command('init')
+    .description('Initialize a resumable setup draft without prompts')
+    .option(
+      '--agent <driver>',
+      'agent driver to enable (repeatable)',
+      collect,
+      [],
+    )
+    .option('--locale <locale>', 'locale to enable (repeatable)', collect, [])
+    .option('--default-locale <locale>', 'default Alexa locale')
+    .option('--default-agent <agentId>', 'default agent id')
+    .option('--workspace <path>', 'workspace path (repeatable)', collect, [])
+    .option('--default-workspace <workspaceId>', 'default workspace id')
+    .option('--mode <mode>', 'default security mode')
+    .option('--pin <digits>', '4-digit verbal PIN for confirm-write')
+    .option('--endpoint-url <url>', 'public HTTPS URL ending in /alexa')
+    .option(
+      '--ssl-cert <type>',
+      'Alexa endpoint certificate type: Wildcard or Trusted',
+    )
+    .option(
+      '--invocation <locale=phrase>',
+      'invocation name override (repeatable)',
+      collect,
+      [],
+    )
+    .option('--create-directory', 'create missing workspace directories')
+    .option('--force', 'replace an existing setup.json draft')
+    .option('--json', 'print a JSON result')
+    .action(async (options: SetupInitOptions & { json?: boolean }) => {
+      // Commander assigns options shared with the root setup command to the
+      // parent command even when they appear after `init`.
+      const parent = setup.opts<SetupInitOptions>()
+      const merged: SetupInitOptions = { ...globalOptions(program) }
+      for (const key of [
+        'agent',
+        'locale',
+        'defaultLocale',
+        'defaultAgent',
+        'workspace',
+        'defaultWorkspace',
+        'mode',
+        'pin',
+        'endpointUrl',
+        'sslCert',
+        'invocation',
+        'createDirectory',
+      ] as const) {
+        const childValue = options[key]
+        const value =
+          Array.isArray(childValue) && childValue.length === 0
+            ? parent[key]
+            : childValue !== undefined
+              ? childValue
+              : parent[key]
+        if (value !== undefined) {
+          ;(merged as Record<string, unknown>)[key] = value
+        }
+      }
+      if (options.force === true) {
+        merged.force = true
+      }
+      if (options.json === true || program.opts().json === true) {
+        merged.json = true
+      }
+      process.exitCode = await runSetupInit(merged)
+    })
+
+  setup
+    .command('pair')
+    .description('Capture a verified Alexa user ID without writing files')
+    .option('--application-id <id>', 'Alexa Skill ID')
+    .option('--port <n>', 'local port for the pairing listener')
+    .option('--timeout <seconds>', 'pairing timeout in seconds (5-600)')
+    .option('--json', 'print a JSON result')
+    .action(
+      async (options: {
+        applicationId?: string
+        port?: string
+        timeout?: string
+        json?: boolean
+      }) => {
+        const port = parseStrictIntOption(options.port)
+        const timeout = parseStrictIntOption(options.timeout)
+        const parent = setup.opts<{ applicationId?: string }>()
+        const applicationId = options.applicationId ?? parent.applicationId
+        process.exitCode = await runSetupPair({
+          ...globalOptions(program),
+          ...(applicationId !== undefined ? { applicationId } : {}),
+          ...(port !== undefined ? { port } : {}),
+          ...(timeout !== undefined ? { timeout } : {}),
+          ...(options.json === true ? { json: true } : {}),
+        })
+      },
+    )
 
   program
     .command('start')
@@ -429,6 +562,42 @@ export function buildProgram(): Command {
       })
     })
 
+  const securityUsers = security
+    .command('users')
+    .description('Manage the allowed Alexa user allowlist')
+  securityUsers
+    .command('list')
+    .description('List allowed Alexa user IDs')
+    .option('--json', 'print a JSON result')
+    .action(async (options: { json?: boolean }) => {
+      process.exitCode = await runSecurityUsersList({
+        ...globalOptions(program),
+        ...(options.json === true ? { json: true } : {}),
+      })
+    })
+  securityUsers
+    .command('add')
+    .description('Allow an Alexa user ID')
+    .argument('<userId>', 'Alexa user ID')
+    .option('--json', 'print a JSON result')
+    .action(async (userId: string, options: { json?: boolean }) => {
+      process.exitCode = await runSecurityUsersAdd(userId, {
+        ...globalOptions(program),
+        ...(options.json === true ? { json: true } : {}),
+      })
+    })
+  securityUsers
+    .command('remove')
+    .description('Remove an allowed Alexa user ID')
+    .argument('<userId>', 'Alexa user ID')
+    .option('--json', 'print a JSON result')
+    .action(async (userId: string, options: { json?: boolean }) => {
+      process.exitCode = await runSecurityUsersRemove(userId, {
+        ...globalOptions(program),
+        ...(options.json === true ? { json: true } : {}),
+      })
+    })
+
   const invocation = program
     .command('invocation')
     .description('Manage invocation names')
@@ -554,10 +723,17 @@ export function buildProgram(): Command {
     .command('setup')
     .description('Configure Echo outbound announcements and reverse control')
     .option('--binary <path>', 'alexacli executable')
-    .action(async (options: { binary?: string }) => {
+    .option('--device <name>', 'default Echo device name')
+    .option('--announce', 'announce on all Echo devices')
+    .option('--proactive', 'enable proactive Echo notifications')
+    .option('--no-proactive', 'disable proactive Echo notifications')
+    .option('--disable', 'disable Echo outbound and echo-default notifications')
+    .option('--json', 'print a JSON result')
+    .action(async (options: EchoSetupCommandOptions) => {
       process.exitCode = await runEchoSetup({
         ...globalOptions(program),
         ...options,
+        ...(options.json === true ? { json: true } : {}),
       })
     })
 
@@ -594,6 +770,28 @@ export function buildProgram(): Command {
         ...options,
       })
     })
+  skill
+    .command('configure')
+    .description(
+      'Configure local Alexa skill settings and regenerate skill-package',
+    )
+    .option('--endpoint-url <url>', 'public HTTPS URL ending in /alexa')
+    .option(
+      '--ssl-cert <type>',
+      'Alexa endpoint certificate type: Wildcard or Trusted',
+    )
+    .option('--skill-id <id>', 'Alexa skill ID (applicationId)')
+    .option('--regenerate-package', 'force regeneration of the skill package')
+    .option('--json', 'print a JSON result')
+    .action(
+      async (options: SkillConfigureCommandOptions & { json?: boolean }) => {
+        process.exitCode = await runSkillConfigure({
+          ...globalOptions(program),
+          ...options,
+          ...(options.json === true ? { json: true } : {}),
+        })
+      },
+    )
   skill
     .command('status')
     .description('Compare the remote development skill with local settings')
@@ -663,6 +861,9 @@ export {
   runSecurityMode,
   runSecurityPin,
   runSecurityShow,
+  runSecurityUsersAdd,
+  runSecurityUsersList,
+  runSecurityUsersRemove,
 } from './commands/security.js'
 export {
   runInvocationReset,
@@ -680,6 +881,10 @@ export {
 } from './commands/echo.js'
 export {
   runSkillAuth,
+  runSkillConfigure,
   runSkillDeploy,
   runSkillStatus,
 } from './commands/skill.js'
+export { runSetupStatus } from './commands/setup-status.js'
+export { runSetupInit } from './commands/setup-init.js'
+export { runSetupPair } from './commands/setup-pair.js'

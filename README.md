@@ -67,8 +67,13 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 - **Generic webhooks:** JSON or ntfy-compatible text notifications with optional
   HMAC-SHA256 signing and bounded retries.
 - **Reverse control:** `aata echo devices | speak | command | ask | bind` lets
-  agents and users act on Echo devices, plus a shipped Agent Skill for coding
-  agents.
+  agents and users act on Echo devices, plus the shipped `skills/aata-echo/`
+  Agent Skill for coding agents.
+- **Agent-assisted setup:** composable non-interactive onboarding commands
+  (`setup status`, `setup init`, `setup pair`, `skill configure`,
+  `security users`, and non-interactive `echo setup`) plus the shipped
+  `skills/aata-setup/` Agent Skill let coding agents inspect, configure, pair,
+  and reconfigure AATA safely with `--json` output.
 - **Voice-first output:** the deterministic Level-0 `VoiceFormatter` strips
   markdown, code, URLs, and long paths. An optional Level-1 LLM summarizer has a
   strict timeout and falls back to Level 0.
@@ -167,6 +172,7 @@ any-agent-to-alexa/
 │   ├── bridge-server/        # Fastify public webhook + loopback admin/approvals API
 │   └── cli/                  # aata setup/start/doctor and typed config commands
 ├── tests/fixtures/alexa/     # Alexa RequestEnvelope fixtures for all locales
+├── skills/aata-setup/        # Agent Skill for agent-assisted onboarding and reconfiguration
 ├── skills/aata-echo/         # Agent Skill for reverse Echo control
 ├── docs/                     # active specification documents
 ├── AGENTS.md                 # architecture rules and engineering conventions
@@ -233,7 +239,24 @@ required.
 
 ### Set up the bridge
 
-The recommended path is the reviewed, English-only guided setup:
+#### Option A: Set up with your AI agent (One-Prompt)
+
+Copy this prompt into your AI coding agent:
+
+```text
+Help me set up Any Agent to Alexa (AATA) on this machine using `npx aata-agents`.
+Read the setup skill at:
+https://raw.githubusercontent.com/Migueaali12/any-agent-to-alexa/main/skills/aata-setup/SKILL.md
+(If you cannot fetch URLs, run `npx aata-agents setup status --json` and `npx aata-agents --help` instead.)
+Follow the non-interactive `--json` CLI workflow, ask me before changing my Amazon developer account or allowing a paired Alexa user ID, and never ask me to paste passwords, cookies, or tokens.
+```
+
+For persistent skill support, copy `skills/aata-setup/` into your agent's skills
+directory.
+
+#### Option B: Interactive CLI wizard (`npx aata-agents setup`)
+
+The reviewed, English-only guided setup:
 
 ```bash
 npx aata-agents setup
@@ -251,6 +274,10 @@ webhook, finish pairing:
 ```bash
 npx aata-agents setup --resume
 ```
+
+Scripts and agents can also compose onboarding step by step with
+`npx aata-agents setup status --json`, `setup init`, `setup pair`,
+`skill configure`, `security users`, and non-interactive `echo setup --yes --json`.
 
 ### Automated skill deployment (opt-in)
 
@@ -510,13 +537,18 @@ plain-HTTP webhooks to non-loopback hosts.
 
 ### Agent Skill
 
-Coding agents can use the shipped skill at
-[`skills/aata-echo/SKILL.md`](./skills/aata-echo/SKILL.md). Install or copy it
-into the agent's skills directory and point it at the same config:
+Coding agents can use the shipped setup skill at
+[`skills/aata-setup/SKILL.md`](./skills/aata-setup/SKILL.md) for agent-assisted
+first-run onboarding, resume, and day-2 reconfiguration through the
+non-interactive `--json` CLI workflow, and the reverse-control skill at
+[`skills/aata-echo/SKILL.md`](./skills/aata-echo/SKILL.md). Install or copy them
+into the agent's skills directory and point them at the same config:
 
 ```bash
-aata echo devices --json
-aata echo speak "Tests are green." -d "Office"
+npx aata-agents setup status --json
+npx aata-agents setup --resume --user-id <userId> --yes --json
+npx aata-agents echo devices --json
+npx aata-agents echo speak "Tests are green." -d "Office"
 ```
 
 ---

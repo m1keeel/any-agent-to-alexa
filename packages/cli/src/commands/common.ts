@@ -1,9 +1,5 @@
 import { resolve } from 'node:path'
-import {
-  ConfigError,
-  resolveConfigPath,
-  type BridgeConfig,
-} from '@any-agent-alexa/core'
+import { ConfigError, resolveConfigPath } from '@any-agent-alexa/core'
 import type { CliIo, CommandResult } from '../ui/output.js'
 export type { CommandResult } from '../ui/output.js'
 import {
@@ -18,12 +14,28 @@ import type { PromptAdapter } from '../ui/clack.js'
 import { createClackPromptAdapter } from '../ui/clack.js'
 import { isInteractive } from '../ui/output.js'
 import { ConfigStore } from '../config/store.js'
-import { resolveSetupStatePath } from '../config/setup-state.js'
+import {
+  makeSetupState,
+  resolveSetupStatePath,
+  serializeSetupState,
+  type SetupStage,
+} from '../config/setup-state.js'
+import {
+  stripSetupIdentity,
+  validateSetupDraft,
+  type EditableState,
+} from '../config/editable-state.js'
+import {
+  packageMatches,
+  projectPackage,
+  rawSettings,
+  type JsonRecord,
+} from '../setup/planner.js'
+import { validateLocalDraft } from '../setup/draft.js'
 import {
   applyTransaction,
   buildTransactionPlan,
   type TransactionInput,
-  type TransactionPlan,
 } from '../config/transaction.js'
 
 export interface GlobalCliOptions {
@@ -190,34 +202,182 @@ export async function confirmPlan(
   return await prompt.confirm({ message: question, initialValue: false })
 }
 
-export interface MutationRunOptions {
+export interface EditableMutationRunOptions {
   ctx: CommandContext
-  candidateRaw: Record<string, unknown>
-  transaction: TransactionInput
+  target: EditableState
+  candidateRaw: JsonRecord
+  identity?: {
+    applicationId?: string
+    allowedUserIds?: readonly string[]
+  }
+  regenerateSkillPackage?: boolean
+  forceSkillPackage?: boolean
   planLines: readonly string[]
   humanLines?: readonly string[]
   nextSteps?: readonly string[]
+  setupNextSteps?: readonly string[]
   requireConfirmation?: boolean
   successStatus?: 'updated' | 'ready'
   skillPackagePath?: string
+  createDirectories?: readonly string[]
+  data?: unknown
 }
 
-export async function runMutation(
-  options: MutationRunOptions,
+const SETUP_DRAFT_UPDATED_NOTE =
+  'Updated the resumable setup draft (setup.json).'
+
+function setupNextStepsFor(
+  options: EditableMutationRunOptions,
+): string[] | undefined {
+  if (options.setupNextSteps !== undefined) {
+    return [...new Set([...options.setupNextSteps, SETUP_DRAFT_UPDATED_NOTE])]
+  }
+  if (options.nextSteps === undefined) {
+    return [SETUP_DRAFT_UPDATED_NOTE]
+  }
+  const cleaned = options.nextSteps
+    .map((line) =>
+      line
+        .replace(" Restart 'aata start' for the changes to take effect.", '')
+        .trim(),
+    )
+    .filter((line) => line !== '' && line !== RESTART_REMINDER)
+  return [...new Set([...cleaned, SETUP_DRAFT_UPDATED_NOTE])]
+}
+
+function nextSetupStage(
+  target: Extract<EditableState, { mode: 'setup' }>,
+  applicationId: string | undefined,
+): SetupStage {
+  if (target.state.stage === 'pairing') {
+    return 'pairing'
+  }
+  return applicationId !== undefined ? 'console_ready' : 'local_ready'
+}
+
+function sameStringArray(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  )
+}
+
+export async function runEditableMutation(
+  options: EditableMutationRunOptions,
 ): Promise<number> {
-  const { ctx } = options
-  let candidate: BridgeConfig
+  const { ctx, target } = options
+  let transactionInput: TransactionInput
+  let nextSteps: string[] | undefined
   try {
-    candidate = ctx.store.validate(options.candidateRaw)
+    if (target.mode === 'config') {
+      ctx.store.validate(options.candidateRaw)
+      const configText = ctx.store.serialize(options.candidateRaw)
+      const configChanged = configText !== ctx.store.serialize(target.raw)
+      let packageFiles: Map<string, string> | undefined
+      if (options.regenerateSkillPackage === true) {
+        const files = projectPackage(rawSettings(options.candidateRaw))
+        if (
+          !packageMatches(files, ctx.paths.skillPackagePath) ||
+          options.forceSkillPackage === true
+        ) {
+          packageFiles = files
+        }
+      }
+      transactionInput = {
+        configPath: ctx.paths.configPath,
+        ...(configChanged
+          ? {
+              configText,
+              configBeforeSha256: target.sha256,
+            }
+          : {}),
+        ...(packageFiles !== undefined
+          ? {
+              skillPackagePath: ctx.paths.skillPackagePath,
+              skillPackageFiles: packageFiles,
+            }
+          : {}),
+        ...(options.createDirectories !== undefined &&
+        options.createDirectories.length > 0
+          ? { createDirectories: [...options.createDirectories] }
+          : {}),
+      }
+      nextSteps =
+        options.nextSteps !== undefined ? [...options.nextSteps] : undefined
+    } else {
+      const draft = stripSetupIdentity(options.candidateRaw)
+      const applicationId =
+        options.identity?.applicationId !== undefined
+          ? options.identity.applicationId.trim() !== ''
+            ? options.identity.applicationId.trim()
+            : undefined
+          : target.applicationId
+      const allowedUserIds = [
+        ...new Set(
+          (options.identity?.allowedUserIds ?? target.allowedUserIds)
+            .map((userId) => userId.trim())
+            .filter(Boolean),
+        ),
+      ]
+      validateSetupDraft(ctx.store, draft, applicationId, allowedUserIds)
+      validateLocalDraft(draft)
+      const stage = nextSetupStage(target, applicationId)
+      const draftChanged = JSON.stringify(draft) !== JSON.stringify(target.raw)
+      const identityChanged =
+        applicationId !== target.applicationId ||
+        !sameStringArray(allowedUserIds, target.allowedUserIds)
+      const stageChanged = stage !== target.state.stage
+      const stateChanged = draftChanged || identityChanged || stageChanged
+      const state = makeSetupState({
+        stage,
+        draft,
+        ...(applicationId !== undefined ? { applicationId } : {}),
+        allowedUserIds,
+        createdAt: target.state.createdAt,
+      })
+      const setupText = serializeSetupState(state)
+      let packageFiles: Map<string, string> | undefined
+      if (options.regenerateSkillPackage === true) {
+        const files = projectPackage(rawSettings(draft))
+        if (
+          !packageMatches(files, ctx.paths.skillPackagePath) ||
+          options.forceSkillPackage === true
+        ) {
+          packageFiles = files
+        }
+      }
+      transactionInput = {
+        configPath: ctx.paths.configPath,
+        ...(stateChanged
+          ? {
+              setupStatePath: ctx.paths.setupStatePath,
+              setupStateText: setupText,
+            }
+          : {}),
+        ...(packageFiles !== undefined
+          ? {
+              skillPackagePath: ctx.paths.skillPackagePath,
+              skillPackageFiles: packageFiles,
+            }
+          : {}),
+        ...(options.createDirectories !== undefined &&
+        options.createDirectories.length > 0
+          ? { createDirectories: [...options.createDirectories] }
+          : {}),
+      }
+      nextSteps = setupNextStepsFor(options)
+    }
   } catch (error) {
     return emitResult(ctx.io, errorFromUnknown(ctx.paths, error), {
       json: ctx.options.json === true,
       nonInteractive: !ctx.interactive,
     })
   }
-  void candidate
 
-  const plan = buildTransactionPlan(options.transaction)
+  const plan = buildTransactionPlan(transactionInput)
   const planLines = [
     ...options.planLines,
     ...plan.actions.map((action) => actionLabel(action.kind, action.path)),
@@ -244,6 +404,7 @@ export async function runMutation(
         ...(options.skillPackagePath !== undefined
           ? { skillPackagePath: options.skillPackagePath }
           : {}),
+        ...(options.data !== undefined ? { data: options.data } : {}),
       },
       { json: ctx.options.json === true, nonInteractive: !ctx.interactive },
     )
@@ -302,9 +463,8 @@ export async function runMutation(
         ...(applied.backupPaths.length > 0
           ? { backupPaths: applied.backupPaths }
           : {}),
-        ...(options.nextSteps !== undefined
-          ? { nextSteps: [...options.nextSteps] }
-          : {}),
+        ...(nextSteps !== undefined ? { nextSteps } : {}),
+        ...(options.data !== undefined ? { data: options.data } : {}),
       },
       {
         json: ctx.options.json === true,
@@ -335,36 +495,6 @@ function actionLabel(kind: string, path: string): string {
     default:
       return `- ${kind}: ${path}`
   }
-}
-
-export function loadConfigForCommand(
-  ctx: CommandContext,
-): { raw: Record<string, unknown>; config: BridgeConfig } | CommandResult {
-  try {
-    const { loaded, config } = ctx.store.loadValidated()
-    return { raw: loaded.raw, config }
-  } catch (error) {
-    return errorFromUnknown(ctx.paths, error)
-  }
-}
-
-export function isCommandResult(
-  value: { raw: Record<string, unknown>; config: BridgeConfig } | CommandResult,
-): value is CommandResult {
-  return 'status' in value
-}
-
-export function savePlanForCandidate(
-  ctx: CommandContext,
-  candidateRaw: Record<string, unknown>,
-  input: Omit<TransactionInput, 'configPath'> & { configBeforeSha256?: string },
-): TransactionPlan {
-  const configText = ctx.store.serialize(candidateRaw)
-  return buildTransactionPlan({
-    configPath: ctx.paths.configPath,
-    configText,
-    ...input,
-  })
 }
 
 export const CLI_IO = defaultCliIo
