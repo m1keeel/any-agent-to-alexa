@@ -407,6 +407,51 @@ describe('config inspection', () => {
     expect(redacted['apiKeyEnv']).toBe('KEY')
   })
 
+  it('preserves shared non-circular arrays and objects at every occurrence', () => {
+    const sharedArray = ['value', { label: 'item' }]
+    const sharedObject = { nested: 'value', list: ['a', 'b'] }
+    const redacted = redactSecrets({
+      firstArray: sharedArray,
+      secondArray: sharedArray,
+      nested: { thirdArray: sharedArray },
+      firstObject: sharedObject,
+      secondObject: sharedObject,
+      repeated: [sharedArray, sharedArray],
+    }) as Record<string, unknown>
+    expect(redacted['firstArray']).toEqual(['value', { label: 'item' }])
+    expect(redacted['secondArray']).toEqual(redacted['firstArray'])
+    expect(
+      (redacted['nested'] as Record<string, unknown>)['thirdArray'],
+    ).toEqual(redacted['firstArray'])
+    expect(redacted['firstObject']).toEqual({
+      nested: 'value',
+      list: ['a', 'b'],
+    })
+    expect(redacted['secondObject']).toEqual(redacted['firstObject'])
+    expect(redacted['repeated']).toEqual([
+      redacted['firstArray'],
+      redacted['firstArray'],
+    ])
+  })
+
+  it('replaces true circular objects and arrays with <circular>', () => {
+    const circularObject: Record<string, unknown> = { name: 'root' }
+    circularObject['self'] = circularObject
+    circularObject['list'] = [circularObject]
+    const circularArray: unknown[] = ['value']
+    circularArray.push(circularArray)
+    const redacted = redactSecrets({
+      object: circularObject,
+      array: circularArray,
+    }) as Record<string, unknown>
+    expect(redacted['object']).toEqual({
+      name: 'root',
+      self: '<circular>',
+      list: ['<circular>'],
+    })
+    expect(redacted['array']).toEqual(['value', '<circular>'])
+  })
+
   it('redacts the JSON envelope centrally', () => {
     const capture = captureIo()
     writeJsonResult(capture.io, {

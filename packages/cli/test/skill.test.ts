@@ -1504,6 +1504,60 @@ describe('aata skill status', () => {
     expect(lines).toContain('Run "aata skill deploy"')
   })
 
+  it('keeps empty errors arrays for every locale in status JSON', async () => {
+    const dir = testDir()
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      enabledLocales: ['en-US', 'es-ES'],
+      invocationNames: { 'en-US': 'my agent', 'es-ES': 'mi agente' },
+      publishing: publishingFor(),
+    })
+    const publisher = fakePublisher({
+      getSkillStatus: async () => ({
+        manifest: { status: 'SUCCEEDED', errors: [] },
+        interactionModels: {
+          'en-US': { status: 'SUCCEEDED', errors: [] },
+          'es-ES': { status: 'SUCCEEDED', errors: [] },
+        },
+      }),
+      getManifestSummary: async () => ({
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        locales: ['en-US', 'es-ES'],
+      }),
+      getInteractionModelInvocationName: async (_skillId, locale) =>
+        locale === 'en-US' ? 'my agent' : 'mi agente',
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    const text = capture.out.join('\n')
+    expect(text).not.toContain('<circular>')
+    const payload = JSON.parse(text) as {
+      data: {
+        report: {
+          interactionModels: Record<string, { errors: unknown }>
+          status: {
+            interactionModels: Record<string, { errors: unknown }>
+          }
+        }
+      }
+    }
+    for (const locale of ['en-US', 'es-ES']) {
+      expect(payload.data.report.interactionModels[locale]?.errors).toEqual([])
+      expect(
+        payload.data.report.status.interactionModels[locale]?.errors,
+      ).toEqual([])
+    }
+  })
+
   it('reports built when only an extra non-enabled locale is in progress', async () => {
     const dir = testDir()
     const configPath = writeCliConfig(dir, {

@@ -49,7 +49,11 @@ export function redactSecrets(
       return '<circular>'
     }
     seen.add(value)
-    return value.map((item) => redactSecrets(item, seen))
+    try {
+      return value.map((item) => redactSecrets(item, seen))
+    } finally {
+      seen.delete(value)
+    }
   }
   if (value === null || typeof value !== 'object') {
     return value
@@ -58,11 +62,17 @@ export function redactSecrets(
     return '<circular>'
   }
   seen.add(value)
-  const output: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) {
-    output[key] = isSecretKey(key) ? REDACTED_VALUE : redactSecrets(item, seen)
+  try {
+    const output: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      output[key] = isSecretKey(key)
+        ? REDACTED_VALUE
+        : redactSecrets(item, seen)
+    }
+    return output
+  } finally {
+    seen.delete(value)
   }
-  return output
 }
 
 export function redactText(text: string, secrets: readonly string[]): string {
