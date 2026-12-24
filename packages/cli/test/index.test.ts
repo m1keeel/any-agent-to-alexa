@@ -119,6 +119,7 @@ describe('AATA CLI program', () => {
       'deploy',
       'configure',
       'status',
+      'list',
     ])
     const deploy = skill?.commands.find(
       (command) => command.name() === 'deploy',
@@ -133,6 +134,12 @@ describe('AATA CLI program', () => {
         '--binary',
       ]),
     )
+    const list = skill?.commands.find((command) => command.name() === 'list')
+    expect(list?.options.map((option) => option.long)).toEqual([
+      '--vendor-id',
+      '--profile',
+      '--binary',
+    ])
   })
 
   it('publishes aata and aata-agents bins only', () => {
@@ -440,6 +447,67 @@ describe('AATA CLI program', () => {
       expect(stderr).not.toContain('SQLite')
     },
   )
+
+  it('dispatches skill list through main', async () => {
+    const dir = tempDir()
+    const fixture = fileURLToPath(
+      new URL('../../../tests/fixtures/fake-ask.mjs', import.meta.url),
+    )
+    const statePath = join(dir, 'fake-ask-state.json')
+    writeFileSync(
+      statePath,
+      `${JSON.stringify({
+        skills: [
+          {
+            skillId: 'amzn1.ask.skill.main',
+            nameByLocale: { 'en-US': 'Main Skill' },
+            stage: 'development',
+            lastUpdated: '2026-12-24T12:00:00Z',
+            apis: ['custom'],
+          },
+        ],
+      })}\n`,
+    )
+    const previousState = process.env.AATA_FAKE_ASK_STATE
+    process.env.AATA_FAKE_ASK_STATE = statePath
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        'skill',
+        'list',
+        '--binary',
+        fixture,
+        '--json',
+      ])
+      expect(code).toBe(0)
+      const result = JSON.parse(chunks.join('')) as {
+        status: string
+        data: { vendorId: string; skills: Array<{ skillId: string }> }
+      }
+      expect(result.status).toBe('ready')
+      expect(result.data.vendorId).toBe('VENDOR_1')
+      expect(result.data.skills.map((skill) => skill.skillId)).toEqual([
+        'amzn1.ask.skill.main',
+      ])
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+      if (previousState === undefined) {
+        delete process.env.AATA_FAKE_ASK_STATE
+      } else {
+        process.env.AATA_FAKE_ASK_STATE = previousState
+      }
+    }
+  })
 
   it('returns 1 through main for an invalid config', async () => {
     const dir = tempDir()

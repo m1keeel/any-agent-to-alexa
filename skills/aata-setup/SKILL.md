@@ -102,12 +102,24 @@ Choose an endpoint that forwards only the public webhook port `3456`:
    If `ask-cli` is missing or unauthenticated, have the user install
    `ask-cli` (`npm install -g ask-cli`) and run `ask configure` themselves,
    answering `n` when it offers to link an AWS account.
-2. Ask for explicit confirmation before changing their Amazon developer account.
-3. Deploy:
+2. To reuse or update an existing development-stage skill, list the available
+   skills first and note the Skill ID to pass to `--skill-id`:
+
+   ```bash
+   npx aata-agents skill list --json
+   ```
+
+   Pass `--vendor-id <vendorId>` when the account has multiple Amazon developer
+   vendors.
+3. Ask for explicit confirmation before changing their Amazon developer account.
+4. Deploy:
 
    ```bash
    npx aata-agents skill deploy --endpoint-url <url> --ssl-cert <type> --yes --json
    ```
+
+   Add `--skill-id <skillId>` to update an existing development-stage skill
+   instead of creating a new one.
 
 **Path B — Manual Alexa Developer Console:**
 
@@ -206,6 +218,7 @@ Restart `npx aata-agents start` after configuration changes. Re-run
 | Remove an Alexa user | `npx aata-agents security users remove <userId> --yes --json` |
 | List allowed Alexa users | `npx aata-agents security users list --json` |
 | Update endpoint, certificate, or Skill ID | `npx aata-agents skill configure --endpoint-url <url> --ssl-cert <type> --skill-id <id> --yes --json` |
+| List existing development-stage skills | `npx aata-agents skill list --json` |
 | Check remote skill drift | `npx aata-agents skill status --json` |
 | Enable Echo outbound later | `npx aata-agents echo devices --json`, then `npx aata-agents echo setup --device "<name>" --proactive --yes --json` |
 | Disable Echo outbound | `npx aata-agents echo setup --disable --yes --json` |

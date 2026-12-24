@@ -132,6 +132,7 @@ function stubPublisher(
     kind: 'stub',
     healthcheck: async () => ({ ok: true }),
     listVendors: async () => [{ id: 'VENDOR_1', name: 'Vendor', roles: [] }],
+    listSkills: async () => [],
     createSkill: async () => ({ skillId: 'amzn1.ask.skill.fake' }),
     updateManifest: async () => undefined,
     updateInteractionModel: async () => undefined,
@@ -403,6 +404,7 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
       kind: 'fake-timeout',
       healthcheck: async () => ({ ok: true }),
       listVendors: async () => [{ id: 'VENDOR_1', name: 'Vendor', roles: [] }],
+      listSkills: async () => [],
       createSkill: async () => {
         throw new SkillPublisherError(
           'COMMAND_FAILED',
@@ -751,6 +753,233 @@ describe('AskCliSkillPublisher edge cases', () => {
         'en-US',
       ),
     ).toBeUndefined()
+  })
+})
+
+describe('AskCliSkillPublisher.listSkills', () => {
+  it('filters to development custom skills and follows nextToken pagination', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      state: {
+        skillPages: {
+          first: {
+            skills: [
+              {
+                skillId: 'amzn1.ask.skill.dev-custom',
+                nameByLocale: { 'en-US': 'Dev Custom', 'es-ES': '   ' },
+                stage: 'development',
+                lastUpdated: '2026-12-24T10:00:00Z',
+                apis: ['custom', ''],
+              },
+              {
+                skillId: 'amzn1.ask.skill.dev-alexa',
+                nameByLocale: { 'en-US': 'Dev Alexa' },
+                stage: 'DEVELOPMENT',
+                lastUpdated: '2026-12-24T12:00:00Z',
+                apis: ['alexa'],
+              },
+              {
+                skillId: 'amzn1.ask.skill.live',
+                nameByLocale: { 'en-US': 'Live' },
+                stage: 'live',
+                apis: ['custom'],
+              },
+              {
+                nameByLocale: { 'en-US': 'Missing id' },
+                stage: 'development',
+                apis: ['custom'],
+              },
+              {
+                id: 'amzn1.ask.skill.alias-id',
+                nameByLocale: { 'en-US': 'Alias Id', 'fr-FR': 42 },
+                stage: 'Development',
+              },
+            ],
+            isTruncated: true,
+            nextToken: 'next-1',
+          },
+          'next-1': {
+            skills: [
+              {
+                skillId: 'amzn1.ask.skill.dev-newer',
+                nameByLocale: { 'en-US': 'Newer', 'es-MX': 'Mas nueva' },
+                stage: 'development',
+                lastUpdated: '2026-12-24T12:00:00Z',
+                apis: ['CUSTOM'],
+              },
+              {
+                skillId: 'amzn1.ask.skill.dev-older',
+                nameByLocale: {},
+                stage: 'development',
+                lastUpdated: '2026-12-24T09:00:00Z',
+                apis: [],
+              },
+              {
+                skillId: 'amzn1.ask.skill.dev-noncustom',
+                nameByLocale: { 'en-US': 'Other' },
+                stage: 'development',
+                apis: ['alexa', 'custom-events'],
+              },
+            ],
+            isTruncated: false,
+          },
+        },
+      },
+    })
+    const skills = await publisherFor(env).listSkills('VENDOR_1')
+    expect(skills).toEqual([
+      {
+        skillId: 'amzn1.ask.skill.dev-newer',
+        nameByLocale: { 'en-US': 'Newer', 'es-MX': 'Mas nueva' },
+        stage: 'development',
+        lastUpdated: '2026-12-24T12:00:00Z',
+        apis: ['CUSTOM'],
+      },
+      {
+        skillId: 'amzn1.ask.skill.dev-custom',
+        nameByLocale: { 'en-US': 'Dev Custom' },
+        stage: 'development',
+        lastUpdated: '2026-12-24T10:00:00Z',
+        apis: ['custom'],
+      },
+      {
+        skillId: 'amzn1.ask.skill.dev-older',
+        nameByLocale: {},
+        stage: 'development',
+        lastUpdated: '2026-12-24T09:00:00Z',
+        apis: [],
+      },
+      {
+        skillId: 'amzn1.ask.skill.alias-id',
+        nameByLocale: { 'en-US': 'Alias Id' },
+        stage: 'Development',
+      },
+    ])
+    const recorded = calls(env)
+    expect(recorded).toHaveLength(2)
+    expect(recorded[0]?.args).toEqual([
+      'smapi',
+      'list-skills-for-vendor',
+      '--vendor-id',
+      'VENDOR_1',
+      '--profile',
+      'default',
+    ])
+    expect(recorded[1]?.args).toContain('--next-token')
+    expect(recorded[1]?.args).toContain('next-1')
+  })
+
+  it('follows a nextToken even when isTruncated is false', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      state: {
+        skillPages: {
+          first: {
+            skills: [
+              {
+                skillId: 'amzn1.ask.skill.one',
+                nameByLocale: { 'en-US': 'One' },
+                stage: 'development',
+              },
+            ],
+            isTruncated: false,
+            nextToken: 'next-1',
+          },
+          'next-1': {
+            skills: [
+              {
+                skillId: 'amzn1.ask.skill.two',
+                nameByLocale: { 'en-US': 'Two' },
+                stage: 'development',
+              },
+            ],
+            isTruncated: false,
+          },
+        },
+      },
+    })
+    const skills = await publisherFor(env).listSkills('VENDOR_1')
+    expect(skills.map((skill) => skill.skillId)).toEqual([
+      'amzn1.ask.skill.one',
+      'amzn1.ask.skill.two',
+    ])
+    expect(calls(env)).toHaveLength(2)
+  })
+
+  it('stops when the same nextToken repeats', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      scenario: 'skills-repeated-token',
+      state: { skills: [] },
+    })
+    const skills = await publisherFor(env).listSkills('VENDOR_1')
+    expect(skills).toEqual([])
+    const recorded = calls(env)
+    expect(recorded).toHaveLength(2)
+    expect(recorded[1]?.args).toContain('stuck-token')
+  })
+
+  it('caps pagination at 10 pages', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'skills-infinite-pages' })
+    const skills = await publisherFor(env).listSkills('VENDOR_1')
+    expect(skills.map((skill) => skill.skillId)).toEqual(
+      Array.from(
+        { length: 10 },
+        (_, index) => `amzn1.ask.skill.page-${String(index + 1)}`,
+      ),
+    )
+    const recorded = calls(env)
+    expect(recorded).toHaveLength(10)
+    expect(recorded[9]?.args).toContain('page-9')
+    expect(recorded.some((call) => call.args.includes('page-10'))).toBe(false)
+  })
+
+  it('maps auth, ToS, command and invalid payload failures', async () => {
+    const dir = tempDir()
+    await expectPublisherError(
+      publisherFor(fakeEnv(dir, { scenario: 'auth-fail' })).listSkills(
+        'VENDOR_1',
+      ),
+      'ASK_AUTH_REQUIRED',
+    )
+    await expectPublisherError(
+      publisherFor(fakeEnv(dir, { scenario: 'skills-tos-fail' })).listSkills(
+        'VENDOR_1',
+      ),
+      'AMAZON_TOS_REQUIRED',
+    )
+    await expectPublisherError(
+      publisherFor(fakeEnv(dir, { scenario: 'skills-fail' })).listSkills(
+        'VENDOR_1',
+      ),
+      'COMMAND_FAILED',
+    )
+    await expectPublisherError(
+      publisherFor(
+        fakeEnv(dir, { scenario: 'invalid-skills-json' }),
+      ).listSkills('VENDOR_1'),
+      'COMMAND_FAILED',
+    )
+    await expectPublisherError(
+      new AskCliSkillPublisher({
+        binary: join(dir, 'missing-ask'),
+        profile: 'default',
+        env: process.env,
+      }).listSkills('VENDOR_1'),
+      'ASK_NOT_INSTALLED',
+    )
+  })
+
+  it('scrubs secrets from listSkills errors', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, { scenario: 'lwa-json-error' })
+    const error = await expectPublisherError(
+      publisherFor(env).listSkills('VENDOR_1'),
+      'COMMAND_FAILED',
+    )
+    expect(error.message).not.toContain('Atza|')
+    expect(error.message).toContain('[redacted]')
   })
 })
 

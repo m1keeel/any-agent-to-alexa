@@ -7,6 +7,7 @@ import {
   SkillPublisherError,
   type AlexaSkillPublisher,
   type RemoteSkillManifestSummary,
+  type RemoteSkillSummary,
   type SkillStatusSnapshot,
   type SmapiBuildState,
   type SmapiBuildStateSnapshot,
@@ -16,6 +17,7 @@ import {
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_BUFFER_BYTES = 1024 * 1024
 const MAX_ERROR_SUMMARY_CHARS = 300
+const MAX_LIST_SKILLS_PAGES = 10
 
 const AMAZON_TOS_MESSAGE =
   'No Amazon developer vendor profile was found. Open https://developer.amazon.com/ once to accept the Amazon Developer Services Agreement, then run "aata skill auth" again.'
@@ -221,6 +223,100 @@ function parseVendors(payload: unknown): VendorSummary[] {
     vendors.push({ id, name, roles })
   }
   return vendors
+}
+
+function parseNameByLocale(value: unknown): Record<string, string> {
+  if (!isRecord(value)) {
+    return {}
+  }
+  const names: Record<string, string> = {}
+  for (const [locale, name] of Object.entries(value)) {
+    if (typeof name === 'string' && name.trim() !== '') {
+      names[locale] = name.trim()
+    }
+  }
+  return names
+}
+
+function parseApis(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  const apis: string[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string' && entry.trim() !== '') {
+      apis.push(entry.trim())
+    }
+  }
+  return apis
+}
+
+function parseSkillSummaries(payload: unknown): RemoteSkillSummary[] {
+  const root = record(payload)
+  const candidates = Array.isArray(root['skills']) ? root['skills'] : []
+  const skills: RemoteSkillSummary[] = []
+  for (const candidate of candidates) {
+    const item = record(candidate)
+    const skillId = stringField(item, ['skillId', 'id'])
+    if (skillId === undefined) {
+      continue
+    }
+    const stage = stringField(item, ['stage']) ?? 'unknown'
+    if (stage.toLowerCase() !== 'development') {
+      continue
+    }
+    const apis = parseApis(item['apis'])
+    if (
+      apis !== undefined &&
+      apis.length > 0 &&
+      !apis.some((api) => api.toLowerCase() === 'custom')
+    ) {
+      continue
+    }
+    const lastUpdated = stringField(item, ['lastUpdated'])
+    skills.push({
+      skillId,
+      nameByLocale: parseNameByLocale(item['nameByLocale']),
+      stage,
+      ...(lastUpdated !== undefined ? { lastUpdated } : {}),
+      ...(apis !== undefined ? { apis } : {}),
+    })
+  }
+  return skills
+}
+
+function sortSkillSummaries(
+  skills: readonly RemoteSkillSummary[],
+): RemoteSkillSummary[] {
+  return skills
+    .map((summary, index) => ({ summary, index }))
+    .sort((left, right) => {
+      const leftUpdated = left.summary.lastUpdated
+      const rightUpdated = right.summary.lastUpdated
+      if (leftUpdated !== undefined && rightUpdated !== undefined) {
+        const leftTime = Date.parse(leftUpdated)
+        const rightTime = Date.parse(rightUpdated)
+        if (
+          Number.isFinite(leftTime) &&
+          Number.isFinite(rightTime) &&
+          leftTime !== rightTime
+        ) {
+          return rightTime - leftTime
+        }
+        if (leftUpdated !== rightUpdated) {
+          return rightUpdated.localeCompare(leftUpdated)
+        }
+        return left.index - right.index
+      }
+      if (leftUpdated !== undefined) {
+        return -1
+      }
+      if (rightUpdated !== undefined) {
+        return 1
+      }
+      return left.index - right.index
+    })
+    .map((entry) => entry.summary)
 }
 
 function extractSkillId(payload: unknown): string {
@@ -434,6 +530,32 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
       throw new SkillPublisherError('AMAZON_TOS_REQUIRED', AMAZON_TOS_MESSAGE)
     }
     return vendors
+  }
+
+  async listSkills(vendorId: string): Promise<RemoteSkillSummary[]> {
+    const skills: RemoteSkillSummary[] = []
+    const seenTokens = new Set<string>()
+    let nextToken: string | undefined
+    for (let page = 0; page < MAX_LIST_SKILLS_PAGES; page += 1) {
+      const args = ['list-skills-for-vendor', '--vendor-id', vendorId]
+      if (nextToken !== undefined) {
+        args.push('--next-token', nextToken)
+      }
+      const payload = await this.runSmapiJson(args)
+      const root = record(payload)
+      skills.push(...parseSkillSummaries(payload))
+      const rawNextToken = root['nextToken']
+      const candidateToken =
+        typeof rawNextToken === 'string' && rawNextToken.trim() !== ''
+          ? rawNextToken.trim()
+          : undefined
+      if (candidateToken === undefined || seenTokens.has(candidateToken)) {
+        break
+      }
+      seenTokens.add(candidateToken)
+      nextToken = candidateToken
+    }
+    return sortSkillSummaries(skills)
   }
 
   async createSkill(

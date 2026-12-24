@@ -11,6 +11,7 @@ import {
   isPlaceholderEndpointUrl,
   type AlexaSkillPublisher,
   type DeploySkillResult,
+  type RemoteSkillSummary,
   type SkillRemoteReport,
 } from '@any-agent-alexa/alexa-skill'
 import {
@@ -35,6 +36,7 @@ import {
   resolveSslCertificateType,
   resolveVendorForDeploy,
   skillUiFor,
+  ASK_INSTALL_INSTRUCTIONS,
   PLACEHOLDER_ENDPOINT_MESSAGE,
   type SkillAvailabilityCheck,
   type SkillCommandRunner,
@@ -63,6 +65,10 @@ export interface SkillCommandOptions extends CommandOptions {
   skillDetectTunnel?: TunnelDetector
   skillSleep?: (milliseconds: number) => Promise<void>
   skillNow?: () => number
+}
+
+export interface SkillListCommandOptions extends SkillCommandOptions {
+  vendorId?: string
 }
 
 export interface SkillDeployCommandOptions extends SkillCommandOptions {
@@ -224,6 +230,188 @@ export async function runSkillAuth(
       {
         json: context.options.json === true,
         humanLines: lines,
+        nonInteractive: !context.interactive,
+      },
+    )
+  } catch (error) {
+    return skillError(context, error)
+  }
+}
+
+function skillListLines(
+  vendorId: string,
+  skills: readonly RemoteSkillSummary[],
+): string[] {
+  if (skills.length === 0) {
+    return [`No development-stage Alexa skills found for vendor ${vendorId}.`]
+  }
+  const lines = [`Development-stage Alexa skills for vendor ${vendorId}:`]
+  for (const skill of skills) {
+    const names = Object.entries(skill.nameByLocale)
+      .map(([locale, name]) => `${name} (${locale})`)
+      .join(', ')
+    lines.push(
+      `- ${skill.skillId}: ${names === '' ? '(no name)' : names} (last updated ${skill.lastUpdated ?? 'unknown'})`,
+    )
+  }
+  return lines
+}
+
+export async function runSkillList(
+  options: SkillListCommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  try {
+    let raw: JsonRecord = {}
+    const state = loadSkillState(context)
+    if (!isEditableState(state)) {
+      if (state.error?.code !== 'CONFIG_OR_SETUP_REQUIRED') {
+        return emitResult(context.io, state, {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        })
+      }
+    } else {
+      raw = state.raw
+    }
+    const runtime = resolvePublishingRuntime(raw, {
+      ...(options.binary !== undefined ? { binary: options.binary } : {}),
+      ...(options.profile !== undefined ? { profile: options.profile } : {}),
+    })
+    const ui = skillUiFor(
+      context.prompt,
+      context.io,
+      context.options.json === true,
+    )
+    const ready = await ensureAskReady({
+      binary: runtime.binary,
+      profile: runtime.profile,
+      env: options.skillEnv ?? process.env,
+      prompt: context.prompt,
+      interactive: false,
+      yes: true,
+      noBrowser: noBrowserFor(options),
+      ...(options.skillIsAvailable !== undefined
+        ? { isAvailable: options.skillIsAvailable }
+        : {}),
+      ...(options.skillRunCommand !== undefined
+        ? { runCommand: options.skillRunCommand }
+        : {}),
+      ...(options.skillPublisherFactory !== undefined
+        ? { publisherFactory: options.skillPublisherFactory }
+        : {}),
+      ui,
+    })
+    if (!ready.ok) {
+      return emitResult(
+        context.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          error: { code: ready.code, message: ready.message },
+          ...(ready.vendors !== undefined
+            ? { data: { vendors: ready.vendors } }
+            : {}),
+        },
+        {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+    const health = await ready.publisher.healthcheck()
+    if (!health.ok) {
+      const detail = health.detail?.trim()
+      return emitResult(
+        context.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          error: {
+            code: 'ASK_NOT_INSTALLED',
+            message: `${runtime.binary} is not ready${detail !== undefined && detail !== '' ? `: ${detail}` : ''}. ${ASK_INSTALL_INSTRUCTIONS}`,
+          },
+        },
+        {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+
+    const requestedVendorId = options.vendorId?.trim()
+    const configuredVendorId =
+      requestedVendorId !== undefined && requestedVendorId !== ''
+        ? requestedVendorId
+        : runtime.vendorId
+    const vendor = await resolveVendorForDeploy({
+      vendors: ready.vendors,
+      ...(configuredVendorId !== undefined
+        ? { vendorId: configuredVendorId }
+        : {}),
+      prompt: context.prompt,
+      interactive: context.interactive && context.options.json !== true,
+      yes: context.options.yes === true,
+    })
+    if (!vendor.ok) {
+      if ('cancelled' in vendor) {
+        return emitResult(
+          context.io,
+          {
+            status: 'cancelled',
+            actions: [],
+            changed: false,
+            configPath: context.paths.configPath,
+          },
+          {
+            json: context.options.json === true,
+            humanLines: ['Cancelled. No changes were made.'],
+            nonInteractive: !context.interactive,
+          },
+        )
+      }
+      return emitResult(
+        context.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          error: { code: vendor.code, message: vendor.message },
+          ...(vendor.vendors !== undefined
+            ? { data: { vendors: vendor.vendors } }
+            : {}),
+        },
+        {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+
+    const skills = await ready.publisher.listSkills(vendor.vendorId)
+    return emitResult(
+      context.io,
+      {
+        status: 'ready',
+        actions: [],
+        changed: false,
+        configPath: context.paths.configPath,
+        data: {
+          profile: runtime.profile,
+          binary: runtime.binary,
+          vendorId: vendor.vendorId,
+          stage: 'development',
+          skills,
+        },
+      },
+      {
+        json: context.options.json === true,
+        humanLines: skillListLines(vendor.vendorId, skills),
         nonInteractive: !context.interactive,
       },
     )

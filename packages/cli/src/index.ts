@@ -52,10 +52,12 @@ import {
   runSkillAuth,
   runSkillConfigure,
   runSkillDeploy,
+  runSkillList,
   runSkillStatus,
   type SkillCommandOptions,
   type SkillConfigureCommandOptions,
   type SkillDeployCommandOptions,
+  type SkillListCommandOptions,
 } from './commands/skill.js'
 import { runSetup, type SetupCommandOptions } from './commands/setup.js'
 import { runSetupStatus } from './commands/setup-status.js'
@@ -803,6 +805,18 @@ export function buildProgram(): Command {
         ...options,
       })
     })
+  skill
+    .command('list')
+    .description('List existing development-stage Alexa skills via ask-cli')
+    .option('--vendor-id <id>', 'Amazon developer vendor ID')
+    .option('--profile <name>', 'ask-cli profile')
+    .option('--binary <path>', 'ask executable')
+    .action(async (options: SkillListCommandOptions) => {
+      process.exitCode = await runSkillList({
+        ...globalOptions(program),
+        ...options,
+      })
+    })
 
   return program
 }
@@ -883,7 +897,9 @@ export {
   runSkillAuth,
   runSkillConfigure,
   runSkillDeploy,
+  runSkillList,
   runSkillStatus,
+  type SkillListCommandOptions,
 } from './commands/skill.js'
 export { runSetupStatus } from './commands/setup-status.js'
 export { runSetupInit } from './commands/setup-init.js'

@@ -18,6 +18,7 @@ import {
 import {
   runSkillAuth,
   runSkillDeploy,
+  runSkillList,
   runSkillStatus,
   type SkillDeployCommandOptions,
 } from '../src/commands/skill.js'
@@ -140,6 +141,7 @@ function fakePublisher(
     listVendors: async () => [
       { id: 'VENDOR_1', name: 'Fake Vendor', roles: [] },
     ],
+    listSkills: async () => [],
     createSkill: async () => ({ skillId: 'amzn1.ask.skill.fake' }),
     updateManifest: async () => undefined,
     updateInteractionModel: async () => undefined,
@@ -463,6 +465,287 @@ describe('aata skill auth', () => {
       })
     },
   )
+})
+
+describe('aata skill list', () => {
+  it('works before setup init and stays read-only', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        skills: [
+          {
+            skillId: 'amzn1.ask.skill.dev',
+            nameByLocale: { 'en-US': 'Dev Skill', 'es-ES': 'Habilidad' },
+            stage: 'development',
+            lastUpdated: '2026-12-24T12:00:00Z',
+            apis: ['custom'],
+          },
+          {
+            skillId: 'amzn1.ask.skill.prod',
+            nameByLocale: { 'en-US': 'Prod Skill' },
+            stage: 'live',
+            apis: ['custom'],
+          },
+        ],
+      },
+    })
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath,
+      binary: fixture,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'ready',
+      actions: [],
+      changed: false,
+      configPath,
+      data: {
+        profile: 'default',
+        binary: fixture,
+        vendorId: 'VENDOR_1',
+        stage: 'development',
+        skills: [
+          {
+            skillId: 'amzn1.ask.skill.dev',
+            nameByLocale: { 'en-US': 'Dev Skill', 'es-ES': 'Habilidad' },
+            stage: 'development',
+            lastUpdated: '2026-12-24T12:00:00Z',
+          },
+        ],
+      },
+    })
+    expect(existsSync(configPath)).toBe(false)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    const recorded = askCalls(env)
+    expect(
+      recorded.some((call) => call.args.includes('list-skills-for-vendor')),
+    ).toBe(true)
+    expect(
+      recorded.some(
+        (call) => call.args[0] === 'configure' || call.args[0] === 'npm',
+      ),
+    ).toBe(false)
+  })
+
+  it('reports an empty development-stage list in human output', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { state: { skills: [] } })
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath: join(dir, 'config.json'),
+      binary: fixture,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(capture.out.join('\n')).toContain(
+      'No development-stage Alexa skills found for vendor VENDOR_1.',
+    )
+    expect(capture.out.join('\n')).not.toContain('"status"')
+  })
+
+  it('prints skill IDs, names and lastUpdated in human output', async () => {
+    const dir = testDir()
+    const publisher = fakePublisher({
+      listSkills: async () => [
+        {
+          skillId: 'amzn1.ask.skill.dev',
+          nameByLocale: { 'en-US': 'Dev Skill', 'es-ES': 'Habilidad' },
+          stage: 'development',
+          lastUpdated: '2026-12-24T12:00:00Z',
+        },
+        {
+          skillId: 'amzn1.ask.skill.nodate',
+          nameByLocale: {},
+          stage: 'development',
+        },
+      ],
+    })
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath: join(dir, 'config.json'),
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    const lines = capture.out.join('\n')
+    expect(lines).toContain('amzn1.ask.skill.dev')
+    expect(lines).toContain('Dev Skill (en-US)')
+    expect(lines).toContain('Habilidad (es-ES)')
+    expect(lines).toContain('2026-12-24T12:00:00Z')
+    expect(lines).toContain('amzn1.ask.skill.nodate')
+    expect(lines).toContain('(no name)')
+  })
+
+  it('fails closed on an invalid existing config', async () => {
+    const dir = testDir()
+    const configPath = join(dir, 'config.json')
+    writeFileSync(configPath, '{not json')
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => {
+        throw new Error('must not check ask-cli')
+      },
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'CONFIG_INVALID_JSON' },
+    })
+  })
+
+  it('reports ambiguous vendors and honors --vendor-id', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'multi-vendor' })
+    const configPath = writeCliConfig(dir, { publishing: publishingFor() })
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt: scriptedPrompt({
+        select: () => {
+          throw new Error('must not prompt in --json mode')
+        },
+      }),
+      interactive: true,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      error: { code: string }
+      data: { vendors: Array<{ id: string }> }
+    }
+    expect(payload.error.code).toBe('VENDOR_AMBIGUOUS')
+    expect(payload.data.vendors.map((vendor) => vendor.id)).toEqual([
+      'VENDOR_1',
+      'VENDOR_2',
+    ])
+
+    const selected = captureIo()
+    const selectedCode = await runSkillList({
+      configPath,
+      vendorId: 'VENDOR_2',
+      binary: fixture,
+      json: true,
+      io: selected.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(selectedCode).toBe(0)
+    const selectedPayload = parseJson(selected.out) as {
+      data: { vendorId: string; skills: unknown[] }
+    }
+    expect(selectedPayload.data.vendorId).toBe('VENDOR_2')
+    expect(selectedPayload.data.skills).toHaveLength(1)
+    const listCall = askCalls(env)
+      .filter((call) => call.args.includes('list-skills-for-vendor'))
+      .at(-1)
+    expect(listCall?.args).toEqual(
+      expect.arrayContaining([
+        'list-skills-for-vendor',
+        '--vendor-id',
+        'VENDOR_2',
+      ]),
+    )
+  })
+
+  it('fails closed when ask-cli is missing without prompting to install', async () => {
+    const dir = testDir()
+    const calls: string[][] = []
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath: join(dir, 'config.json'),
+      json: true,
+      io: capture.io,
+      prompt: scriptedPrompt({
+        confirm: () => {
+          throw new Error('must not prompt')
+        },
+      }),
+      interactive: true,
+      skillIsAvailable: () => false,
+      skillRunCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+      skillPublisherFactory: () => {
+        throw new Error('must not create a publisher')
+      },
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_NOT_INSTALLED' },
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('reports auth errors without running ask configure', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'auth-fail' })
+    const configPath = writeCliConfig(dir, { publishing: publishingFor() })
+    const calls: string[][] = []
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath,
+      json: true,
+      io: capture.io,
+      prompt: scriptedPrompt({
+        confirm: () => {
+          throw new Error('must not prompt')
+        },
+      }),
+      interactive: true,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillRunCommand: async (command, args) => {
+        calls.push([command, ...args])
+        return 0
+      },
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      error: { code: string; message: string }
+    }
+    expect(payload.error.code).toBe('ASK_AUTH_REQUIRED')
+    expect(payload.error.message).toContain('aata skill auth')
+    expect(calls).toEqual([])
+    expect(askCalls(env).some((call) => call.args[0] === 'configure')).toBe(
+      false,
+    )
+  })
+
+  it('fails closed when the publisher healthcheck fails', async () => {
+    const dir = testDir()
+    const publisher = fakePublisher({
+      healthcheck: async () => ({ ok: false, detail: 'broken ask binary' }),
+    })
+    const capture = captureIo()
+    const code = await runSkillList({
+      configPath: join(dir, 'config.json'),
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ASK_NOT_INSTALLED' },
+    })
+  })
 })
 
 describe('aata skill deploy', () => {

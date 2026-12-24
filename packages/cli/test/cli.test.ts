@@ -202,6 +202,7 @@ function fakeSkillPublisher(
     listVendors: async () => [
       { id: 'VENDOR_1', name: 'Fake Vendor', roles: [] },
     ],
+    listSkills: async () => [],
     createSkill: async () => {
       calls.push('create')
       return { skillId: 'amzn1.ask.skill.deployed' }
