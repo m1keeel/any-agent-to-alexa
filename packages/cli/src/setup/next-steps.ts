@@ -1,23 +1,10 @@
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   defaultInvocationName,
-  resolveConfigPath,
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import type { SkillPackageSettings } from '@any-agent-alexa/alexa-skill'
-
-function formatSkillDeployCommand(configPath?: string): string {
-  if (
-    configPath === undefined ||
-    resolve(configPath) === resolve(resolveConfigPath())
-  ) {
-    return 'aata skill deploy'
-  }
-  const quoted = /^[A-Za-z0-9_./:@%+=,-]+$/.test(configPath)
-    ? configPath
-    : `'${configPath.replaceAll("'", "'\\''")}'`
-  return `aata --config ${quoted} skill deploy`
-}
+import { formatAataCommand } from '../commands/common.js'
 
 function invocation(
   settings: SkillPackageSettings,
@@ -35,6 +22,7 @@ function phraseFor(locale: SupportedLocale, invocationName: string): string {
 export function initialConsoleInstructions(
   settings: SkillPackageSettings,
   skillPackagePath: string,
+  configPath?: string,
 ): string[] {
   const lines = [
     'NEXT STEPS — MANUAL ALEXA SKILL SETUP',
@@ -83,7 +71,7 @@ export function initialConsoleInstructions(
     `   ${skillPackagePath}`,
     '',
     '6. When these steps are complete, run:',
-    '   aata setup --resume',
+    `   ${formatAataCommand('setup --resume', configPath)}`,
   )
   return lines
 }
@@ -103,14 +91,14 @@ export function finalStartInstructions(
     ...(settings.endpointUrl === undefined
       ? [
           'Endpoint: no public HTTPS /alexa endpoint is configured yet.',
-          "Run 'aata setup' and set the Endpoint section before testing the Echo.",
+          `Run '${formatAataCommand('setup', options.configPath)}' and set the Endpoint section before testing the Echo.`,
           '',
         ]
       : []),
     'AATA is configured locally.',
     '',
     '1. Start the bridge:',
-    '   aata start',
+    `   ${formatAataCommand('start', options.configPath)}`,
     '',
     '2. In a separate terminal, expose only the webhook. For example:',
     `   tailscale funnel ${String(publicPort)}`,
@@ -138,19 +126,19 @@ export function finalStartInstructions(
   lines.push(
     '',
     amazonMode === 'deploy'
-      ? `If the model or endpoint changes later, run '${formatSkillDeployCommand(options.configPath)}' before testing.`
+      ? `If the model or endpoint changes later, run '${formatAataCommand('skill deploy', options.configPath)}' before testing.`
       : 'If the model or endpoint changed, save/build the model again before testing.',
-    "If the bridge is already running, restart 'aata start' for the changes to take effect.",
+    `If the bridge is already running, restart '${formatAataCommand('start', options.configPath)}' for the changes to take effect.`,
   )
   return lines
 }
 
-export function manualAlexaUpdateReminder(): string[] {
+export function manualAlexaUpdateReminder(configPath?: string): string[] {
   return [
     'The local skill package was updated.',
-    "Run 'aata skill deploy' to sync Amazon automatically via ask-cli.",
+    `Run '${formatAataCommand('skill deploy', configPath)}' to sync Amazon automatically via ask-cli.`,
     'Manual fallback: in Alexa Developer Console, open the affected locale(s), paste',
     'the updated JSON in CUSTOM → Interaction Model → JSON Editor, then choose Save',
-    "Model and Build Model. Restart 'aata start' for the changes to take effect.",
+    `Model and Build Model. Restart '${formatAataCommand('start', configPath)}' for the changes to take effect.`,
   ]
 }

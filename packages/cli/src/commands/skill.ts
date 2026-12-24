@@ -18,7 +18,7 @@ import {
   createCommandContext,
   emitPlan,
   emitResult,
-  restartNextSteps,
+  formatAataCommand,
   runEditableMutation,
   type CommandContext,
   type CommandOptions,
@@ -43,7 +43,6 @@ import {
   type SkillPublisherFactory,
   type TunnelDetector,
 } from '../setup/skill.js'
-import { RESTART_REMINDER } from '../ui/output.js'
 import {
   isEditableState,
   loadEditableState,
@@ -445,8 +444,8 @@ function deployPlanLines(plan: {
     `Config: ${plan.configPath}`,
     `Skill package: ${plan.skillPackagePath}`,
     plan.mode === 'setup'
-      ? 'After deploy: run "aata setup --resume" to pair the Echo.'
-      : 'After deploy: restart "aata start" and test from an Echo.',
+      ? `After deploy: run "${formatAataCommand('setup --resume', plan.configPath)}" to pair the Echo.`
+      : `After deploy: restart "${formatAataCommand('start', plan.configPath)}" and test from an Echo.`,
   ]
 }
 
@@ -844,10 +843,17 @@ export async function runSkillDeploy(
       state.mode === 'setup'
         ? [
             `Expose the bridge: "tailscale funnel ${String(publicPort)}" or "cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}".`,
-            'Run "aata setup --resume" to capture the Alexa userId and Echo deviceId.',
+            ...(!context.interactive || context.options.json === true
+              ? [
+                  `Run "${formatAataCommand('setup pair --timeout 180 --json', context.paths.configPath)}" while triggering the skill from Alexa.`,
+                  `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', context.paths.configPath)}".`,
+                ]
+              : [
+                  `Run "${formatAataCommand('setup --resume', context.paths.configPath)}" to capture the Alexa userId and Echo deviceId.`,
+                ]),
           ]
         : [
-            RESTART_REMINDER,
+            `Restart '${formatAataCommand('start', context.paths.configPath)}' for the changes to take effect.`,
             'Test the skill from the Alexa Developer Console or an Echo.',
           ]
     const humanLines = [
@@ -983,12 +989,13 @@ export async function runSkillConfigure(
       forceSkillPackage: options.regeneratePackage === true,
       planLines,
       humanLines: ['Skill configuration updated.'],
-      nextSteps: restartNextSteps([
-        'Run "aata skill deploy" to sync the skill with Amazon (or update the Alexa Developer Console manually).',
-      ]),
+      nextSteps: [
+        `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or update the Alexa Developer Console manually).`,
+        `Restart '${formatAataCommand('start', context.paths.configPath)}' for the changes to take effect.`,
+      ],
       setupNextSteps: [
-        'Run "aata skill deploy" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).',
-        'Run "aata setup pair" to capture your Alexa user ID.',
+        `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).`,
+        `Run "${formatAataCommand('setup pair', context.paths.configPath)}" to capture your Alexa user ID.`,
       ],
       requireConfirmation: false,
       successStatus: 'updated',

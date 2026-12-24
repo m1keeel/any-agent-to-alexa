@@ -21,6 +21,11 @@ import { runInvocationSet } from '../src/commands/invocation.js'
 import { runSkillConfigure } from '../src/commands/skill.js'
 import { runSecurityUsersAdd } from '../src/commands/security.js'
 import { runSetup } from '../src/commands/setup.js'
+import {
+  formatAataCommand,
+  isDefaultConfigPath,
+  shellQuoteIfNeeded,
+} from '../src/commands/common.js'
 import { finalStartInstructions } from '../src/setup/next-steps.js'
 import type { TunnelSuggestion } from '../src/setup/tunnel.js'
 import {
@@ -102,6 +107,23 @@ async function runMainJson(args: string[]): Promise<{
     errSpy.mockRestore()
   }
 }
+
+describe('onboarding command formatting', () => {
+  it('omits --config for the default path and quotes custom paths', () => {
+    expect(isDefaultConfigPath(resolveConfigPath())).toBe(true)
+    expect(formatAataCommand('start')).toBe('aata start')
+    expect(formatAataCommand('start', resolveConfigPath())).toBe('aata start')
+    expect(
+      formatAataCommand('setup status --json', '/tmp/custom/config.json'),
+    ).toBe('aata --config /tmp/custom/config.json setup status --json')
+    expect(formatAataCommand('start', '/tmp/custom dir/config.json')).toBe(
+      "aata --config '/tmp/custom dir/config.json' start",
+    )
+    expect(shellQuoteIfNeeded("/tmp/it's/config.json")).toBe(
+      "'/tmp/it'\\''s/config.json'",
+    )
+  })
+})
 
 describe('aata setup status', () => {
   it('reports unconfigured state with detected agents, tunnel, and tools', async () => {
@@ -193,7 +215,9 @@ describe('aata setup status', () => {
       echoEnabled: false,
       skillPackageExists: false,
     })
-    expect(readyPayload.nextSteps.join('\n')).toContain('aata doctor')
+    const readyNext = readyPayload.nextSteps.join('\n')
+    expect(readyNext).toContain(`aata --config ${readyConfig} doctor --json`)
+    expect(readyNext).toContain(`aata --config ${readyConfig} start`)
 
     const draftDir = tempDir()
     const draftConfig = join(draftDir, 'config.json')
@@ -229,7 +253,14 @@ describe('aata setup status', () => {
       allowedUserCount: 0,
       skillPackageExists: true,
     })
-    expect(localPayload.nextSteps.join('\n')).toContain('skill deploy')
+    const localNext = localPayload.nextSteps.join('\n')
+    expect(localNext).toContain(`aata --config ${draftConfig} skill deploy`)
+    expect(localNext).toContain(
+      `aata --config ${draftConfig} skill configure --skill-id <id>`,
+    )
+    expect(localNext).toContain(
+      `aata --config ${draftConfig} setup pair --timeout 180 --json`,
+    )
 
     expect(
       await runSkillConfigure({
@@ -254,7 +285,13 @@ describe('aata setup status', () => {
     }
     expect(consolePayload.data.state).toBe('console_ready')
     expect(consolePayload.data.summary.hasApplicationId).toBe(true)
-    expect(consolePayload.nextSteps.join('\n')).toContain('aata setup pair')
+    const consoleNext = consolePayload.nextSteps.join('\n')
+    expect(consoleNext).toContain(
+      `aata --config ${draftConfig} setup pair --timeout 180 --json`,
+    )
+    expect(consoleNext).toContain(
+      `aata --config ${draftConfig} setup --resume --user-id <id> --yes --json`,
+    )
   })
 
   it('suppresses the expose hint when Funnel is active and explains stopped Tailscale', async () => {
@@ -378,8 +415,13 @@ describe('aata setup status', () => {
       nextSteps: string[]
     }
     expect(payload.data.state).toBe('pairing')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup pair')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    const pairingNext = payload.nextSteps.join('\n')
+    expect(pairingNext).toContain(
+      `aata --config ${configPath} setup pair --timeout 180 --json`,
+    )
+    expect(pairingNext).toContain(
+      `aata --config ${configPath} setup --resume --user-id <id> --yes --json`,
+    )
   })
 
   it('points invalid setup.json guidance at setup.json and suggests --force', async () => {
@@ -399,9 +441,15 @@ describe('aata setup status', () => {
     expect(malformed.data.state).toBe('invalid_config')
     expect(malformed.data.error.code).toBe('SETUP_STATE_INVALID')
     const malformedNext = malformed.nextSteps.join('\n')
-    expect(malformedNext).toContain(setupPath)
-    expect(malformedNext).not.toContain(configPath)
-    expect(malformedNext).toContain('aata setup init --force')
+    expect(malformedNext).toContain(
+      `Fix the invalid setup draft at ${setupPath}.`,
+    )
+    expect(malformedNext).not.toContain(
+      `Fix the invalid configuration at ${configPath}.`,
+    )
+    expect(malformedNext).toContain(
+      `aata --config ${configPath} setup init --force --agent <driver> --locale <locale> --yes --json`,
+    )
 
     writeFileSync(
       setupPath,
@@ -433,8 +481,13 @@ describe('aata setup status', () => {
     }
     expect(invalid.data.state).toBe('invalid_config')
     expect(invalid.data.error.code).toBe('CONFIG_VALIDATION_FAILED')
-    expect(invalid.nextSteps.join('\n')).toContain(setupPath)
-    expect(invalid.nextSteps.join('\n')).toContain('aata setup init --force')
+    const invalidNext = invalid.nextSteps.join('\n')
+    expect(invalidNext).toContain(
+      `Fix the invalid setup draft at ${setupPath}.`,
+    )
+    expect(invalidNext).toContain(
+      `aata --config ${configPath} setup init --force --agent <driver> --locale <locale> --yes --json`,
+    )
   })
 })
 
@@ -582,6 +635,35 @@ describe('aata setup init', () => {
     expect(existsSync(join(dir, 'skill-package', 'skill.json'))).toBe(true)
   })
 
+  it('propagates quoted --config paths in onboarding nextSteps', async () => {
+    const parent = tempDir()
+    const configPath = join(parent, 'my config', 'config.json')
+    const capture = captureIo()
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).toContain(`aata --config '${configPath}' skill deploy`)
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' skill configure --endpoint-url <url> --ssl-cert <type>`,
+    )
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' setup pair --timeout 180 --json`,
+    )
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' setup --resume --user-id <id> --yes --json`,
+    )
+  })
+
   it('supports --dry-run and non-interactive confirmation', async () => {
     const dryDir = tempDir()
     const dryConfig = join(dryDir, 'config.json')
@@ -727,8 +809,12 @@ describe('aata setup pair', () => {
       userId: 'amzn1.ask.account.paired',
       deviceId: 'amzn1.ask.device.paired',
     })
-    expect(payload.nextSteps.join('\n')).toContain(
-      'aata setup --resume --user-id amzn1.ask.account.paired --yes',
+    const pairedNext = payload.nextSteps.join('\n')
+    expect(pairedNext).toContain(
+      `aata --config ${configPath} setup --resume --user-id amzn1.ask.account.paired --yes --json`,
+    )
+    expect(pairedNext).toContain(
+      `aata --config ${configPath} echo bind --ask-device-id amzn1.ask.device.paired --device "<name>" --yes --json`,
     )
     expect(capture.err.join('\n')).toContain(
       `Pairing listener ready on http://127.0.0.1:${String(port)}/alexa`,
@@ -895,7 +981,9 @@ describe('aata setup pair', () => {
       data: { applicationId: string }
     }
     expect(payload.data.applicationId).toBe('amzn1.ask.skill.frommstate')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${draftConfig} setup --resume --user-id amzn1.ask.account.frommstate --yes --json`,
+    )
 
     const configDir = tempDir()
     const configPath = writeCliConfig(configDir)
@@ -931,8 +1019,12 @@ describe('aata setup pair', () => {
     const configPayload = parseJson(configCapture.out) as {
       nextSteps: string[]
     }
-    expect(configPayload.nextSteps.join('\n')).toContain(
-      'aata security users add amzn1.ask.account.config --yes',
+    const configNext = configPayload.nextSteps.join('\n')
+    expect(configNext).toContain(
+      `aata --config ${configPath} security users add amzn1.ask.account.config --yes`,
+    )
+    expect(configNext).toContain(
+      `aata --config ${configPath} echo bind --ask-device-id amzn1.ask.device.config --device "<name>" --yes --json`,
     )
   })
 
@@ -1021,8 +1113,12 @@ describe('aata setup pair', () => {
         nextSteps?: string[]
       }
       expect(payload.error.code).toBe('PAIRING_PORT_IN_USE')
-      expect(payload.error.message).toContain('aata start')
-      expect(payload.nextSteps?.join('\n')).toContain('aata start')
+      expect(payload.error.message).toContain(
+        `aata --config ${configPath} start`,
+      )
+      const busyNext = payload.nextSteps?.join('\n') ?? ''
+      expect(busyNext).toContain(`aata --config ${configPath} start`)
+      expect(busyNext).toContain(`aata --config ${configPath} setup pair`)
     } finally {
       await new Promise<void>((resolve) => blocking.close(() => resolve()))
     }

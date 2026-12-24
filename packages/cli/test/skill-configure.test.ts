@@ -58,8 +58,12 @@ describe('aata skill configure', () => {
     }
     expect(payload.status).toBe('updated')
     expect(payload.changed).toBe(true)
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup pair')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} skill deploy`,
+    )
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} setup pair`,
+    )
 
     const state = loadSetupState(join(dir, 'setup.json'))
     expect(state?.stage).toBe('console_ready')
@@ -107,8 +111,12 @@ describe('aata skill configure', () => {
       mode: 'config',
       applicationId: 'amzn1.ask.skill.newid',
     })
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
-    expect(payload.nextSteps.join('\n')).toContain("Restart 'aata start'")
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} skill deploy`,
+    )
+    expect(payload.nextSteps.join('\n')).toContain(
+      `Restart 'aata --config ${configPath} start'`,
+    )
 
     const config = readConfig(configPath) as {
       alexa: {

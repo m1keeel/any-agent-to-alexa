@@ -1919,7 +1919,9 @@ describe('setup', () => {
       nextSteps: string[]
     }
     expect(payload.status).toBe('needs_alexa_setup')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} setup --resume`,
+    )
     expect(publisher.calls).toContain('create')
     expect(publisher.calls).toContain('model:en-US')
     expect(publisher.calls).toContain('enable')
@@ -1950,7 +1952,9 @@ describe('setup', () => {
     const payload = parseJson(capture.out) as { nextSteps: string[] }
     const nextSteps = payload.nextSteps.join('\n')
     expect(nextSteps).toContain('NEXT STEPS — MANUAL ALEXA SKILL SETUP')
-    expect(nextSteps).toContain('aata skill deploy')
+    expect(nextSteps).toContain(
+      `aata --config ${join(dir, 'config.json')} skill deploy`,
+    )
     expect(publisher.calls).toEqual([])
     expect(
       loadSetupState(join(dir, 'setup.json'))?.applicationId,

@@ -16,6 +16,7 @@ import {
   createCommandContext,
   emitResult,
   errorResult,
+  formatAataCommand,
   type CommandOptions,
 } from './common.js'
 
@@ -204,10 +205,10 @@ export async function runSetupPair(
           errorResult(
             context.paths,
             'PAIRING_PORT_IN_USE',
-            `Cannot start the pairing listener on ${host}:${String(port)} because the port is already in use. Stop 'aata start' or any other process using that port before pairing.`,
+            `Cannot start the pairing listener on ${host}:${String(port)} because the port is already in use. Stop '${formatAataCommand('start', context.paths.configPath)}' or any other process using that port before pairing.`,
             {
               nextSteps: [
-                `Stop the process using port ${String(port)} (for example 'aata start'), then re-run 'aata setup pair'.`,
+                `Stop the process using port ${String(port)} (for example '${formatAataCommand('start', context.paths.configPath)}'), then re-run '${formatAataCommand('setup pair', context.paths.configPath)}'.`,
               ],
             },
           ),
@@ -279,16 +280,22 @@ export async function runSetupPair(
     }
 
     const received = candidate
+    const jsonFlag = context.options.json === true ? ' --json' : ''
     const nextSteps =
       editable?.mode === 'config'
         ? [
             `Confirm with the user that Alexa user ID ${received.userId} belongs to them before allowing it.`,
-            `To allow this user: aata security users add ${received.userId} --yes`,
+            `To allow this user: ${formatAataCommand(`security users add ${received.userId} --yes`, context.paths.configPath)}`,
           ]
         : [
             `Confirm with the user that Alexa user ID ${received.userId} belongs to them before allowing it.`,
-            `To finish setup: aata setup --resume --user-id ${received.userId} --yes`,
+            `To finish setup: ${formatAataCommand(`setup --resume --user-id ${received.userId} --yes${jsonFlag}`, context.paths.configPath)}`,
           ]
+    if (received.deviceId !== undefined) {
+      nextSteps.push(
+        `Optional — bind the captured Echo device: ${formatAataCommand(`echo bind --ask-device-id ${received.deviceId} --device "<name>" --yes${jsonFlag}`, context.paths.configPath)}`,
+      )
+    }
     result = emitResult(
       context.io,
       {

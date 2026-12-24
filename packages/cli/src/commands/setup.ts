@@ -78,6 +78,7 @@ import {
   emitPlan,
   emitResult,
   errorFromUnknown,
+  formatAataCommand,
   type CommandContext,
   type CommandOptions,
 } from '../commands/common.js'
@@ -520,8 +521,12 @@ async function persistSetupState(
     }
   }
   const instructions = [
-    ...initialConsoleInstructions(settings, context.paths.skillPackagePath),
-    'When you finish the Alexa Developer Console steps, run: aata setup --resume',
+    ...initialConsoleInstructions(
+      settings,
+      context.paths.skillPackagePath,
+      context.paths.configPath,
+    ),
+    `When you finish the Alexa Developer Console steps, run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
   ]
   return setupResult(context, 'needs_alexa_setup', applied.actions, {
     changed: applied.changed,
@@ -761,7 +766,7 @@ async function runNonInteractiveDeploySetup(
       '',
       'Next steps:',
       `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
-      '2. Run: aata setup --resume',
+      `2. Run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
     ],
   })
 }
@@ -1003,8 +1008,7 @@ export async function runSetup(
           configPath: context.paths.configPath,
           error: {
             code: 'SETUP_STATE_EXISTS',
-            message:
-              "A resumable setup was found. Run 'aata setup --resume' to continue.",
+            message: `A resumable setup was found. Run '${formatAataCommand('setup --resume', context.paths.configPath)}' to continue.`,
           },
         },
         { json: context.options.json === true, nonInteractive: true },
@@ -1314,7 +1318,7 @@ export async function runSetup(
                   '',
                   'Next steps:',
                   `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
-                  '2. Run: aata setup --resume',
+                  `2. Run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
                 ],
               },
             )
@@ -1345,7 +1349,7 @@ export async function runSetup(
           const fallbackNote =
             outcome.kind === 'declined'
               ? [
-                  "You can run 'aata skill deploy' later to automate the manual steps.",
+                  `You can run '${formatAataCommand('skill deploy', context.paths.configPath)}' later to automate the manual steps.`,
                 ]
               : []
           return setupResult(context, 'needs_alexa_setup', applied.actions, {
@@ -1357,9 +1361,10 @@ export async function runSetup(
               ...initialConsoleInstructions(
                 rawSettings(currentDraft),
                 context.paths.skillPackagePath,
+                context.paths.configPath,
               ),
               ...fallbackNote,
-              'When you finish the Alexa Developer Console steps, run: aata setup --resume',
+              `When you finish the Alexa Developer Console steps, run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
             ],
           })
         },
@@ -1419,7 +1424,7 @@ async function runSetupResume(
           changed: false,
           configPath: context.paths.configPath,
           nextSteps: [
-            "Run 'aata setup --resume' in an interactive terminal to enter the Skill ID.",
+            `Run '${formatAataCommand('setup --resume', context.paths.configPath)}' in an interactive terminal to enter the Skill ID.`,
           ],
         },
         { json: context.options.json === true, nonInteractive: true },
@@ -1459,7 +1464,7 @@ async function runSetupResume(
         configPath: context.paths.configPath,
         nextSteps: [
           'Dry run: pairing was not started and setup state was not modified.',
-          "Run 'aata setup --resume' in an interactive terminal to pair a user.",
+          `Run '${formatAataCommand('setup --resume', context.paths.configPath)}' in an interactive terminal to pair a user.`,
         ],
       },
       { json: context.options.json === true, nonInteractive: true },
@@ -1476,7 +1481,7 @@ async function runSetupResume(
         configPath: context.paths.configPath,
         nextSteps: [
           'Pairing requires an interactive terminal and an HTTPS /alexa endpoint.',
-          'Run: aata setup --resume',
+          `Run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
         ],
       },
       { json: context.options.json === true, nonInteractive: true },

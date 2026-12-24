@@ -860,7 +860,13 @@ describe('aata skill deploy', () => {
       action: 'created',
       skillId: 'amzn1.ask.skill.fake',
     })
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    const deployNext = payload.nextSteps.join('\n')
+    expect(deployNext).toContain(
+      `aata --config ${join(dir, 'config.json')} setup pair --timeout 180 --json`,
+    )
+    expect(deployNext).toContain(
+      `aata --config ${join(dir, 'config.json')} setup --resume --user-id <id> --yes --json`,
+    )
 
     const state = loadSetupState(join(dir, 'setup.json'))
     expect(state?.applicationId).toBe('amzn1.ask.skill.fake')
