@@ -1070,6 +1070,7 @@ describe('aata skill deploy', () => {
         cloudflareFallbackCommand:
           'cloudflared tunnel --url http://127.0.0.1:3456',
         tailscaleFallbackCommand: 'tailscale funnel 3456',
+        tailscaleInstalled: false,
       }),
       skillSleep: async () => undefined,
       skillNow: () => 0,
@@ -1183,6 +1184,7 @@ describe('aata skill deploy', () => {
           cloudflareFallbackCommand:
             'cloudflared tunnel --url http://127.0.0.1:3456',
           tailscaleFallbackCommand: 'tailscale funnel 3456',
+          tailscaleInstalled: false,
         }),
       }),
     })
@@ -1738,6 +1740,7 @@ describe('endpoint validation', () => {
     suggestedSslCertificateType: 'Wildcard' as const,
     cloudflareFallbackCommand: 'cloudflared tunnel --url http://127.0.0.1:3456',
     tailscaleFallbackCommand: 'tailscale funnel 3456',
+    tailscaleInstalled: false,
   })
 
   it('rejects the placeholder in the interactive validator and accepts a valid endpoint', async () => {

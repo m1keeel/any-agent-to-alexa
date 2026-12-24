@@ -76,28 +76,46 @@ describe('detectTunnelSuggestion', () => {
       cloudflareFallbackCommand:
         'cloudflared tunnel --url http://127.0.0.1:3456',
       tailscaleFallbackCommand: 'tailscale funnel 3456',
+      tailscaleInstalled: false,
     })
+    expect('tailscaleState' in suggestion).toBe(false)
   })
 
-  it('falls back when Tailscale is stopped or returns invalid JSON', async () => {
-    const stopped = await detectTunnelSuggestion(3456, {
+  it('reports installed-but-stopped Tailscale with exit 0 or non-zero exit', async () => {
+    const stoppedBody = JSON.stringify({
+      BackendState: 'Stopped',
+      Self: { DNSName: 'my-mac.tail1234.ts.net.' },
+    })
+    for (const exitCode of [0, 1]) {
+      const stopped = await detectTunnelSuggestion(3456, {
+        isAvailable: () => true,
+        run: fakeRun({
+          'status --json': result({ exitCode, stdout: stoppedBody }),
+        }),
+      })
+      expect(stopped).toMatchObject({
+        kind: 'none',
+        tailscaleInstalled: true,
+        tailscaleState: 'Stopped',
+      })
+    }
+  })
+
+  it('maps backend and diagnostic states when Tailscale is not running', async () => {
+    const needsLogin = await detectTunnelSuggestion(3456, {
       isAvailable: () => true,
       run: fakeRun({
         'status --json': result({
-          stdout: JSON.stringify({
-            BackendState: 'Stopped',
-            Self: { DNSName: 'my-mac.tail1234.ts.net.' },
-          }),
+          exitCode: 1,
+          stdout: JSON.stringify({ BackendState: 'NeedsLogin' }),
         }),
       }),
     })
-    expect(stopped.kind).toBe('none')
-
-    const invalid = await detectTunnelSuggestion(3456, {
-      isAvailable: () => true,
-      run: fakeRun({ 'status --json': result({ stdout: 'not json' }) }),
+    expect(needsLogin).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'NeedsLogin',
     })
-    expect(invalid.kind).toBe('none')
 
     const noDns = await detectTunnelSuggestion(3456, {
       isAvailable: () => true,
@@ -107,7 +125,66 @@ describe('detectTunnelSuggestion', () => {
         }),
       }),
     })
-    expect(noDns.kind).toBe('none')
+    expect(noDns).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'NoDnsName',
+    })
+
+    const stoppedMessage = await detectTunnelSuggestion(3456, {
+      isAvailable: () => true,
+      run: fakeRun({
+        'status --json': result({
+          exitCode: 1,
+          stderr: 'Tailscale is stopped.',
+        }),
+      }),
+    })
+    expect(stoppedMessage).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'Stopped',
+    })
+
+    const loggedOutMessage = await detectTunnelSuggestion(3456, {
+      isAvailable: () => true,
+      run: fakeRun({
+        'status --json': result({
+          exitCode: 1,
+          stderr: 'Logged out. Needs login.',
+        }),
+      }),
+    })
+    expect(loggedOutMessage).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'NeedsLogin',
+    })
+
+    const daemonStopped = await detectTunnelSuggestion(3456, {
+      isAvailable: () => true,
+      run: fakeRun({
+        'status --json': result({
+          exitCode: 1,
+          stderr: 'failed to connect to local tailscaled',
+        }),
+      }),
+    })
+    expect(daemonStopped).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'DaemonStopped',
+    })
+
+    const invalid = await detectTunnelSuggestion(3456, {
+      isAvailable: () => true,
+      run: fakeRun({ 'status --json': result({ stdout: 'not json' }) }),
+    })
+    expect(invalid).toMatchObject({
+      kind: 'none',
+      tailscaleInstalled: true,
+      tailscaleState: 'Unknown',
+    })
   })
 
   it.skipIf(process.platform === 'win32')(

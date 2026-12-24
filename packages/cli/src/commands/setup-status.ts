@@ -204,12 +204,23 @@ function summaryFor(
   }
 }
 
+function exposeNextStep(publicPort: number, tunnel: TunnelSuggestion): string {
+  if (tunnel.kind === 'tailscale' && tunnel.funnelActive === true) {
+    return `Tailscale Funnel is already active for port ${String(publicPort)} (${tunnel.suggestedEndpointUrl}).`
+  }
+  if (tunnel.kind === 'none' && tunnel.tailscaleInstalled === true) {
+    return `Tailscale is installed (${tunnel.tailscaleState ?? 'not running'}). Start Tailscale and run 'tailscale funnel ${String(publicPort)}', or use '${tunnel.cloudflareFallbackCommand}'.`
+  }
+  return `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`
+}
+
 function nextStepsForState(
   state: SetupOnboardingState,
   publicPort: number,
   configPath: string,
   setupStatePath: string,
   invalidPath: string | undefined,
+  tunnel: TunnelSuggestion,
 ): string[] {
   switch (state) {
     case 'unconfigured':
@@ -219,12 +230,12 @@ function nextStepsForState(
     case 'local_ready':
       return [
         "Deploy the Alexa skill with 'aata skill deploy' or configure the Skill ID with 'aata skill configure --skill-id <id>'.",
-        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
+        exposeNextStep(publicPort, tunnel),
         "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
       ]
     case 'console_ready':
       return [
-        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
+        exposeNextStep(publicPort, tunnel),
         "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
         "After confirming the captured user, run 'aata setup --resume --user-id <id> --yes --json'.",
       ]
@@ -285,6 +296,7 @@ export async function runSetupStatus(
       suggestedSslCertificateType: 'Wildcard',
       cloudflareFallbackCommand: `cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}`,
       tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
+      tailscaleInstalled: false,
     }
   }
 
@@ -324,6 +336,7 @@ export async function runSetupStatus(
     context.paths.configPath,
     context.paths.setupStatePath,
     resolved.invalidPath,
+    tunnel,
   )
   return emitResult(
     context.io,

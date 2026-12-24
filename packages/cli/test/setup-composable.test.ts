@@ -255,6 +255,68 @@ describe('aata setup status', () => {
     expect(consolePayload.nextSteps.join('\n')).toContain('aata setup pair')
   })
 
+  it('suppresses the expose hint when Funnel is active and explains stopped Tailscale', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const activeCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, activeCapture.io, {
+          detectTunnel: async () => ({
+            ...tunnelSuggestion,
+            suggestedEndpointUrl: 'https://host.ts.net/alexa',
+            funnelActive: true,
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const activePayload = parseJson(activeCapture.out) as {
+      nextSteps: string[]
+    }
+    const activeNext = activePayload.nextSteps.join('\n')
+    expect(activeNext).toContain('Tailscale Funnel is already active')
+    expect(activeNext).not.toContain('tailscale funnel')
+    expect(activeNext).not.toContain('cloudflared')
+
+    const stoppedCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, stoppedCapture.io, {
+          detectTunnel: async () => ({
+            kind: 'none',
+            suggestedSslCertificateType: 'Wildcard',
+            cloudflareFallbackCommand:
+              'cloudflared tunnel --url http://127.0.0.1:3456',
+            tailscaleFallbackCommand: 'tailscale funnel 3456',
+            tailscaleInstalled: true,
+            tailscaleState: 'Stopped',
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const stoppedPayload = parseJson(stoppedCapture.out) as {
+      nextSteps: string[]
+    }
+    const stoppedNext = stoppedPayload.nextSteps.join('\n')
+    expect(stoppedNext).toContain('Tailscale is installed (Stopped)')
+    expect(stoppedNext).toContain('tailscale funnel 3456')
+    expect(stoppedNext).toContain(
+      'cloudflared tunnel --url http://127.0.0.1:3456',
+    )
+  })
+
   it('reports invalid_config with exit code 0 and an error summary', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

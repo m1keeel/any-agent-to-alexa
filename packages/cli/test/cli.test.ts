@@ -238,6 +238,7 @@ const noTunnel = async () => ({
   suggestedSslCertificateType: 'Wildcard' as const,
   cloudflareFallbackCommand: 'cloudflared tunnel --url http://127.0.0.1:3456',
   tailscaleFallbackCommand: 'tailscale funnel 3456',
+  tailscaleInstalled: false,
 })
 
 function setupJourneyPrompt(
@@ -4001,6 +4002,7 @@ describe('setup text prompt placeholders and defaults', () => {
         cloudflareFallbackCommand:
           'cloudflared tunnel --url http://127.0.0.1:3456',
         tailscaleFallbackCommand: 'tailscale funnel 3456',
+        tailscaleInstalled: false,
       }),
     })
     expect(result.cancelled).toBe(false)
