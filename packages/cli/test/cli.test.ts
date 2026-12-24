@@ -86,6 +86,7 @@ import {
   tempDir,
   writeCliConfig,
 } from './helpers.js'
+import { projectPackage, rawSettings } from '../src/setup/planner.js'
 
 vi.mock('@clack/prompts', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>()
@@ -4276,5 +4277,98 @@ describe('config transactions', () => {
     expect(
       (readConfig(configPath) as { server: { port: number } }).server.port,
     ).toBe(3999)
+  })
+
+  it('cleans up draft package backups and restores the previous package on failure', () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const setupStatePath = join(dir, 'setup.json')
+    const packagePath = join(dir, 'skill-package')
+    const initialDraft = { version: 1 }
+    const initial = applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState(
+          makeSetupState({
+            stage: 'local_ready',
+            draft: initialDraft,
+            allowedUserIds: [],
+          }),
+        ),
+        skillPackagePath: packagePath,
+        skillPackageFiles: projectPackage(rawSettings(initialDraft)),
+      }),
+    )
+    expect(initial.backupPaths).toEqual([])
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+
+    const updatedDraft = {
+      version: 1,
+      alexa: { defaultLocale: 'es-ES', enabledLocales: ['es-ES', 'en-US'] },
+    }
+    const updated = applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState(
+          makeSetupState({
+            stage: 'local_ready',
+            draft: updatedDraft,
+            allowedUserIds: [],
+          }),
+        ),
+        skillPackagePath: packagePath,
+        skillPackageFiles: projectPackage(rawSettings(updatedDraft)),
+      }),
+    )
+    expect(
+      updated.backupPaths.some((path) =>
+        path.includes('skill-package.backup-'),
+      ),
+    ).toBe(false)
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+    const beforeSkillJson = readFileSync(
+      join(packagePath, 'skill.json'),
+      'utf8',
+    )
+    const beforeModel = readFileSync(
+      join(packagePath, 'interactionModels', 'custom', 'es-ES.json'),
+      'utf8',
+    )
+    expect(() =>
+      applyTransaction(
+        buildTransactionPlan({
+          configPath,
+          setupStatePath,
+          setupStateText: '{not-json',
+          skillPackagePath: packagePath,
+          skillPackageFiles: projectPackage(rawSettings(initialDraft)),
+        }),
+      ),
+    ).toThrow(/setup state/i)
+    expect(readFileSync(join(packagePath, 'skill.json'), 'utf8')).toBe(
+      beforeSkillJson,
+    )
+    expect(
+      readFileSync(
+        join(packagePath, 'interactionModels', 'custom', 'es-ES.json'),
+        'utf8',
+      ),
+    ).toBe(beforeModel)
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+    expect(existsSync(configPath)).toBe(false)
   })
 })

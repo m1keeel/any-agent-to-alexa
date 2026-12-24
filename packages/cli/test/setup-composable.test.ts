@@ -1,4 +1,12 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +15,8 @@ import { main } from '../src/index.js'
 import { runSetupStatus } from '../src/commands/setup-status.js'
 import { runSetupInit } from '../src/commands/setup-init.js'
 import { runSetupPair } from '../src/commands/setup-pair.js'
+import { runLocalesEnable } from '../src/commands/locales.js'
+import { runInvocationSet } from '../src/commands/invocation.js'
 import { runSkillConfigure } from '../src/commands/skill.js'
 import { runSecurityUsersAdd } from '../src/commands/security.js'
 import { runSetup } from '../src/commands/setup.js'
@@ -1301,5 +1311,132 @@ describe('setup --resume non-interactive handoff', () => {
     expect(config.alexa.applicationId).toBe('amzn1.ask.skill.both')
     expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.both'])
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
+})
+
+describe('draft skill-package backup cleanup', () => {
+  function packageBackupDirectories(dir: string): string[] {
+    return readdirSync(dir).filter((entry) => {
+      if (!entry.startsWith('skill-package.backup-')) {
+        return false
+      }
+      return lstatSync(join(dir, entry)).isDirectory()
+    })
+  }
+
+  it('leaves no draft skill-package backups through composable onboarding', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+
+    expect(
+      await runLocalesEnable('es-ES', {
+        configPath,
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+
+    expect(
+      await runInvocationSet(['mi', 'agente'], {
+        configPath,
+        locale: 'es-ES',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    expect(
+      readdirSync(dir).some((entry) => entry.startsWith('setup.json.backup-')),
+    ).toBe(true)
+
+    const resumeCapture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        applicationId: 'amzn1.ask.skill.composable',
+        userId: ['amzn1.ask.account.composable'],
+        yes: true,
+        json: true,
+        io: resumeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(resumeCapture.out)).toMatchObject({ status: 'ready' })
+    expect(existsSync(configPath)).toBe(true)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('setup.json.backup-'),
+      ),
+    ).toEqual([])
+  })
+
+  it('cleans leftover package backups on initial finalization without following symlinks', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const staleBackup = join(dir, 'skill-package.backup-stale')
+    mkdirSync(staleBackup, { recursive: true })
+    writeFileSync(join(staleBackup, 'skill.json'), '{}')
+    const externalDir = tempDir()
+    const externalMarker = join(externalDir, 'keep.txt')
+    writeFileSync(externalMarker, 'keep')
+    let linked = false
+    try {
+      symlinkSync(externalDir, join(dir, 'skill-package.backup-link'))
+      linked = true
+    } catch {
+      // Symlink creation may not be permitted on every platform.
+    }
+
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        applicationId: 'amzn1.ask.skill.cleanup',
+        userId: ['amzn1.ask.account.cleanup'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(existsSync(staleBackup)).toBe(false)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    if (linked) {
+      expect(existsSync(externalMarker)).toBe(true)
+      expect(
+        lstatSync(join(dir, 'skill-package.backup-link')).isSymbolicLink(),
+      ).toBe(true)
+    }
   })
 })

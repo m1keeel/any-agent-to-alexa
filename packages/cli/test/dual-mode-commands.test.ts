@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -35,7 +35,7 @@ import {
   runWorkspacesRemove,
 } from '../src/commands/workspaces.js'
 import { loadSetupState } from '../src/config/setup-state.js'
-import { captureIo, readConfig, tempDir } from './helpers.js'
+import { captureIo, readConfig, tempDir, writeCliConfig } from './helpers.js'
 
 function parseJson(lines: readonly string[]): Record<string, unknown> {
   return JSON.parse(lines.join('\n')) as Record<string, unknown>
@@ -517,5 +517,54 @@ describe('dual-mode management commands on setup.json', () => {
       source: 'default',
     })
     expect(existsSync(configPath)).toBe(false)
+  })
+})
+
+describe('day-2 backup preservation', () => {
+  it('keeps config and skill-package backups for mutations against a finalized config', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      enabledLocales: ['en-US'],
+      invocationNames: { 'en-US': 'my agent' },
+    })
+    const initialCapture = captureIo()
+    expect(
+      await runLocalesEnable('es-ES', {
+        configPath,
+        yes: true,
+        json: true,
+        io: initialCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const capture = captureIo()
+    expect(
+      await runLocalesEnable('es-MX', {
+        configPath,
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { backupPaths: string[] }
+    const packageBackups = readdirSync(dir).filter((entry) =>
+      entry.startsWith('skill-package.backup-'),
+    )
+    expect(packageBackups.length).toBeGreaterThan(0)
+    expect(
+      payload.backupPaths.some((path) =>
+        path.includes('skill-package.backup-'),
+      ),
+    ).toBe(true)
+    expect(
+      payload.backupPaths.some((path) => path.includes('config.json.backup-')),
+    ).toBe(true)
+    expect(existsSync(join(dir, packageBackups[0]!, 'skill.json'))).toBe(true)
+    expect(
+      existsSync(
+        join(dir, 'skill-package', 'interactionModels', 'custom', 'es-MX.json'),
+      ),
+    ).toBe(true)
   })
 })
