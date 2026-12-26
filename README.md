@@ -43,27 +43,42 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 - **No AWS Lambda required:** the bridge daemon serves the Alexa skill HTTPS
   endpoint itself, with ASK signature/timestamp verification, exact
   `applicationId` validation, and a strict `userId` allowlist.
-- **Wait-with-Budget:** fast answers are spoken in the same Alexa turn; longer
-  jobs continue in the background and are available through status and result
-  intents.
+- **Live-call flow:** one-shot asks without a separate launch step, a short
+  `live` launch greeting (or the full `guided` greeting), sticky active-agent
+  follow-ups, `AMAZON.YesIntent` / `AMAZON.NoIntent` conversational handling, and
+  an always-on reprompt for the full listening window.
+- **Wait-with-Budget and Wait-on-Check:** fast answers are spoken in the same
+  Alexa turn; `StatusIntent`, `ResultIntent`, and active-wait `YesIntent` can
+  wait up to the sync budget for the final answer or the next milestone, keeping
+  the call connected without depending on `alexacli`.
+- **Warm ACP processes:** `acp`, `antigravity`, `hermes`, and OpenCode 2.x can
+  keep idle ACP subprocesses warm between turns of the same call
+  (`keepAliveMs`, default `120000`, `0` disables).
 - **Eight drivers:** `acp`, `antigravity`, `claude-code`, `codex`, `hermes`,
   `opencode`, `http-agent`, and `generic-cli`, behind one normalized
   `AgentDriver` contract.
 - **Version-aware OpenCode:** detects OpenCode 1.x and 2.x, keeps HTTP + SSE for
   1.x, delegates 2.x to ACP, and fails closed on version or transport conflicts.
+- **Community-extensible i18n:** one locale manifest plus per-language JSON
+  catalogs hold routing words, progress phrases, editor commands, and dialog;
+  the four shipped locales share the same code path.
 - **Voice routing:** configurable agent and workspace aliases with exact, compact,
-  and fuzzy matching for speech-to-text noise.
+  and fuzzy matching for speech-to-text noise, driven by locale catalogs.
 - **Persistent jobs and sessions:** SQLite (`node:sqlite`) stores jobs, agent
   sessions, active context, pending approvals, and audit logs across short-lived
   Alexa turns.
 - **Verbal security:** `confirm-write` uses a strict 4-digit verbal PIN with
   `scrypt` hashing, approval TTL, per-user lockout, pre-flight and mid-run gates,
   and a loopback `/api/approvals` endpoint.
-- **Live narration:** localized tool-progress narration and best-effort Alexa
-  Progressive Responses while a job is running.
+- **Live narration and progress detail:** localized tool-progress narration
+  with optional sanitized targets (`voice.progressDetail`: `off`, `general`, or
+  `smart`), up to two phase-change Alexa Progressive Responses per turn, and
+  Wait-on-Check milestone narration.
 - **Echo-first notifications:** long-running jobs, failures, and mid-run
   approvals can be spoken on an Echo through `alexacli`, with quiet hours,
-  device mapping, truncation, and all four locales.
+  device mapping, truncation, and all four locales. Optional throttled
+  `job.progress` notifications are opt-in and suppressed while the user is
+  actively polling by voice.
 - **Generic webhooks:** JSON or ntfy-compatible text notifications with optional
   HMAC-SHA256 signing and bounded retries.
 - **Reverse control:** `aata echo devices | speak | command | ask | bind` lets
@@ -78,7 +93,8 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
   markdown, code, URLs, and long paths. An optional Level-1 LLM summarizer has a
   strict timeout and falls back to Level 0.
 - **Four locales:** `es-ES`, `es-MX`, `es-US`, and `en-US`, including speech
-  language, voice catalogs, interaction models, and Alexa fixtures.
+  language, voice catalogs, interaction models, and Alexa fixtures, derived from
+  a single manifest (`packages/core/src/voice/locales-manifest.json`).
 - **Full CLI:** `aata setup`, `aata setup --resume`, `aata start`, `aata doctor`,
   and typed commands for agents, workspaces, locales, security, invocation names,
   and configuration.
@@ -118,13 +134,16 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 5. Driver events (`session_bound`, `progress`, `completed`, `error`,
    `needs_approval`) update SQLite.
 6. If the job finishes within `syncBudgetMs`, Alexa speaks the answer in the same
-   turn. Otherwise it speaks a pending acknowledgement and the job continues in
-   the background.
-7. When a background job later completes, fails, or needs approval, the
+   turn. Otherwise it speaks the latest smart progress plus a brief continuation
+   prompt and keeps the Alexa session open with a reprompt.
+7. `StatusIntent`, `ResultIntent`, and an active-wait `AMAZON.YesIntent` use
+   Wait-on-Check: they wait up to the sync budget for the final answer or the
+   next milestone while streaming phase-change Progressive Responses.
+8. When a background job later completes, fails, or needs approval, the
    notification dispatcher speaks the outcome on the bound Echo and/or posts a
-   webhook. Synchronous answers never trigger a duplicate notification.
-8. `StatusIntent` and `ResultIntent` read the latest job from SQLite, so answers
-   remain available after the Alexa session closes.
+   webhook. Synchronous answers never trigger a duplicate notification. Optional
+   `job.progress` notifications are off by default and subdued during active
+   voice polling.
 
 ### Session model
 
@@ -139,7 +158,15 @@ The public CLI is **`aata-agents`**, with the **`aata`** executable. Run it with
 `sessions.resetOnLaunch: true` it deletes the user's agent sessions but keeps
 `last_job_id`, so unrelated asks start fresh while _"read me the result"_ still
 works. Sessions are never cleared while a job is queued, running, or waiting for a
-PIN. `sessions.ttlMs` lazily expires idle sessions at ask time.
+PIN. `sessions.ttlMs` lazily expires idle sessions at ask time and disposes any
+pooled driver process for that session.
+
+Ephemeral conversational state (`pendingAction`: `confirm_new_session`,
+`waiting_for_job`, or `agent_followup`) lives only in Alexa
+`sessionAttributes`, never in SQLite. Switching agents preserves each agent's
+session independently; `SwitchContextIntent` asks whether to start a new session
+when the target already has one and only clears that agent on `Yes`. Switching
+agents never copies or summarizes history between agents.
 
 ### Wait-with-Budget
 
@@ -149,6 +176,12 @@ PIN. `sessions.ttlMs` lazily expires idle sessions at ask time.
   result is available through status and result intents.
 - The hard Alexa response limit is about 8 seconds, so 6500 ms is the practical
   maximum for the synchronous window.
+- Every non-terminal skill response carries a `reprompt`, giving Alexa the full
+  listening window instead of dropping the call after ~8 seconds.
+- While a long job runs, `StatusIntent`, `ResultIntent`, and wait-mode
+  `AMAZON.YesIntent` attach to the live run and wait for completion, an approval
+  prompt, or the next progress milestone. A `No` releases the job for opt-in
+  background notifications.
 
 ---
 
@@ -389,6 +422,83 @@ pass `--deploy-skill` to `aata setup`).
    - _"start a new conversation"_
    - _"cancel the task"_
 
+### Live-call conversation and one-shot usage
+
+AATA supports asking an agent in a single utterance without first opening the
+skill and waiting for a greeting:
+
+> _"Alexa, dile a mi agente que OpenCode revise los tests."_
+>
+> _"Alexa, ask my agent to have OpenCode check the tests."_
+
+After the first ask, `user_context.active_agent_id` keeps the active agent
+sticky: follow-up utterances such as _"ahora consulta qué versión de node está
+instalada"_ or _"check the tests again"_ route to the same agent and its stored
+session without repeating `"dile a <agent>"` / `"ask <agent>"`. Resumed sessions
+send the clean user prompt to the driver without re-injecting the prompt
+instruction, saving tokens and latency.
+
+`voice.dialogStyle` selects the launch behavior:
+
+```json
+{
+  "voice": {
+    "dialogStyle": "live",
+    "progressDetail": "smart"
+  }
+}
+```
+
+- `"live"` (default): short greeting controlled by `getActiveContext` —
+  `"{agent} is on the line. Go ahead."` / `"Te escucho."`, or `"Which agent
+  would you like to talk to?"` when no agent is active — always with a subtle
+  reprompt.
+- `"guided"`: the full `welcome` / `welcomeReprompt` explanation.
+
+`voice.progressDetail` controls spoken progress detail:
+
+- `"off"`: generic working text only.
+- `"general"`: category phrases only (e.g. _"Claude is editing code"_).
+- `"smart"` (default): localized target-aware phrases using sanitized targets
+  only (file basename, safe base command, or web host); sensitive filenames,
+  flags, arguments, paths, credentials, and query strings are never spoken.
+
+Progressive Responses send at most `alexa.progressiveResponse.maxDirectives`
+(default `2`, range `1..3`) phase-change directives per turn, spaced by
+`minUpdateIntervalMs` (default `2400`) after the first `delayMs` (default
+`1200`), and never repeat identical speech. `AMAZON.YesIntent` never approves a
+`needs_approval` job or bypasses the 4-digit PIN gate; `"Yes"`/`"Sí"` during
+`agent_followup` is forwarded through the normal policy pipeline.
+
+#### ACP keep-alive pool
+
+ACP-backed drivers (`acp`, `antigravity`, `hermes`, and OpenCode 2.x) keep idle
+subprocesses warm for consecutive turns of the same conversation to remove
+cold-start latency:
+
+```json
+{
+  "agents": {
+    "opencode": {
+      "driver": "opencode",
+      "displayName": "OpenCode",
+      "aliases": ["opencode"],
+      "driverConfig": {
+        "keepAliveMs": 120000
+      }
+    }
+  }
+}
+```
+
+- `keepAliveMs` defaults to `120000` (2 minutes); `0` disables pooling and
+  restores spawn-per-turn behavior.
+- Warm processes are isolated by command/args, normalized `cwd`, `securityMode`,
+  session options, env, MCP servers, and bound session id; a `read-only` process
+  is never reused for `confirm-write` or `auto`.
+- At most 4 idle processes are retained (LRU eviction); idle children terminate
+  on TTL expiry, error, cancel, session disposal, eviction, or daemon shutdown.
+
 ### OpenCode 1.x and 2.x
 
 The native `opencode` driver supports both generations from one agent entry:
@@ -484,6 +594,12 @@ Enable it in `~/.any-agent-alexa/config.json`:
     "events": ["job.completed", "job.failed", "job.needs_approval"],
     "includeResultText": true,
     "maxSpokenChars": 300,
+    "progress": {
+      "enabled": false,
+      "minIntervalMs": 20000,
+      "onlyOnPhaseChange": true,
+      "maxUpdatesPerJob": 3
+    },
     "channels": [
       { "id": "echo-default", "type": "alexa-echo", "enabled": true },
       {
@@ -509,11 +625,16 @@ ids, invalid webhook URLs, and an enabled `alexa-echo` channel without
 `outbound.alexa.enabled` are rejected at load time.
 
 Asynchronous jobs that exceed `syncBudgetMs` notify on completion, failure, or a
-mid-run approval. Synchronous answers never notify twice. Delivery is
-fire-and-forget, audited as `notification.dispatch`, and can never fail a job or
-delay an Alexa turn. Webhook retries cover network errors, timeouts, `429`, and
-`5xx`; `4xx` errors are not retried. Secrets, auth headers, and Amazon tokens are
-never logged.
+mid-run approval. Optional throttled progress notifications require explicitly
+adding `"job.progress"` to `events` (or a channel's `events`) and setting
+`notifications.progress.enabled: true`; they are off by default. While the user
+is actively polling by voice within the poll grace window (unless they said
+`No` to keep waiting), progress notifications are suppressed. `minIntervalMs`
+(5000–120000), `onlyOnPhaseChange`, and `maxUpdatesPerJob` (1–10) bound delivery.
+Synchronous answers never notify twice. Delivery is fire-and-forget, audited as
+`notification.dispatch`, and can never fail a job or delay an Alexa turn.
+Webhook retries cover network errors, timeouts, `429`, and `5xx`; `4xx` errors
+are not retried. Secrets, auth headers, and Amazon tokens are never logged.
 
 ### `aata echo`
 
@@ -579,6 +700,18 @@ npx aata-agents echo speak "Tests are green." -d "Office"
   `--permission-mode plan`; `acp` allows read/search/think and fails closed on
   write or execute tool calls; `opencode` 1.x rejects permission requests and 2.x
   inherits the ACP guard; `generic-cli` does not enforce read-only by itself.
+- **Progress target sanitization:** spoken progress targets are fail-closed.
+  Only plain basenames (rejecting `.env`, keys, tokens, credentials, and other
+  sensitive filenames), safe base commands, and hostnames (no credentials,
+  query, path, or IP literals) can be spoken; paths, flags, arguments, env vars,
+  and URLs with queries never reach speech or SQLite.
+- **ACP pool isolation:** warm processes are keyed by `(configFingerprint, cwd,
+  securityMode, sessionId)` plus env and MCP servers; different security modes
+  never share a process, and TTL expiry, errors, cancellation, eviction, session
+  disposal, and shutdown all terminate children.
+- **Platform reserved words and PINs stay immutable:** Amazon reserved wake
+  words (`alexa`, `amazon`, `echo`, `skill`, `app`) stay hardcoded in TypeScript,
+  and `AMAZON.YesIntent` can never resolve a pending approval or skip a PIN gate.
 - **Never expose agent ports or `/api/*`:** only the public webhook sits behind the
   tunnel.
 
@@ -598,19 +731,27 @@ pnpm test:watch      # watch mode
 
 Package coverage:
 
-- **core:** config fail-closed cases, SQLite migrations and recovery, router
-  matching and ambiguity, leading-agent parsing, policy and PIN behavior,
-  JobManager sync/async/timeout/cancel flows, session lifecycle, VoiceFormatter,
-  quiet hours, outbound providers and channels, and notification firing rules.
-- **drivers:** Claude NDJSON, ACP JSON-RPC over stdio (session load, replay
-  isolation, retries, permission gates), Antigravity version/handshake/error
-  mapping, Codex JSONL, Hermes version/env/ACP, HTTP agent modes, OpenCode 1.x
-  SSE and 2.x ACP matrices, generic-cli injection checks.
+- **core:** config fail-closed cases, SQLite migrations (including progress
+  target columns) and recovery, locale manifest/catalog parity and custom
+  community locales, router matching and ambiguity, leading-agent parsing,
+  policy and PIN behavior, sticky context and session clearing, JobManager
+  sync/async/timeout/cancel and Wait-on-Check flows, progress sanitization and
+  `progressDetail` modes, VoiceFormatter, quiet hours, outbound providers and
+  channels, and opt-in progress notification throttling/suppression rules.
+- **drivers:** Claude NDJSON target extraction, ACP JSON-RPC over stdio (session
+  load, replay isolation, retries, permission gates, keep-alive reuse, isolation,
+  TTL/LRU/cancel/dispose/shutdown, `keepAliveMs: 0`), Antigravity
+  version/handshake/error mapping, Codex JSONL target extraction, Hermes
+  version/env/ACP, HTTP agent modes, OpenCode 1.x SSE and 2.x ACP matrices,
+  generic-cli injection checks.
 - **alexa-skill:** verifier behavior, every request and intent fixture in all four
-  locales, device-id forwarding, agent parsing, progressive responses, PIN
-  confirmation, skill-package structure including `sslCertificateType`, the
-  `ask-cli` publisher with a fake `ask` binary, deployment polling, and remote
-  drift detection.
+  locales, interaction-model contracts (including `AMAZON.YesIntent` /
+  `AMAZON.NoIntent`, one-shot carriers, and zero sample collisions), live/guided
+  launch greetings, reprompts, live-call state machine and PIN safety,
+  multi-step progressive responses, Wait-on-Check handlers, device-id
+  forwarding, agent parsing, skill-package structure including
+  `sslCertificateType`, the `ask-cli` publisher with a fake `ask` binary,
+  deployment polling, and remote drift detection.
 - **bridge-server:** Fastify `inject()` tests for health, Alexa, admin, approvals,
   device inspection, bearer auth, and listener lifecycle.
 - **cli:** command tree and binaries, guided setup and resume, typed config
@@ -622,6 +763,37 @@ Package coverage:
 `pnpm typecheck` runs `tsc -p tsconfig.typecheck.json --noEmit` and covers
 `packages/*/src`, `packages/*/test`, `vitest.config.ts`, and `vitest.setup.ts`.
 `pnpm build` (`tsc -b`) still builds `src/` only.
+
+### Adding a Locale
+
+Community contributions for phrases or new languages primarily touch JSON:
+
+1. Add one entry to `packages/core/src/voice/locales-manifest.json` with
+   `locale`, `voiceCatalog`, `language`, `region`, `label`, and
+   `defaultInvocationName`. Extend the `SupportedLocale` literal union in
+   `packages/core/src/voice/locales-manifest.ts` if you add a new locale tag.
+   `InvocationNamesSchema` derives its locale keys from this manifest.
+2. Copy `packages/core/src/voice/locales/en.json` to
+   `locales/<voiceCatalog>.json` (for example `pt.json`) and translate every
+   message, formatter, dialog, routing, and invocation key. Keep every key and
+   placeholder identical to `en.json`; all matching arrays are plain literal
+   strings (they are escaped before compilation).
+3. Register a new voice catalog in `packages/core/src/voice/catalog.ts`:
+   import `./locales/<voiceCatalog>.json` with `{ type: 'json' }` and add
+   `['<voiceCatalog>', <catalogJson>]` to `BUILTIN_LOCALES`. Without this step
+   the JSON file is never loaded at runtime. Regional locales that reuse an
+   existing `voiceCatalog` do not need a new catalog import.
+4. Add `packages/alexa-skill/skill-package/interactionModels/custom/<locale>.json`
+   with the required intents (including `AMAZON.YesIntent` and
+   `AMAZON.NoIntent`), one-shot carriers, and no duplicate sample strings across
+   intents. Add the locale to `skill-package/skill.json` publishing locales.
+5. Update locale-specific fixtures under `tests/fixtures/alexa/` and run
+   `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm build`, and
+   `pnpm test`.
+
+Amazon platform wake words stay hardcoded in TypeScript and cannot be weakened
+by a locale JSON. The CLI locale catalog and speech-language mapping derive from
+the manifest automatically.
 
 ### Publishing
 
