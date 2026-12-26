@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { BridgeConfig } from '../config/index.js'
 import type {
+  ActiveContextResult,
   AgentDriver,
   AgentHintParseResult,
   ApprovalStatus,
@@ -17,12 +18,14 @@ import type {
   JobStatusResult,
   NormalizedEvent,
   PendingApprovalRecord,
+  ProgressTargetKind,
   ResolveApprovalResult,
   RunHandle,
   RunInput,
   SecurityMode,
   SwitchContextInput,
   SwitchContextResult,
+  WaitStatusInput,
 } from '../contracts/index.js'
 import { DriverError } from '../errors.js'
 import type { NotificationDispatcher } from '../outbound/dispatcher.js'
@@ -32,8 +35,13 @@ import type { AgentWorkspaceResolver } from '../router/index.js'
 import { extractAgentHint } from '../router/agent-hint.js'
 import type { SqliteStore } from '../storage/index.js'
 import { VoiceFormatter } from '../voice/index.js'
-import { formatToolProgressSpeech } from '../voice/tool-progress.js'
-import { message } from '../voice/messages.js'
+import {
+  classifyToolCategory,
+  formatToolProgressSpeech,
+  sanitizeProgressTarget,
+  type ToolCategory,
+} from '../voice/tool-progress.js'
+import { dialogMessage, message } from '../voice/messages.js'
 
 export interface JobManagerOptions {
   config: BridgeConfig
@@ -46,15 +54,34 @@ export interface JobManagerOptions {
   notifications?: NotificationDispatcher
 }
 
+type ProgressListener = NonNullable<AskBridgeInput['onProgress']>
+
 interface ActiveRun {
   handle: RunHandle | null
   cancelRequested: boolean
   timer: NodeJS.Timeout
   waiters: Set<() => void>
+  progressListeners: Set<ProgressListener>
   /** True once the Alexa turn returned a pending acknowledgement. */
   notifyOnTerminal: boolean
+  /** Last Wait-on-Check poll timestamp for active-voice suppression. */
+  lastVoicePollAt: number | null
+  /** True after the user explicitly stopped waiting for this job. */
+  detachedFromVoice: boolean
   /** Clears the timeout and settles the run; safe to call twice. */
   finalize: () => void
+}
+
+const VOICE_POLL_GRACE_MS = 20_000
+
+function withSentence(prefix: string, suffix: string): string {
+  const trimmedPrefix = prefix.trim()
+  if (trimmedPrefix === '') {
+    return suffix
+  }
+  return /[.!?]$/.test(trimmedPrefix)
+    ? `${trimmedPrefix} ${suffix}`
+    : `${trimmedPrefix}. ${suffix}`
 }
 
 type WaitOutcome = 'woke' | 'timeout'
@@ -200,6 +227,7 @@ export class JobManager implements BridgeGateway {
 
     const resolution = this.resolver.resolveAndPersist({
       userId: input.userId,
+      locale,
       ...(input.agentHint !== undefined ? { agentHint: input.agentHint } : {}),
       ...(input.workspaceHint !== undefined
         ? { workspaceHint: input.workspaceHint }
@@ -271,14 +299,15 @@ export class JobManager implements BridgeGateway {
 
     const jobId = randomUUID()
     const createdAt = nowIso()
-    const externalSessionId = this.resolveExternalSessionId(
+    const externalSessionId = await this.resolveExternalSessionId(
       input.userId,
       agentId,
       workspaceId ?? '',
     )
-    const prompt = this.config.voice.includePromptHint
-      ? this.voice.buildPrompt(query, locale)
-      : query
+    const prompt =
+      this.config.voice.includePromptHint && externalSessionId === null
+        ? this.voice.buildPrompt(query, locale, this.config.voice.dialogStyle)
+        : query
 
     // Pre-flight confirm-write gate: fail closed without a configured PIN and
     // never spawn the driver before the PIN or the loopback Admin API approves.
@@ -514,6 +543,8 @@ export class JobManager implements BridgeGateway {
       status: params.status,
       progressSummary: null,
       lastToolName: null,
+      lastProgressTarget: null,
+      lastProgressTargetKind: null,
       toolCallCount: 0,
       rawResult: null,
       spokenResult: null,
@@ -973,7 +1004,7 @@ export class JobManager implements BridgeGateway {
   }
 
   /** Returns the cleaned prompt; a consumed agent name never reaches the driver. */
-  parseAgentPrompt(transcript: string): AgentHintParseResult {
+  parseAgentPrompt(transcript: string, locale?: string): AgentHintParseResult {
     // Include disabled agents on purpose: if the user explicitly names one,
     // the resolver must fail closed with AGENT_NOT_FOUND instead of silently
     // routing the request to the active/default agent.
@@ -982,7 +1013,7 @@ export class JobManager implements BridgeGateway {
       displayName: agent.displayName,
       aliases: agent.aliases,
     }))
-    return extractAgentHint(transcript, entities)
+    return extractAgentHint(transcript, entities, locale)
   }
 
   /** Preserves `lastJobId` so `ResultIntent` survives a re-opened skill. */
@@ -1000,17 +1031,117 @@ export class JobManager implements BridgeGateway {
     if (pendingApproval !== null) {
       return { sessionsCleared: 0, lastJobCleared: false }
     }
-    return {
-      sessionsCleared: this.store.clearSessionsForUser(userId),
-      lastJobCleared: false,
-    }
+    const sessions = this.store.listSessionsForUser(userId)
+    const sessionsCleared = this.store.clearSessionsForUser(userId)
+    await this.disposeSessions(
+      sessions.map((session) => session.externalSessionId),
+    )
+    return { sessionsCleared, lastJobCleared: false }
   }
 
   /** Forgets agent sessions and the last-job pointer; stored results remain. */
   async newConversation(userId: string): Promise<ConversationResetResult> {
-    return {
-      sessionsCleared: this.store.clearSessionsForUser(userId),
-      lastJobCleared: this.store.clearLastJob(userId),
+    const sessions = this.store.listSessionsForUser(userId)
+    const sessionsCleared = this.store.clearSessionsForUser(userId)
+    const lastJobCleared = this.store.clearLastJob(userId)
+    await this.disposeSessions(
+      sessions.map((session) => session.externalSessionId),
+    )
+    return { sessionsCleared, lastJobCleared }
+  }
+
+  async clearAgentSession(
+    userId: string,
+    agentId: string,
+    workspaceId?: string | null,
+  ): Promise<{ cleared: boolean }> {
+    const key = workspaceId ?? ''
+    const session = this.store.getSessionRecord(userId, agentId, key)
+    const cleared = this.store.clearUserSession(userId, agentId, key)
+    if (cleared && session !== null) {
+      await this.disposeSession(session.externalSessionId)
+    }
+    return { cleared }
+  }
+
+  async getActiveContext(userId: string): Promise<ActiveContextResult> {
+    const context = this.store.getUserContext(userId)
+    const isEnabled = (agentId: string | null | undefined): agentId is string =>
+      agentId !== null &&
+      agentId !== undefined &&
+      this.config.agents[agentId]?.enabled === true
+
+    const workspaceId =
+      context?.activeWorkspaceId !== null &&
+      context?.activeWorkspaceId !== undefined &&
+      context.activeWorkspaceId in this.config.workspaces
+        ? context.activeWorkspaceId
+        : this.config.defaults.workspaceId !== undefined &&
+            this.config.defaults.workspaceId in this.config.workspaces
+          ? this.config.defaults.workspaceId
+          : null
+
+    let agentId: string | undefined
+    if (isEnabled(context?.activeAgentId)) {
+      agentId = context.activeAgentId
+    } else if (workspaceId !== null) {
+      const workspaceDefault =
+        this.config.workspaces[workspaceId]?.defaultAgentId
+      if (isEnabled(workspaceDefault)) {
+        agentId = workspaceDefault
+      }
+    }
+    if (agentId === undefined && isEnabled(this.config.defaults.agentId)) {
+      agentId = this.config.defaults.agentId
+    }
+    if (agentId === undefined) {
+      const enabledAgents = Object.entries(this.config.agents).filter(
+        ([, agent]) => agent.enabled,
+      )
+      if (enabledAgents.length === 1) {
+        agentId = enabledAgents[0]?.[0]
+      }
+    }
+
+    const result: ActiveContextResult = {}
+    if (agentId !== undefined) {
+      result.agentId = agentId
+      result.agentDisplayName =
+        this.config.agents[agentId]?.displayName ?? agentId
+    }
+    if (workspaceId !== null) {
+      result.workspaceId = workspaceId
+      result.workspaceDisplayName =
+        this.config.workspaces[workspaceId]?.displayName ?? workspaceId
+    }
+    return result
+  }
+
+  async detachFromVoice(userId: string, jobId?: string): Promise<void> {
+    const job =
+      jobId !== undefined
+        ? this.getOwnedJob(userId, jobId)
+        : this.store.findLatestActiveJob(userId)
+    if (job === null) {
+      return
+    }
+    const entry = this.activeRuns.get(job.id)
+    if (entry !== undefined) {
+      entry.detachedFromVoice = true
+    }
+  }
+
+  private async disposeSession(externalSessionId: string): Promise<void> {
+    try {
+      await this.registry.disposeSession?.(externalSessionId)
+    } catch {
+      // Driver cleanup must never block session clearing.
+    }
+  }
+
+  private async disposeSessions(externalSessionIds: string[]): Promise<void> {
+    for (const externalSessionId of externalSessionIds) {
+      await this.disposeSession(externalSessionId)
     }
   }
 
@@ -1041,7 +1172,11 @@ export class JobManager implements BridgeGateway {
 
     let finished = false
     let finalized = false
-    let firstProgressEmitted = false
+    let lastProgressSignature: string | undefined
+    let lastProgressSpeech: string | undefined
+    let progressNotifyCount = 0
+    let lastProgressNotifyAt: number | null = null
+    let lastNotifiedCategory: ToolCategory | null = null
 
     const finalize = (): void => {
       if (finalized) {
@@ -1174,24 +1309,93 @@ export class JobManager implements BridgeGateway {
           break
         }
         case 'progress': {
+          const rawKind = event.targetKind
+          const targetKind: ProgressTargetKind | undefined =
+            rawKind === 'file' || rawKind === 'command' || rawKind === 'host'
+              ? rawKind
+              : undefined
+          const safeTarget =
+            targetKind === undefined
+              ? undefined
+              : sanitizeProgressTarget(targetKind, event.target)
           const count = this.store.incrementJobToolProgress(
             jobId,
             event.summary,
             event.toolName,
+            safeTarget,
+            safeTarget === undefined ? undefined : targetKind,
           )
-          if (!firstProgressEmitted) {
-            firstProgressEmitted = true
-            this.safeProgress(input, {
-              jobId,
-              agentDisplayName,
-              speechText: formatToolProgressSpeech({
-                locale,
-                agentDisplayName,
-                toolName: event.toolName,
-                progressSummary: event.summary,
-                toolCallCount: count,
-              }),
-            })
+          const category = classifyToolCategory(event.toolName, event.summary)
+          const detail = this.config.voice.progressDetail
+          const speech = formatToolProgressSpeech({
+            locale,
+            agentDisplayName,
+            toolName: event.toolName,
+            progressSummary: event.summary,
+            progressDetail: detail,
+            target: safeTarget,
+            targetKind: safeTarget === undefined ? undefined : targetKind,
+            toolCallCount: count,
+          })
+          const signature =
+            detail === 'off'
+              ? 'off'
+              : detail === 'general'
+                ? category
+                : `${category}|${targetKind ?? ''}|${safeTarget ?? ''}|${
+                    category === 'other'
+                      ? (event.toolName ?? event.summary ?? '')
+                      : ''
+                  }`
+          if (
+            signature !== lastProgressSignature &&
+            speech !== lastProgressSpeech
+          ) {
+            lastProgressSignature = signature
+            lastProgressSpeech = speech
+            const info = { jobId, agentDisplayName, speechText: speech }
+            this.safeProgress(input, info)
+            for (const listener of [...entry.progressListeners]) {
+              try {
+                listener(info)
+              } catch {
+                // Wait-on-Check progress listeners must never break a job.
+              }
+            }
+          } else {
+            lastProgressSignature = signature
+            lastProgressSpeech = speech
+          }
+          const progressConfig = this.config.notifications.progress
+          if (
+            this.notifications !== undefined &&
+            this.config.notifications.enabled &&
+            progressConfig.enabled &&
+            this.notifications.hasSubscriber('job.progress')
+          ) {
+            const now = Date.now()
+            const recentPoll =
+              entry.lastVoicePollAt !== null &&
+              now - entry.lastVoicePollAt <= VOICE_POLL_GRACE_MS
+            const activelyPolling = !entry.detachedFromVoice && recentPoll
+            const detached =
+              entry.detachedFromVoice ||
+              (entry.notifyOnTerminal && !activelyPolling)
+            if (
+              detached &&
+              !activelyPolling &&
+              progressNotifyCount < progressConfig.maxUpdatesPerJob &&
+              (lastProgressNotifyAt === null ||
+                now - lastProgressNotifyAt >= progressConfig.minIntervalMs) &&
+              (!progressConfig.onlyOnPhaseChange ||
+                lastNotifiedCategory === null ||
+                lastNotifiedCategory !== category)
+            ) {
+              progressNotifyCount += 1
+              lastProgressNotifyAt = now
+              lastNotifiedCategory = category
+              this.notifyProgress(jobId, speech)
+            }
           }
           break
         }
@@ -1288,7 +1492,10 @@ export class JobManager implements BridgeGateway {
       cancelRequested: false,
       timer: timeoutTimer,
       waiters: new Set(),
+      progressListeners: new Set(),
       notifyOnTerminal: false,
+      lastVoicePollAt: null,
+      detachedFromVoice: false,
       finalize,
     }
     this.activeRuns.set(jobId, entry)
@@ -1343,8 +1550,12 @@ export class JobManager implements BridgeGateway {
     }
 
     const result = this.resultFromJob(jobId, locale, agentDisplayName, base)
-    if (waitOutcome === 'timeout' && result.outcome === 'pending') {
-      entry.notifyOnTerminal = true
+    if (result.outcome === 'pending') {
+      result.speechText = this.pendingSpeech(jobId, locale, agentDisplayName)
+      entry.lastVoicePollAt = Date.now()
+      if (waitOutcome === 'timeout') {
+        entry.notifyOnTerminal = true
+      }
     }
     return result
   }
@@ -1371,8 +1582,11 @@ export class JobManager implements BridgeGateway {
       base.workspaceId = job.workspaceId
     }
     const result = this.resultFromJob(job.id, locale, agentDisplayName, base)
-    if (waitOutcome === 'timeout' && result.outcome === 'pending') {
-      entry.notifyOnTerminal = true
+    if (result.outcome === 'pending') {
+      entry.lastVoicePollAt = Date.now()
+      if (waitOutcome === 'timeout') {
+        entry.notifyOnTerminal = true
+      }
     }
     return result
   }
@@ -1469,7 +1683,7 @@ export class JobManager implements BridgeGateway {
   }
 
   private safeProgress(
-    input: Pick<AskBridgeInput, 'onProgress'>,
+    input: { onProgress?: AskBridgeInput['onProgress'] },
     info: { jobId: string; agentDisplayName: string; speechText: string },
   ): void {
     if (input.onProgress === undefined) {
@@ -1479,6 +1693,34 @@ export class JobManager implements BridgeGateway {
       input.onProgress(info)
     } catch {
       // Progressive Response callbacks must never break a turn.
+    }
+  }
+
+  private notifyProgress(jobId: string, speech: string): void {
+    if (this.notifications === undefined) {
+      return
+    }
+    try {
+      const job = this.store.getJob(jobId)
+      if (job === null) {
+        return
+      }
+      const agentDisplayName =
+        this.config.agents[job.agentId]?.displayName ?? job.agentId
+      const workspaceDisplayName =
+        job.workspaceId !== null
+          ? (this.config.workspaces[job.workspaceId]?.displayName ?? null)
+          : null
+      this.notifications.notify({
+        event: 'job.progress',
+        job,
+        locale: job.locale ?? this.config.alexa.defaultLocale,
+        agentDisplayName,
+        workspaceDisplayName,
+        progressSummary: speech,
+      })
+    } catch {
+      // Outbound delivery must never affect job state or the Alexa turn.
     }
   }
 
@@ -1532,6 +1774,7 @@ export class JobManager implements BridgeGateway {
     const locale = input.locale || this.config.alexa.defaultLocale
     const resolution = this.resolver.resolveAndPersist({
       userId: input.userId,
+      locale,
       ...(input.agentHint !== undefined ? { agentHint: input.agentHint } : {}),
       ...(input.workspaceHint !== undefined
         ? { workspaceHint: input.workspaceHint }
@@ -1553,15 +1796,30 @@ export class JobManager implements BridgeGateway {
       resolution.workspaceId !== null
         ? this.config.workspaces[resolution.workspaceId]?.displayName
         : undefined
-    const speechText =
-      resolution.workspaceId !== null && workspaceDisplayName !== undefined
-        ? message(locale, 'contextSwitchedWorkspace', {
-            agent: agentDisplayName ?? resolution.agentId,
-            workspace: workspaceDisplayName,
-          })
-        : message(locale, 'contextSwitched', {
-            agent: agentDisplayName ?? resolution.agentId,
-          })
+    const hasExistingSession = await this.hasExistingSession(
+      input.userId,
+      resolution.agentId,
+      resolution.workspaceId ?? '',
+    )
+    const agentName = agentDisplayName ?? resolution.agentId
+    let speechText: string
+    if (hasExistingSession) {
+      speechText = message(locale, 'contextSwitchedAskNewSession', {
+        agent: agentName,
+      })
+    } else if (
+      resolution.workspaceId !== null &&
+      workspaceDisplayName !== undefined
+    ) {
+      speechText = message(locale, 'contextSwitchedWorkspaceLive', {
+        agent: agentName,
+        workspace: workspaceDisplayName,
+      })
+    } else {
+      speechText = message(locale, 'contextSwitchedLive', {
+        agent: agentName,
+      })
+    }
 
     this.store.insertAuditLog({
       userId: input.userId,
@@ -1576,6 +1834,7 @@ export class JobManager implements BridgeGateway {
     const result: SwitchContextResult = {
       ok: true,
       agentId: resolution.agentId,
+      hasExistingSession,
       speechText,
     }
     if (agentDisplayName !== undefined) {
@@ -1595,19 +1854,44 @@ export class JobManager implements BridgeGateway {
     locale: string,
     agentDisplayName: string,
   ): string {
-    if (job.toolCallCount > 0 || job.lastToolName !== null) {
+    if (
+      job.toolCallCount > 0 ||
+      job.lastToolName !== null ||
+      (job.lastProgressTarget !== null &&
+        job.lastProgressTarget !== undefined) ||
+      (job.progressSummary !== null && job.progressSummary.trim() !== '')
+    ) {
       return formatToolProgressSpeech({
         locale,
         agentDisplayName,
         toolName: job.lastToolName,
         progressSummary: job.progressSummary,
+        progressDetail: this.config.voice.progressDetail,
+        target: job.lastProgressTarget,
+        targetKind: job.lastProgressTargetKind,
         toolCallCount: job.toolCallCount,
       })
     }
-    if (job.progressSummary !== null && job.progressSummary.trim() !== '') {
-      return job.progressSummary
-    }
     return message(locale, 'working')
+  }
+
+  private pendingSpeech(
+    jobId: string,
+    locale: string,
+    agentDisplayName: string,
+  ): string {
+    const job = this.store.getJob(jobId)
+    const hasProgress =
+      job !== null &&
+      (job.toolCallCount > 0 ||
+        job.lastToolName !== null ||
+        (job.lastProgressTarget !== null &&
+          job.lastProgressTarget !== undefined))
+    const base =
+      hasProgress && job !== null
+        ? this.describeProgress(job, locale, agentDisplayName)
+        : message(locale, 'pendingAck')
+    return withSentence(base, dialogMessage(locale, 'pendingContinuePrompt'))
   }
 
   /**
@@ -1657,6 +1941,86 @@ export class JobManager implements BridgeGateway {
     return message(locale, 'readOnlyWriteDeniedWorkspace', {
       workspace: workspaceName,
     })
+  }
+
+  async waitForStatus(input: WaitStatusInput): Promise<JobStatusResult> {
+    const locale = input.locale || this.config.alexa.defaultLocale
+    const job = this.resolveJob(input.userId, input.jobId)
+    if (job === null) {
+      return await this.getStatus(input.userId, locale, input.jobId)
+    }
+    if (
+      isTerminal(job.status) ||
+      job.status === 'needs_approval' ||
+      (job.status !== 'queued' && job.status !== 'running')
+    ) {
+      return await this.getStatus(input.userId, locale, job.id)
+    }
+    const entry = this.activeRuns.get(job.id)
+    if (entry === undefined) {
+      return await this.getStatus(input.userId, locale, job.id)
+    }
+    const agentDisplayName =
+      this.config.agents[job.agentId]?.displayName ?? job.agentId
+    const listener: ProgressListener | undefined =
+      input.onProgress === undefined
+        ? undefined
+        : (info): void => {
+            this.safeProgress(input, info)
+          }
+    entry.notifyOnTerminal = false
+    entry.detachedFromVoice = false
+    if (listener !== undefined) {
+      entry.progressListeners.add(listener)
+    }
+    entry.lastVoicePollAt = Date.now()
+    let waitOutcome: WaitOutcome
+    try {
+      waitOutcome = await this.raceJob(
+        job.id,
+        entry,
+        input.waitBudgetMs ?? this.config.alexa.syncBudgetMs,
+      )
+    } finally {
+      if (listener !== undefined) {
+        entry.progressListeners.delete(listener)
+      }
+      entry.lastVoicePollAt = Date.now()
+    }
+
+    const latest = this.store.getJob(job.id)
+    if (latest === null) {
+      return {
+        found: false,
+        jobId: job.id,
+        speechText: message(locale, 'jobNotFound'),
+      }
+    }
+    if (isTerminal(latest.status) || latest.status === 'needs_approval') {
+      entry.notifyOnTerminal = false
+      return await this.getStatus(input.userId, locale, job.id)
+    }
+
+    if (waitOutcome === 'timeout') {
+      entry.notifyOnTerminal = true
+    }
+    const speechText = withSentence(
+      this.describeProgress(latest, locale, agentDisplayName),
+      dialogMessage(locale, 'pendingContinuePrompt'),
+    )
+    const result: JobStatusResult = {
+      found: true,
+      jobId: latest.id,
+      status: latest.status,
+      agentDisplayName,
+      speechText,
+    }
+    const progressSummary =
+      latest.progressSummary ?? latest.lastToolName ?? undefined
+    if (progressSummary !== undefined && progressSummary !== null) {
+      result.progressSummary = progressSummary
+    }
+    return result
   }
 
   async getStatus(
@@ -1998,6 +2362,11 @@ export class JobManager implements BridgeGateway {
       }
     }
     this.activeRuns.clear()
+    try {
+      await this.registry.shutdown?.()
+    } catch {
+      // Driver shutdown must not prevent the daemon from stopping.
+    }
   }
 
   countActiveJobs(): number {
@@ -2009,11 +2378,12 @@ export class JobManager implements BridgeGateway {
    * expired (or unparsable) timestamp is treated as stale, deleted, and the
    * next ask creates a new agent session. No background timers are involved.
    */
-  private resolveExternalSessionId(
+  private async resolveExternalSessionId(
     userId: string,
     agentId: string,
     workspaceId: string,
-  ): string | null {
+    options: { touch?: boolean } = {},
+  ): Promise<string | null> {
     const session = this.store.getSessionRecord(userId, agentId, workspaceId)
     if (session === null) {
       return null
@@ -2024,18 +2394,33 @@ export class JobManager implements BridgeGateway {
       const updatedAt = Date.parse(session.updatedAt)
       if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > ttlMs) {
         this.store.clearUserSession(userId, agentId, workspaceId)
+        await this.disposeSession(session.externalSessionId)
         return null
       }
-      // Using a session counts as activity: refresh the TTL timestamp.
-      this.store.upsertSession(
-        userId,
-        agentId,
-        workspaceId,
-        session.externalSessionId,
-      )
+      if (options.touch !== false) {
+        // Using a session counts as activity: refresh the TTL timestamp.
+        this.store.upsertSession(
+          userId,
+          agentId,
+          workspaceId,
+          session.externalSessionId,
+        )
+      }
     }
 
     return session.externalSessionId
+  }
+
+  private async hasExistingSession(
+    userId: string,
+    agentId: string,
+    workspaceId: string,
+  ): Promise<boolean> {
+    return (
+      (await this.resolveExternalSessionId(userId, agentId, workspaceId, {
+        touch: false,
+      })) !== null
+    )
   }
 
   private resolveJob(userId: string, jobId?: string): JobRecord | null {

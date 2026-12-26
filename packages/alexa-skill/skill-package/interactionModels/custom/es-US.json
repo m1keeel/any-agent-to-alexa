@@ -5,17 +5,52 @@
       "intents": [
         {
           "name": "AskAgentIntent",
-          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
           "samples": [
             "dile a {query}",
             "pregúntale a {query}",
             "pregunta {query}",
-            "revisa {query}"
+            "revisa {query}",
+            "que {query}",
+            "con {query}",
+            "sobre {query}",
+            "ahora {query}",
+            "y {query}",
+            "pero {query}",
+            "entonces {query}",
+            "también {query}",
+            "dime {query}",
+            "consulta {query}",
+            "explica {query}",
+            "explícame {query}",
+            "haz {query}",
+            "arregla {query}",
+            "busca {query}",
+            "crea {query}",
+            "puedes {query}",
+            "quiero {query}",
+            "necesito {query}",
+            "qué {query}",
+            "cómo {query}",
+            "por qué {query}",
+            "cuál {query}",
+            "sigue {query}",
+            "continúa {query}"
           ]
         },
         {
           "name": "SwitchContextIntent",
-          "slots": [{ "name": "target", "type": "AMAZON.SearchQuery" }],
+          "slots": [
+            {
+              "name": "target",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
           "samples": [
             "cambia a {target}",
             "cambia al agente {target}",
@@ -34,7 +69,11 @@
             "cuál es el estado",
             "ya terminó",
             "estado de la tarea",
-            "qué pasó con la tarea"
+            "qué pasó con la tarea",
+            "sigue esperando",
+            "espera un poco más",
+            "espera",
+            "revisa si ya terminó"
           ]
         },
         {
@@ -67,7 +106,12 @@
         },
         {
           "name": "ConfirmPinIntent",
-          "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
+          "slots": [
+            {
+              "name": "pin",
+              "type": "AMAZON.FOUR_DIGIT_NUMBER"
+            }
+          ],
           "samples": [
             "confirmo con pin {pin}",
             "pin {pin}",
@@ -75,6 +119,14 @@
             "el pin es {pin}",
             "código {pin}"
           ]
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
         },
         {
           "name": "AMAZON.HelpIntent",

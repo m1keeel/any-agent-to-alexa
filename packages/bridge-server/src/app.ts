@@ -31,6 +31,7 @@ export interface CreateBridgeServersOptions {
       approvalId: string,
       approved: boolean,
     ): Promise<ResolveApprovalResult>
+    shutdown?(): Promise<void>
   }
   registry: DriverRegistryPort
   skill: AlexaSkill
@@ -399,6 +400,8 @@ export function createBridgeServers(
     },
     async close(): Promise<void> {
       await Promise.allSettled([publicApp.close(), localApp.close()])
+      await jobManager.shutdown?.().catch(() => undefined)
+      await registry.shutdown?.().catch(() => undefined)
       started = false
     },
   }

@@ -375,4 +375,96 @@ describe('SqliteStore', () => {
     expect(store.getJob('new')?.deviceId).toBe('amzn1.ask.device.kitchen')
     store.close()
   })
+
+  it('migrates a v3 database to v4 with nullable progress target columns', () => {
+    const dbPath = tempDb()
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        workspace_id TEXT,
+        external_session_id TEXT,
+        prompt TEXT NOT NULL,
+        security_mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        progress_summary TEXT,
+        last_tool_name TEXT,
+        raw_result TEXT,
+        spoken_result TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT,
+        tool_call_count INTEGER NOT NULL DEFAULT 0,
+        device_id TEXT,
+        locale TEXT
+      );
+      CREATE TABLE user_context (
+        user_id TEXT PRIMARY KEY,
+        active_agent_id TEXT,
+        active_workspace_id TEXT,
+        last_job_id TEXT,
+        last_device_id TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z');
+      INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-01-01T00:00:00.000Z');
+      INSERT INTO schema_migrations (version, applied_at) VALUES (3, '2026-01-01T00:00:00.000Z');
+      INSERT INTO jobs (
+        id, user_id, agent_id, prompt, security_mode, status, created_at, updated_at,
+        tool_call_count, device_id, locale
+      ) VALUES ('legacy-v3', 'u1', 'claude', 'hello v3', 'read-only', 'completed',
+                '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                2, 'amzn1.ask.device.office', 'en-US');
+    `)
+    legacy.close()
+
+    const store = new SqliteStore(dbPath)
+    const migrated = store.getJob('legacy-v3')
+    expect(migrated?.prompt).toBe('hello v3')
+    expect(migrated?.deviceId).toBe('amzn1.ask.device.office')
+    expect(migrated?.toolCallCount).toBe(2)
+    expect(migrated?.lastProgressTarget).toBeNull()
+    expect(migrated?.lastProgressTargetKind).toBeNull()
+    store.close()
+
+    const db = new DatabaseSync(dbPath)
+    try {
+      const versions = (
+        db
+          .prepare('SELECT version FROM schema_migrations ORDER BY version')
+          .all() as Array<{
+          version: number
+        }>
+      ).map((row) => row.version)
+      expect(versions).toContain(4)
+      const columns = db.prepare('PRAGMA table_info(jobs)').all() as Array<{
+        name: string
+        notnull: number
+      }>
+      const target = columns.find(
+        (column) => column.name === 'last_progress_target',
+      )
+      const targetKind = columns.find(
+        (column) => column.name === 'last_progress_target_kind',
+      )
+      expect(target?.notnull).toBe(0)
+      expect(targetKind?.notnull).toBe(0)
+      const row = db
+        .prepare(
+          `SELECT prompt, last_progress_target, last_progress_target_kind
+             FROM jobs WHERE id = 'legacy-v3'`,
+        )
+        .get() as Record<string, unknown>
+      expect(row['prompt']).toBe('hello v3')
+      expect(row['last_progress_target']).toBeNull()
+      expect(row['last_progress_target_kind']).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
 })

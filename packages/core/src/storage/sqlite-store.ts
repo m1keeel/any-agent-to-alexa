@@ -8,6 +8,7 @@ import type {
   JobRecord,
   JobStatus,
   PendingApprovalRecord,
+  ProgressTargetKind,
   SecurityMode,
   SessionRecord,
   UserContextRecord,
@@ -128,6 +129,11 @@ ALTER TABLE jobs ADD COLUMN locale TEXT;
 ALTER TABLE user_context ADD COLUMN last_device_id TEXT;
 `
 
+const SCHEMA_V4 = `
+ALTER TABLE jobs ADD COLUMN last_progress_target TEXT;
+ALTER TABLE jobs ADD COLUMN last_progress_target_kind TEXT;
+`
+
 export interface ListJobsOptions {
   limit?: number
   status?: JobStatus
@@ -174,6 +180,10 @@ function rowToJob(row: Record<string, unknown>): JobRecord {
     status: String(row['status']) as JobStatus,
     progressSummary: text(row['progress_summary']),
     lastToolName: text(row['last_tool_name']),
+    lastProgressTarget: text(row['last_progress_target']) ?? null,
+    lastProgressTargetKind:
+      (text(row['last_progress_target_kind']) as ProgressTargetKind | null) ??
+      null,
     toolCallCount: Number(row['tool_call_count'] ?? 0),
     rawResult: text(row['raw_result']),
     spokenResult: text(row['spoken_result']),
@@ -270,6 +280,18 @@ export class SqliteStore {
           )
           .run(3, this.now())
       }
+
+      const v4 = this.db
+        .prepare('SELECT version FROM schema_migrations WHERE version = 4')
+        .get()
+      if (v4 === undefined) {
+        this.db.exec(SCHEMA_V4)
+        this.db
+          .prepare(
+            'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+          )
+          .run(4, this.now())
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -316,10 +338,11 @@ export class SqliteStore {
       .prepare(
         `INSERT INTO jobs (
            id, user_id, agent_id, workspace_id, external_session_id, device_id, locale,
-           prompt, security_mode, status, progress_summary, last_tool_name, tool_call_count,
+           prompt, security_mode, status, progress_summary, last_tool_name,
+           last_progress_target, last_progress_target_kind, tool_call_count,
            raw_result, spoken_result, error_code, error_message, created_at, updated_at,
            completed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -334,6 +357,8 @@ export class SqliteStore {
         job.status,
         job.progressSummary,
         job.lastToolName,
+        job.lastProgressTarget ?? null,
+        job.lastProgressTargetKind ?? null,
         job.toolCallCount,
         job.rawResult,
         job.spokenResult,
@@ -405,6 +430,8 @@ export class SqliteStore {
         | 'externalSessionId'
         | 'progressSummary'
         | 'lastToolName'
+        | 'lastProgressTarget'
+        | 'lastProgressTargetKind'
         | 'toolCallCount'
         | 'rawResult'
         | 'spokenResult'
@@ -419,6 +446,8 @@ export class SqliteStore {
       externalSessionId: 'external_session_id',
       progressSummary: 'progress_summary',
       lastToolName: 'last_tool_name',
+      lastProgressTarget: 'last_progress_target',
+      lastProgressTargetKind: 'last_progress_target_kind',
       toolCallCount: 'tool_call_count',
       rawResult: 'raw_result',
       spokenResult: 'spoken_result',
@@ -459,6 +488,8 @@ export class SqliteStore {
     jobId: string,
     summary: string,
     toolName?: string,
+    target?: string,
+    targetKind?: ProgressTargetKind,
   ): number {
     this.db
       .prepare(
@@ -466,10 +497,19 @@ export class SqliteStore {
             SET tool_call_count = tool_call_count + 1,
                 progress_summary = ?,
                 last_tool_name = ?,
+                last_progress_target = ?,
+                last_progress_target_kind = ?,
                 updated_at = ?
           WHERE id = ?`,
       )
-      .run(summary, toolName ?? null, this.now(), jobId)
+      .run(
+        summary,
+        toolName ?? null,
+        target ?? null,
+        targetKind ?? null,
+        this.now(),
+        jobId,
+      )
     const row = this.db
       .prepare('SELECT tool_call_count FROM jobs WHERE id = ?')
       .get(jobId)
@@ -537,6 +577,23 @@ export class SqliteStore {
                        updated_at = excluded.updated_at`,
       )
       .run(userId, agentId, workspaceId, externalSessionId, this.now())
+  }
+
+  listSessionsForUser(userId: string): SessionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
+           FROM sessions
+          WHERE user_id = ?`,
+      )
+      .all(userId)
+    return rows.map((row) => ({
+      userId: String(row['user_id']),
+      agentId: String(row['agent_id']),
+      workspaceId: String(row['workspace_id']),
+      externalSessionId: String(row['external_session_id']),
+      updatedAt: String(row['updated_at']),
+    }))
   }
 
   clearSessionsForUser(userId: string): number {

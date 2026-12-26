@@ -96,7 +96,7 @@ function filteringChannel(
     }
   })
   return {
-    channel: { id, type: 'webhook', send },
+    channel: { id, type: 'webhook', events, send },
     send,
     delivered,
   }
@@ -265,6 +265,35 @@ describe('NotificationDispatcher', () => {
     expect(channel.delivered.map((event) => event.event)).toEqual([
       'job.completed',
     ])
+  })
+
+  it('reports whether any channel subscribes to an event', () => {
+    const config = notificationConfig((input) => {
+      input['notifications'] = { enabled: true, events: ['job.completed'] }
+    })
+    const plain = filteringChannel('plain', config.notifications.events)
+    const override = filteringChannel('override', ['job.progress'])
+    const withoutSubscriber = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [plain.channel],
+    })
+    expect(withoutSubscriber.hasSubscriber('job.progress')).toBe(false)
+    expect(withoutSubscriber.hasSubscriber('job.completed')).toBe(true)
+
+    const withOverride = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [plain.channel, override.channel],
+    })
+    expect(withOverride.hasSubscriber('job.progress')).toBe(true)
+
+    const disabled = new NotificationDispatcher({
+      notifications: {
+        ...config.notifications,
+        enabled: false,
+      },
+      channels: [override.channel],
+    })
+    expect(disabled.hasSubscriber('job.progress')).toBe(false)
   })
 
   it('records one audit row per channel and isolates channel failures', async () => {

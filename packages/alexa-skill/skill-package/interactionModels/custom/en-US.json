@@ -5,17 +5,47 @@
       "intents": [
         {
           "name": "AskAgentIntent",
-          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
           "samples": [
             "ask {query}",
             "tell it to {query}",
             "check {query}",
-            "what is {query}"
+            "what is {query}",
+            "that {query}",
+            "to {query}",
+            "about {query}",
+            "now {query}",
+            "and {query}",
+            "but {query}",
+            "then {query}",
+            "also {query}",
+            "tell me {query}",
+            "explain {query}",
+            "do {query}",
+            "fix {query}",
+            "find {query}",
+            "create {query}",
+            "can you {query}",
+            "how {query}",
+            "why {query}",
+            "which {query}",
+            "continue {query}",
+            "run {query}"
           ]
         },
         {
           "name": "SwitchContextIntent",
-          "slots": [{ "name": "target", "type": "AMAZON.SearchQuery" }],
+          "slots": [
+            {
+              "name": "target",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
           "samples": [
             "switch to {target}",
             "switch to agent {target}",
@@ -34,7 +64,11 @@
             "what is the status",
             "is it done",
             "task status",
-            "what happened with the task"
+            "what happened with the task",
+            "keep waiting",
+            "wait a bit",
+            "wait",
+            "check if it is done"
           ]
         },
         {
@@ -63,7 +97,12 @@
         },
         {
           "name": "ConfirmPinIntent",
-          "slots": [{ "name": "pin", "type": "AMAZON.FOUR_DIGIT_NUMBER" }],
+          "slots": [
+            {
+              "name": "pin",
+              "type": "AMAZON.FOUR_DIGIT_NUMBER"
+            }
+          ],
           "samples": [
             "confirm with pin {pin}",
             "pin {pin}",
@@ -71,6 +110,14 @@
             "my pin is {pin}",
             "code {pin}"
           ]
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
         },
         {
           "name": "AMAZON.HelpIntent",

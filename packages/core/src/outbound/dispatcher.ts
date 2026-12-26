@@ -20,6 +20,7 @@ export interface NotificationDispatchInput {
   error?: { code: string; message: string } | null
   resultText?: string | null
   rawResult?: string | null
+  progressSummary?: string | null
 }
 
 export interface NotificationDispatcherOptions {
@@ -70,6 +71,15 @@ export class NotificationDispatcher {
     return this.notifications.enabled && this.channels.length > 0
   }
 
+  hasSubscriber(event: NotificationEventType): boolean {
+    if (!this.enabled) {
+      return false
+    }
+    return this.channels.some((channel) =>
+      (channel.events ?? this.notifications.events).includes(event),
+    )
+  }
+
   notify(input: NotificationDispatchInput): void {
     if (!this.enabled) {
       return
@@ -98,6 +108,7 @@ export class NotificationDispatcher {
       agentDisplayName: input.agentDisplayName,
       resultText: input.resultText ?? null,
       errorMessage: input.error?.message ?? null,
+      progressSummary: input.progressSummary ?? null,
       maxSpokenChars: this.notifications.maxSpokenChars,
       includeResultText: this.notifications.includeResultText,
     })

@@ -27,6 +27,7 @@ export interface BuildNotificationMessageInput {
   agentDisplayName: string
   resultText?: string | null
   errorMessage?: string | null
+  progressSummary?: string | null
   maxSpokenChars: number
   includeResultText: boolean
 }
@@ -76,7 +77,8 @@ function render(
     | 'notifyJobCompletedTruncated'
     | 'notifyJobCompletedDiscreet'
     | 'notifyJobFailed'
-    | 'notifyJobNeedsApproval',
+    | 'notifyJobNeedsApproval'
+    | 'notifyJobProgress',
   values: Record<string, string>,
 ): string {
   return normalize(message(locale, key, values))
@@ -169,6 +171,34 @@ function failedMessage(
   }
 }
 
+function progressMessage(
+  input: BuildNotificationMessageInput,
+): NotificationMessage {
+  const title = normalize(
+    message(input.locale, 'notifyTitleProgress', {
+      agent: input.agentDisplayName,
+    }),
+  )
+  const rawSummary = normalize(input.progressSummary ?? input.resultText ?? '')
+  const summary =
+    rawSummary === '' ? normalize(message(input.locale, 'working')) : rawSummary
+  const templateBudget =
+    input.maxSpokenChars -
+    message(input.locale, 'notifyJobProgress', {
+      agent: input.agentDisplayName,
+      summary: '',
+    }).length
+  const fitted = truncateToBudget(summary, Math.max(0, templateBudget))
+  return {
+    title,
+    spokenText: render(input.locale, 'notifyJobProgress', {
+      agent: input.agentDisplayName,
+      summary: fitted.text,
+    }),
+    truncated: fitted.truncated,
+  }
+}
+
 /**
  * Builds the localized notification text shared by the Echo and webhook
  * channels. Result text arrives already sanitized by `VoiceFormatter`; the
@@ -182,6 +212,9 @@ export function buildNotificationMessage(
   }
   if (input.event === 'job.failed') {
     return failedMessage(input)
+  }
+  if (input.event === 'job.progress') {
+    return progressMessage(input)
   }
   return {
     title: normalize(
@@ -212,7 +245,7 @@ export class EchoNotificationChannel implements NotificationChannel {
   private readonly defaultDevice: string | undefined
   private readonly deviceMap: Record<string, string>
   private readonly quietHours: QuietHoursConfig
-  private readonly events: readonly NotificationEventType[]
+  readonly events: readonly NotificationEventType[]
   private readonly includeResultText: boolean
   private readonly maxSpokenChars: number
   private readonly now: () => Date
@@ -298,6 +331,9 @@ export class EchoNotificationChannel implements NotificationChannel {
     }
     if (event.event === 'job.failed') {
       return this.startsWithTemplate(text, locale, 'notifyJobFailed', agent)
+    }
+    if (event.event === 'job.progress') {
+      return true
     }
     return false
   }

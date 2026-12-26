@@ -220,12 +220,21 @@ function rawCatalog(locale: string): VoiceLocaleCatalog {
 
 const NAMESPACES = ['messages', 'formatter', 'dialog'] as const
 type Namespace = (typeof NAMESPACES)[number]
+const ARRAY_NAMESPACES = ['routing', 'invocation'] as const
+type ArrayNamespace = (typeof ARRAY_NAMESPACES)[number]
 
 function namespaceOf(
   catalog: VoiceLocaleCatalog,
   namespace: Namespace,
 ): Record<string, string> {
   return catalog[namespace] as unknown as Record<string, string>
+}
+
+function arrayNamespaceOf(
+  catalog: VoiceLocaleCatalog,
+  namespace: ArrayNamespace,
+): Record<string, string[]> {
+  return catalog[namespace] as unknown as Record<string, string[]>
 }
 
 const PLACEHOLDER_PATTERN = /\{([A-Za-z0-9_]+)\}/gu
@@ -285,9 +294,28 @@ describe('voice locale catalogs', () => {
         for (const [key, referenceValue] of Object.entries(expected)) {
           const translatedValue = actual[key]
           expect(translatedValue).toBeDefined()
-          expect(placeholderTokens(translatedValue ?? '')).toEqual(
-            placeholderTokens(referenceValue),
-          )
+          if (typeof referenceValue === 'boolean') {
+            expect(typeof translatedValue).toBe('boolean')
+          } else if (typeof referenceValue === 'string') {
+            expect(placeholderTokens(String(translatedValue ?? ''))).toEqual(
+              placeholderTokens(referenceValue),
+            )
+          }
+        }
+      }
+
+      for (const namespace of ARRAY_NAMESPACES) {
+        const expected = arrayNamespaceOf(reference, namespace)
+        const actual = arrayNamespaceOf(catalog, namespace)
+        expect(Object.keys(actual).sort()).toEqual(Object.keys(expected).sort())
+        for (const [key, referenceValue] of Object.entries(expected)) {
+          const translatedValue = actual[key]
+          expect(Array.isArray(translatedValue)).toBe(true)
+          expect(Array.isArray(referenceValue)).toBe(true)
+          for (const entry of translatedValue ?? []) {
+            expect(typeof entry).toBe('string')
+            expect(entry.trim()).not.toBe('')
+          }
         }
       }
     },

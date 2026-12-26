@@ -6,12 +6,17 @@ import {
   normalizeSpokenTerm,
   type MatchableEntity,
 } from './matching.js'
+import {
+  targetMatchersForLocale,
+  type TargetRoutingMatchers,
+} from './locale-routing.js'
 
 export interface ResolveRouterInput {
   userId: string
   agentHint?: string
   workspaceHint?: string
   targetHint?: string
+  locale?: string
 }
 
 type TargetResolution =
@@ -50,22 +55,18 @@ function toEntities(
   }))
 }
 
-const LEADING_TARGET_FILLER = /^(?:(?:a|al|to|the|el|la|con|en|on|in)\s+)+/iu
-const SINGLE_LEADING_TARGET_FILLER = /^(?:a|al|to|con|en|on|in)\s+/iu
-const COMPOUND_TARGET_PATTERN =
-  /(?:^|\s)(?:en el proyecto|en proyecto|en el workspace|en|in project|in the project|in workspace|in|on project|on)\s+(.+)$/iu
-const WORKSPACE_TARGET_PREFIX =
-  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+(.+)$/iu
-const AGENT_TARGET_PREFIX = /^(?:(?:el|al|the)\s+)?(?:agente|agent)\s+(.+)$/iu
-const WORKSPACE_QUALIFIER_PREFIX =
-  /^(?:(?:el|al|the)\s+)?(?:proyecto|project|workspace|repositorio|repo)\s+/iu
-
-function stripLeadingTargetFiller(value: string): string {
-  return value.replace(LEADING_TARGET_FILLER, '').trim()
+function stripLeadingTargetFiller(
+  value: string,
+  matchers: TargetRoutingMatchers,
+): string {
+  return value.replace(matchers.leadingTargetFiller, '').trim()
 }
 
-function stripSingleLeadingTargetFiller(value: string): string {
-  return value.replace(SINGLE_LEADING_TARGET_FILLER, '').trim()
+function stripSingleLeadingTargetFiller(
+  value: string,
+  matchers: TargetRoutingMatchers,
+): string {
+  return value.replace(matchers.singleLeadingTargetFiller, '').trim()
 }
 
 /** True when the hint exactly (or ignoring spaces) names an entity. */
@@ -131,7 +132,7 @@ export class AgentWorkspaceResolver {
     const usesTargetHint =
       input.agentHint === undefined && input.workspaceHint === undefined
     const target: TargetResolution = usesTargetHint
-      ? this.resolveTargetHints(input.targetHint)
+      ? this.resolveTargetHints(input.targetHint, input.locale)
       : { ok: true }
     if (!target.ok) {
       return target
@@ -160,17 +161,21 @@ export class AgentWorkspaceResolver {
    * Parses the single `AMAZON.SearchQuery` target captured by
    * `SwitchContextIntent` into explicit agent/workspace hints.
    */
-  private resolveTargetHints(targetHint: string | undefined): TargetResolution {
+  private resolveTargetHints(
+    targetHint: string | undefined,
+    locale?: string,
+  ): TargetResolution {
     const normalized = normalizedHint(targetHint)
     if (normalized === undefined) {
       return { ok: true }
     }
+    const matchers = targetMatchersForLocale(locale)
 
-    const cleaned = stripLeadingTargetFiller(normalized)
+    const cleaned = stripLeadingTargetFiller(normalized, matchers)
     const result =
       cleaned === ''
         ? ({ ok: false, errorCode: 'AGENT_NOT_FOUND' } as const)
-        : this.resolveCleanedTarget(cleaned)
+        : this.resolveCleanedTarget(cleaned, matchers)
     if (
       result.ok ||
       (result.errorCode !== 'AGENT_NOT_FOUND' &&
@@ -181,22 +186,27 @@ export class AgentWorkspaceResolver {
 
     // A multi-token filler strip can consume a real short name ("la", "in box").
     // Retry with one leading preposition before failing.
-    const singleCleaned = stripSingleLeadingTargetFiller(normalized)
+    const singleCleaned = stripSingleLeadingTargetFiller(normalized, matchers)
     if (singleCleaned === '' || singleCleaned === cleaned) {
       return result
     }
-    const fallback = this.resolveCleanedTarget(singleCleaned)
+    const fallback = this.resolveCleanedTarget(singleCleaned, matchers)
     return fallback.ok ? fallback : result
   }
 
-  private resolveCleanedTarget(cleaned: string): TargetResolution {
+  private resolveCleanedTarget(
+    cleaned: string,
+    matchers: TargetRoutingMatchers,
+  ): TargetResolution {
     // Compound "<agent> en/in/on <workspace>" targets.
     let compoundFailure: TargetResolution | null = null
-    const compound = COMPOUND_TARGET_PATTERN.exec(cleaned)
+    const compound = matchers.compoundTarget.exec(cleaned)
     if (compound !== null && compound.index > 0) {
       const left = cleaned.slice(0, compound.index).trim()
       const rawRight = compound[1]?.trim() ?? ''
-      const right = rawRight.replace(WORKSPACE_QUALIFIER_PREFIX, '').trim()
+      const right = rawRight
+        .replace(matchers.workspaceQualifierPrefix, '')
+        .trim()
       if (left !== '' && right !== '') {
         const agentMatch = matchSpokenEntity(this.enabledAgentEntities(), left)
         const workspaceMatch = matchSpokenEntity(
@@ -227,7 +237,7 @@ export class AgentWorkspaceResolver {
     }
 
     // Explicit "proyecto/workspace/repo <name>" targets.
-    const workspacePrefix = WORKSPACE_TARGET_PREFIX.exec(cleaned)
+    const workspacePrefix = matchers.workspaceTargetPrefix.exec(cleaned)
     if (workspacePrefix !== null) {
       const hint = workspacePrefix[1]?.trim() ?? ''
       if (hint !== '') {
@@ -246,7 +256,7 @@ export class AgentWorkspaceResolver {
     }
 
     // Explicit "agente/agent <name>" targets.
-    const agentPrefix = AGENT_TARGET_PREFIX.exec(cleaned)
+    const agentPrefix = matchers.agentTargetPrefix.exec(cleaned)
     if (agentPrefix !== null) {
       const hint = agentPrefix[1]?.trim() ?? ''
       if (hint !== '') {

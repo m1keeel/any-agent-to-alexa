@@ -1,7 +1,6 @@
 import type { LlmSummarizerConfig } from '../config/index.js'
 import type { VoiceConfig } from '../config/index.js'
-import { normalizeLocaleTag, primaryLanguageSubtag } from './catalog.js'
-import { formatterText, message } from './messages.js'
+import { formatterText, formatterValue, message } from './messages.js'
 
 export interface VoiceFormatterOptions {
   maxSpokenChars?: number
@@ -34,8 +33,15 @@ export class VoiceFormatter {
     this.fetchImpl = options.fetchImpl ?? fetch
   }
 
-  buildPrompt(userPrompt: string, locale: string): string {
-    const instruction = formatterText(locale, 'promptInstruction')
+  buildPrompt(
+    userPrompt: string,
+    locale: string,
+    dialogStyle: 'live' | 'guided' = 'guided',
+  ): string {
+    const instruction = formatterText(
+      locale,
+      dialogStyle === 'live' ? 'promptInstructionLive' : 'promptInstruction',
+    )
     return `${instruction}\n\n${userPrompt}`
   }
 
@@ -216,14 +222,16 @@ function normalizeTechnicalTokensForSpeech(
   text: string,
   locale: string,
 ): string {
-  if (primaryLanguageSubtag(normalizeLocaleTag(locale)) !== 'es') {
+  if (!formatterValue(locale, 'normalizeVersionNumbers')) {
     return text
   }
+  const versionPrefix = formatterText(locale, 'versionPrefix')
+  const versionSeparator = formatterText(locale, 'versionSeparator')
   return text
     .replace(
       /(?<![\w./-])(v)?(\d+)\.(\d+)\.(\d+)(?![\w-]|\.\w)/g,
       (_match, prefix: string | undefined, major, minor, patch) =>
-        `${prefix !== undefined ? 'versión ' : ''}${String(major)} punto ${String(minor)} punto ${String(patch)}`,
+        `${prefix !== undefined ? `${versionPrefix} ` : ''}${String(major)} ${versionSeparator} ${String(minor)} ${versionSeparator} ${String(patch)}`,
     )
     .replace(
       /(?<![\w/-])([A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,})(?![\w/])/g,

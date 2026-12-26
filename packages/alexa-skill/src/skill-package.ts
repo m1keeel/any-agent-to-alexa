@@ -67,6 +67,8 @@ const REQUIRED_INTENTS = [
   'ResultIntent',
   'CancelIntent',
   'ConfirmPinIntent',
+  'AMAZON.YesIntent',
+  'AMAZON.NoIntent',
   'AMAZON.HelpIntent',
   'AMAZON.StopIntent',
   'AMAZON.CancelIntent',

@@ -70,7 +70,7 @@ export class WebhookNotificationChannel implements NotificationChannel {
   readonly id: string
   readonly type = 'webhook' as const
   private readonly config: WebhookChannelConfig
-  private readonly events: readonly NotificationEventType[]
+  readonly events: readonly NotificationEventType[]
   private readonly fetchImpl: typeof fetch
   private readonly sleep: (ms: number) => Promise<void>
   private readonly backoffMs: number
