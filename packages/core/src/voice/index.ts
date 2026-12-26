@@ -6,6 +6,7 @@ export {
 export {
   classifyToolCategory,
   formatToolProgressSpeech,
+  sanitizeProgressSummary,
   type ToolCategory,
   type ToolProgressInput,
 } from './tool-progress.js'

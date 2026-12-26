@@ -69,7 +69,7 @@ async function applyInvocationChange(
     regenerateSkillPackage: true,
     planLines,
     humanLines: [humanLine],
-    nextSteps: manualAlexaUpdateReminder(),
+    nextSteps: manualAlexaUpdateReminder(context.paths.configPath),
     requireConfirmation,
     skillPackagePath: context.paths.skillPackagePath,
   })

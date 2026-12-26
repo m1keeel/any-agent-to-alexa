@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 import {
   DriverError,
+  sanitizeProgressSummary,
   type AgentCapabilities,
   type AgentDriver,
   type HealthcheckResult,
@@ -209,7 +210,10 @@ function firstRawInputValue(
  * This extractor accepts both shapes and merges raw input/locations into a
  * speakable tool name and summary.
  */
-function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
+function extractAcpToolCallInfo(
+  update: JsonRpcRecord,
+  workspaceCwd?: string,
+): AcpToolCallInfo {
   const nested = asRecord(update['toolCall'])
   const toolCallId = firstNonEmptyString(
     update['toolCallId'],
@@ -291,7 +295,7 @@ function extractAcpToolCallInfo(update: JsonRpcRecord): AcpToolCallInfo {
     ...(rawTitle !== undefined ? { rawTitle } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
     ...(inputPreview !== undefined ? { inputPreview } : {}),
-    summary,
+    summary: sanitizeProgressSummary(summary, workspaceCwd),
     hasExplicitMetadata:
       rawTitle !== undefined ||
       rawName !== undefined ||
@@ -740,10 +744,11 @@ export class AcpDriver implements AgentDriver {
       const toolCall = asRecord(params['toolCall'])
       const toolKind =
         typeof toolCall?.['kind'] === 'string' ? toolCall['kind'] : undefined
-      const title =
+      const rawTitle =
         typeof toolCall?.['title'] === 'string'
           ? toolCall['title']
           : 'Write/execute permission requested'
+      const title = sanitizeProgressSummary(rawTitle, input.cwd)
       const rawOptions = Array.isArray(params['options'])
         ? params['options']
         : []
@@ -865,7 +870,7 @@ export class AcpDriver implements AgentDriver {
         if (!promptStarted) {
           return
         }
-        const info = extractAcpToolCallInfo(update)
+        const info = extractAcpToolCallInfo(update, input.cwd)
         const previous =
           info.toolCallId !== undefined
             ? toolCalls.get(info.toolCallId)

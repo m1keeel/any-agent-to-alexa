@@ -31,6 +31,15 @@ const defaultState = {
   manifestPendingPolls: 1,
   modelPendingPolls: 1,
   statusLog: [],
+  skills: [
+    {
+      skillId: 'amzn1.ask.skill.fake',
+      nameByLocale: { 'en-US': 'Fake Skill' },
+      stage: 'development',
+      lastUpdated: '2026-12-24T12:00:00Z',
+      apis: ['custom'],
+    },
+  ],
 }
 
 function readState() {
@@ -89,6 +98,14 @@ if (scenario === 'hang') {
   await new Promise(() => {})
 }
 
+if (args.includes('--version')) {
+  if (scenario === 'version-fail') {
+    fail('ask-cli version check failed')
+  }
+  process.stdout.write('ask-cli 2.30.0\n')
+  process.exit(0)
+}
+
 if (scenario === 'auth-fail') {
   fail('401 Unauthorized: profile is not configured')
 }
@@ -119,14 +136,6 @@ if (scenario === 'structured-error') {
       access_token: 'Atza|abc.def',
     })}`,
   )
-}
-
-if (args.includes('--version')) {
-  if (scenario === 'version-fail') {
-    fail('ask-cli version check failed')
-  }
-  process.stdout.write('ask-cli 2.30.0\n')
-  process.exit(0)
 }
 
 if (args[0] !== 'smapi') {
@@ -324,6 +333,56 @@ switch (command) {
         },
       },
     })
+    break
+  }
+  case 'list-skills-for-vendor': {
+    if (scenario === 'skills-fail') {
+      fail('SMAPI list-skills-for-vendor failed')
+    }
+    if (scenario === 'skills-tos-fail') {
+      fail('No vendor profile was found for this account')
+    }
+    if (scenario === 'invalid-skills-json') {
+      process.stdout.write('not json\n')
+      process.exit(0)
+    }
+    if (scenario === 'skills-repeated-token') {
+      print({
+        skills: state.skills,
+        isTruncated: true,
+        nextToken: 'stuck-token',
+      })
+      break
+    }
+    if (scenario === 'skills-infinite-pages') {
+      const page = Number(state.skillPage ?? 0) + 1
+      state.skillPage = page
+      saveState()
+      print({
+        skills: [
+          {
+            skillId: `amzn1.ask.skill.page-${page}`,
+            nameByLocale: { 'en-US': `Page ${page}` },
+            stage: 'development',
+            apis: ['custom'],
+          },
+        ],
+        isTruncated: true,
+        nextToken: `page-${page}`,
+      })
+      break
+    }
+    if (
+      state.skillPages !== null &&
+      typeof state.skillPages === 'object' &&
+      !Array.isArray(state.skillPages)
+    ) {
+      const requested = flag('--next-token') ?? 'first'
+      const page = state.skillPages[requested]
+      print(page ?? { skills: [], isTruncated: false })
+      break
+    }
+    print({ skills: state.skills, isTruncated: false })
     break
   }
   default:

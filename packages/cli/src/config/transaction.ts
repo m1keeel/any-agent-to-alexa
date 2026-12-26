@@ -283,6 +283,30 @@ function cleanupSetupStateBackups(setupStatePath: string): void {
   }
 }
 
+function cleanupSkillPackageBackups(skillPackagePath: string): void {
+  const directory = dirname(skillPackagePath)
+  const prefix = `${basename(skillPackagePath)}.backup-`
+  let entries: string[]
+  try {
+    entries = readdirSync(directory)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) {
+      continue
+    }
+    const candidate = join(directory, entry)
+    try {
+      if (lstatSync(candidate).isDirectory()) {
+        rmSync(candidate, { recursive: true, force: true })
+      }
+    } catch {
+      // Best-effort cleanup; obsolete package backups never block finalization.
+    }
+  }
+}
+
 function validateSetupStateFile(path: string): void {
   let parsed: unknown
   try {
@@ -345,6 +369,14 @@ export function applyTransaction(
       action.kind === 'write_setup_state' ||
       action.kind === 'delete_setup_state',
   )
+  const configExistedBefore = existsSync(configPath)
+  const draftMutation =
+    writeConfigAction === undefined &&
+    setupStateAction?.kind === 'write_setup_state' &&
+    !configExistedBefore
+  const removesPackageBackup =
+    draftMutation ||
+    (setupStateAction?.kind === 'delete_setup_state' && !configExistedBefore)
 
   // Preflight/conflict detection happens before any file is touched.
   for (const action of plan.actions) {
@@ -458,7 +490,9 @@ export function applyTransaction(
       if (existsSync(packagePath)) {
         packageBackup = backupPathFor(packagePath)
         renameSync(packagePath, packageBackup)
-        backupPaths.push(packageBackup)
+        if (!removesPackageBackup) {
+          backupPaths.push(packageBackup)
+        }
       }
       renameSync(stagingDir, packagePath)
       stagingDir = undefined
@@ -483,6 +517,19 @@ export function applyTransaction(
         unlinkSync(setupStatePath)
       }
       cleanupSetupStateBackups(setupStatePath)
+      if (!configExistedBefore) {
+        cleanupSkillPackageBackups(
+          packagePath ?? join(dirname(configPath), 'skill-package'),
+        )
+      }
+    }
+
+    if (draftMutation && packageBackup !== undefined) {
+      try {
+        rmSync(packageBackup, { recursive: true, force: true })
+      } catch {
+        // Best-effort cleanup; the draft skill package is already published.
+      }
     }
 
     return {

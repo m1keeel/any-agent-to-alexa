@@ -33,6 +33,8 @@ export interface NoTunnelSuggestion {
   suggestedSslCertificateType: AlexaSslCertificateType
   cloudflareFallbackCommand: string
   tailscaleFallbackCommand: string
+  tailscaleInstalled: boolean
+  tailscaleState?: string
 }
 
 export type TunnelSuggestion = TailscaleTunnelSuggestion | NoTunnelSuggestion
@@ -146,73 +148,85 @@ export async function detectTunnelSuggestion(
     }
   }
   const cloudflareFallbackCommand = cloudflareCommand(publicPort)
+  const tailscaleFallbackCommand = `tailscale funnel ${String(publicPort)}`
+  const none = (
+    tailscaleInstalled: boolean,
+    tailscaleState?: string,
+  ): NoTunnelSuggestion => ({
+    kind: 'none',
+    suggestedSslCertificateType: 'Wildcard',
+    cloudflareFallbackCommand,
+    tailscaleFallbackCommand,
+    tailscaleInstalled,
+    ...(tailscaleState !== undefined ? { tailscaleState } : {}),
+  })
 
   if (!isAvailable('tailscale', env)) {
-    return {
-      kind: 'none',
-      suggestedSslCertificateType: 'Wildcard',
-      cloudflareFallbackCommand,
-      tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
-    }
+    return none(false)
   }
 
   const status = await safeRun('tailscale', ['status', '--json'])
-  if (status.exitCode !== 0) {
-    return {
-      kind: 'none',
-      suggestedSslCertificateType: 'Wildcard',
-      cloudflareFallbackCommand,
-      tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
-    }
-  }
-
-  let parsed: TailscaleStatus
+  let parsed: TailscaleStatus | undefined
   try {
     const value = JSON.parse(status.stdout) as unknown
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('invalid tailscale status')
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      parsed = value as TailscaleStatus
     }
-    parsed = value as TailscaleStatus
   } catch {
-    return {
-      kind: 'none',
-      suggestedSslCertificateType: 'Wildcard',
-      cloudflareFallbackCommand,
-      tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
-    }
+    parsed = undefined
   }
 
+  const backendState =
+    parsed !== undefined && typeof parsed.BackendState === 'string'
+      ? parsed.BackendState.trim()
+      : undefined
   const self =
-    parsed.Self !== null && typeof parsed.Self === 'object'
+    parsed?.Self !== null && typeof parsed?.Self === 'object'
       ? parsed.Self
       : undefined
   const dnsName =
     self !== undefined && typeof self.DNSName === 'string'
       ? self.DNSName.trim()
       : ''
-  if (parsed.BackendState !== 'Running' || dnsName === '') {
+
+  if (status.exitCode === 0 && backendState === 'Running' && dnsName !== '') {
+    const hostname = normalizeHostname(dnsName)
+    const funnel = await safeRun('tailscale', ['funnel', 'status'])
+    const funnelOutput = `${funnel.stdout}\n${funnel.stderr}`
+    const funnelActive =
+      funnel.exitCode === 0 &&
+      funnelOutput.includes(hostname) &&
+      funnelOutput.includes(String(publicPort))
+
     return {
-      kind: 'none',
-      suggestedSslCertificateType: 'Wildcard',
+      kind: 'tailscale',
+      suggestedEndpointUrl: `https://${hostname}/alexa`,
+      suggestedSslCertificateType: 'Trusted',
+      funnelActive,
+      startCommand: tailscaleFallbackCommand,
       cloudflareFallbackCommand,
-      tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
     }
   }
 
-  const hostname = normalizeHostname(dnsName)
-  const funnel = await safeRun('tailscale', ['funnel', 'status'])
-  const funnelOutput = `${funnel.stdout}\n${funnel.stderr}`
-  const funnelActive =
-    funnel.exitCode === 0 &&
-    funnelOutput.includes(hostname) &&
-    funnelOutput.includes(String(publicPort))
-
-  return {
-    kind: 'tailscale',
-    suggestedEndpointUrl: `https://${hostname}/alexa`,
-    suggestedSslCertificateType: 'Trusted',
-    funnelActive,
-    startCommand: `tailscale funnel ${String(publicPort)}`,
-    cloudflareFallbackCommand,
+  if (backendState !== undefined && backendState !== '') {
+    return none(
+      true,
+      backendState === 'Running' && dnsName === '' ? 'NoDnsName' : backendState,
+    )
   }
+
+  const combined = `${status.stderr}\n${status.stdout}`
+  let tailscaleState = 'Unknown'
+  if (/tailscale is stopped/i.test(combined)) {
+    tailscaleState = 'Stopped'
+  } else if (/logged out|needs ?login|not logged in/i.test(combined)) {
+    tailscaleState = 'NeedsLogin'
+  } else if (
+    /failed to connect to local tailscaled|tailscaled.*not running/i.test(
+      combined,
+    )
+  ) {
+    tailscaleState = 'DaemonStopped'
+  }
+  return none(true, tailscaleState)
 }

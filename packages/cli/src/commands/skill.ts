@@ -11,13 +11,14 @@ import {
   isPlaceholderEndpointUrl,
   type AlexaSkillPublisher,
   type DeploySkillResult,
+  type RemoteSkillSummary,
   type SkillRemoteReport,
 } from '@any-agent-alexa/alexa-skill'
 import {
   createCommandContext,
   emitPlan,
   emitResult,
-  restartNextSteps,
+  formatAataCommand,
   runEditableMutation,
   type CommandContext,
   type CommandOptions,
@@ -41,7 +42,6 @@ import {
   type SkillPublisherFactory,
   type TunnelDetector,
 } from '../setup/skill.js'
-import { RESTART_REMINDER } from '../ui/output.js'
 import {
   isEditableState,
   loadEditableState,
@@ -63,6 +63,10 @@ export interface SkillCommandOptions extends CommandOptions {
   skillDetectTunnel?: TunnelDetector
   skillSleep?: (milliseconds: number) => Promise<void>
   skillNow?: () => number
+}
+
+export interface SkillListCommandOptions extends SkillCommandOptions {
+  vendorId?: string
 }
 
 export interface SkillDeployCommandOptions extends SkillCommandOptions {
@@ -232,6 +236,168 @@ export async function runSkillAuth(
   }
 }
 
+function skillListLines(
+  vendorId: string,
+  skills: readonly RemoteSkillSummary[],
+): string[] {
+  if (skills.length === 0) {
+    return [`No development-stage Alexa skills found for vendor ${vendorId}.`]
+  }
+  const lines = [`Development-stage Alexa skills for vendor ${vendorId}:`]
+  for (const skill of skills) {
+    const names = Object.entries(skill.nameByLocale)
+      .map(([locale, name]) => `${name} (${locale})`)
+      .join(', ')
+    lines.push(
+      `- ${skill.skillId}: ${names === '' ? '(no name)' : names} (last updated ${skill.lastUpdated ?? 'unknown'})`,
+    )
+  }
+  return lines
+}
+
+export async function runSkillList(
+  options: SkillListCommandOptions = {},
+): Promise<number> {
+  const context = createCommandContext(options)
+  try {
+    let raw: JsonRecord = {}
+    const state = loadSkillState(context)
+    if (!isEditableState(state)) {
+      if (state.error?.code !== 'CONFIG_OR_SETUP_REQUIRED') {
+        return emitResult(context.io, state, {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        })
+      }
+    } else {
+      raw = state.raw
+    }
+    const runtime = resolvePublishingRuntime(raw, {
+      ...(options.binary !== undefined ? { binary: options.binary } : {}),
+      ...(options.profile !== undefined ? { profile: options.profile } : {}),
+    })
+    const ui = skillUiFor(
+      context.prompt,
+      context.io,
+      context.options.json === true,
+    )
+    const ready = await ensureAskReady({
+      binary: runtime.binary,
+      profile: runtime.profile,
+      env: options.skillEnv ?? process.env,
+      prompt: context.prompt,
+      interactive: false,
+      yes: true,
+      noBrowser: noBrowserFor(options),
+      healthcheckFirst: true,
+      ...(options.skillIsAvailable !== undefined
+        ? { isAvailable: options.skillIsAvailable }
+        : {}),
+      ...(options.skillRunCommand !== undefined
+        ? { runCommand: options.skillRunCommand }
+        : {}),
+      ...(options.skillPublisherFactory !== undefined
+        ? { publisherFactory: options.skillPublisherFactory }
+        : {}),
+      ui,
+    })
+    if (!ready.ok) {
+      return emitResult(
+        context.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          error: { code: ready.code, message: ready.message },
+          ...(ready.vendors !== undefined
+            ? { data: { vendors: ready.vendors } }
+            : {}),
+        },
+        {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+
+    const requestedVendorId = options.vendorId?.trim()
+    const configuredVendorId =
+      requestedVendorId !== undefined && requestedVendorId !== ''
+        ? requestedVendorId
+        : runtime.vendorId
+    const vendor = await resolveVendorForDeploy({
+      vendors: ready.vendors,
+      ...(configuredVendorId !== undefined
+        ? { vendorId: configuredVendorId }
+        : {}),
+      prompt: context.prompt,
+      interactive: context.interactive && context.options.json !== true,
+      yes: context.options.yes === true,
+    })
+    if (!vendor.ok) {
+      if ('cancelled' in vendor) {
+        return emitResult(
+          context.io,
+          {
+            status: 'cancelled',
+            actions: [],
+            changed: false,
+            configPath: context.paths.configPath,
+          },
+          {
+            json: context.options.json === true,
+            humanLines: ['Cancelled. No changes were made.'],
+            nonInteractive: !context.interactive,
+          },
+        )
+      }
+      return emitResult(
+        context.io,
+        {
+          status: 'error',
+          actions: [],
+          changed: false,
+          configPath: context.paths.configPath,
+          error: { code: vendor.code, message: vendor.message },
+          ...(vendor.vendors !== undefined
+            ? { data: { vendors: vendor.vendors } }
+            : {}),
+        },
+        {
+          json: context.options.json === true,
+          nonInteractive: !context.interactive,
+        },
+      )
+    }
+
+    const skills = await ready.publisher.listSkills(vendor.vendorId)
+    return emitResult(
+      context.io,
+      {
+        status: 'ready',
+        actions: [],
+        changed: false,
+        configPath: context.paths.configPath,
+        data: {
+          profile: runtime.profile,
+          binary: runtime.binary,
+          vendorId: vendor.vendorId,
+          stage: 'development',
+          skills,
+        },
+      },
+      {
+        json: context.options.json === true,
+        humanLines: skillListLines(vendor.vendorId, skills),
+        nonInteractive: !context.interactive,
+      },
+    )
+  } catch (error) {
+    return skillError(context, error)
+  }
+}
+
 function deployPlanLines(plan: {
   mode: 'config' | 'setup'
   action: string
@@ -257,8 +423,8 @@ function deployPlanLines(plan: {
     `Config: ${plan.configPath}`,
     `Skill package: ${plan.skillPackagePath}`,
     plan.mode === 'setup'
-      ? 'After deploy: run "aata setup --resume" to pair the Echo.'
-      : 'After deploy: restart "aata start" and test from an Echo.',
+      ? `After deploy: run "${formatAataCommand('setup --resume', plan.configPath)}" to pair the Echo.`
+      : `After deploy: restart "${formatAataCommand('start', plan.configPath)}" and test from an Echo.`,
   ]
 }
 
@@ -656,10 +822,17 @@ export async function runSkillDeploy(
       state.mode === 'setup'
         ? [
             `Expose the bridge: "tailscale funnel ${String(publicPort)}" or "cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}".`,
-            'Run "aata setup --resume" to capture the Alexa userId and Echo deviceId.',
+            ...(!context.interactive || context.options.json === true
+              ? [
+                  `Run "${formatAataCommand('setup pair --timeout 180 --json', context.paths.configPath)}" while triggering the skill from Alexa.`,
+                  `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', context.paths.configPath)}".`,
+                ]
+              : [
+                  `Run "${formatAataCommand('setup --resume', context.paths.configPath)}" to capture the Alexa userId and Echo deviceId.`,
+                ]),
           ]
         : [
-            RESTART_REMINDER,
+            `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
             'Test the skill from the Alexa Developer Console or an Echo.',
           ]
     const humanLines = [
@@ -795,12 +968,13 @@ export async function runSkillConfigure(
       forceSkillPackage: options.regeneratePackage === true,
       planLines,
       humanLines: ['Skill configuration updated.'],
-      nextSteps: restartNextSteps([
-        'Run "aata skill deploy" to sync the skill with Amazon (or update the Alexa Developer Console manually).',
-      ]),
+      nextSteps: [
+        `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or update the Alexa Developer Console manually).`,
+        `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
+      ],
       setupNextSteps: [
-        'Run "aata skill deploy" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).',
-        'Run "aata setup pair" to capture your Alexa user ID.',
+        `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).`,
+        `Run "${formatAataCommand('setup pair', context.paths.configPath)}" to capture your Alexa user ID.`,
       ],
       requireConfirmation: false,
       successStatus: 'updated',
@@ -938,17 +1112,17 @@ export async function runSkillStatus(
     const nextSteps: string[] = []
     if (failed) {
       nextSteps.push(
-        'Fix the reported build errors, then run "aata skill deploy".',
+        `Fix the reported build errors, then run "${formatAataCommand('skill deploy', context.paths.configPath)}".`,
       )
     } else {
       if (!built && inProgress) {
         nextSteps.push(
-          'The skill is still building; re-run "aata skill status" shortly.',
+          `The skill is still building; re-run "${formatAataCommand('skill status', context.paths.configPath)}" shortly.`,
         )
       }
       if (!report.inSync || (!built && !inProgress)) {
         nextSteps.push(
-          'Run "aata skill deploy" to sync the remote skill with local settings.',
+          `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the remote skill with local settings.`,
         )
       }
     }

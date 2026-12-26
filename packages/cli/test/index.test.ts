@@ -3,8 +3,23 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { buildProgram, main, runSetup } from '../src/index.js'
-import { freePort, tempDir, writeCliConfig } from './helpers.js'
+import { buildProgram, main, runDoctor, runSetup } from '../src/index.js'
+import { captureIo, freePort, tempDir, writeCliConfig } from './helpers.js'
+
+function commandAt(
+  root: ReturnType<typeof buildProgram>,
+  path: readonly string[],
+): ReturnType<typeof buildProgram> {
+  let current = root
+  for (const name of path) {
+    const next = current.commands.find((command) => command.name() === name)
+    if (next === undefined) {
+      throw new Error(`Missing command: ${path.join(' ')}`)
+    }
+    current = next
+  }
+  return current
+}
 
 describe('AATA CLI program', () => {
   it('exposes the new command tree and no legacy commands', () => {
@@ -113,12 +128,19 @@ describe('AATA CLI program', () => {
     expect(echoSetup?.options.map((option) => option.long)).toContain(
       '--binary',
     )
+    const echoDevices = echo?.commands.find(
+      (command) => command.name() === 'devices',
+    )
+    expect(echoDevices?.options.map((option) => option.long)).toContain(
+      '--binary',
+    )
     const skill = program.commands.find((command) => command.name() === 'skill')
     expect(skill?.commands.map((command) => command.name())).toEqual([
       'auth',
       'deploy',
       'configure',
       'status',
+      'list',
     ])
     const deploy = skill?.commands.find(
       (command) => command.name() === 'deploy',
@@ -133,6 +155,12 @@ describe('AATA CLI program', () => {
         '--binary',
       ]),
     )
+    const list = skill?.commands.find((command) => command.name() === 'list')
+    expect(list?.options.map((option) => option.long)).toEqual([
+      '--vendor-id',
+      '--profile',
+      '--binary',
+    ])
   })
 
   it('publishes aata and aata-agents bins only', () => {
@@ -154,11 +182,12 @@ describe('AATA CLI program', () => {
   it('dispatches doctor through main and reports the exit code', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir)
-    const logs: string[] = []
-    const logSpy = vi
-      .spyOn(console, 'log')
-      .mockImplementation((line: unknown) => {
-        logs.push(String(line))
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
       })
     const previousExitCode = process.exitCode
 
@@ -172,12 +201,159 @@ describe('AATA CLI program', () => {
         '--json',
       ])
       expect(code).toBe(0)
-      const report = JSON.parse(logs.join('\n')) as { ok: boolean }
-      expect(report.ok).toBe(true)
+      const report = JSON.parse(chunks.join('')) as {
+        status: string
+        data: { ok: boolean; checks: unknown[] }
+      }
+      expect(report.status).toBe('ready')
+      expect(report.data.ok).toBe(true)
+      expect(Array.isArray(report.data.checks)).toBe(true)
     } finally {
       process.exitCode = previousExitCode
-      logSpy.mockRestore()
+      writeSpy.mockRestore()
     }
+  })
+
+  it('shows global options once in every subcommand help', () => {
+    const program = buildProgram()
+    const commandPaths: readonly (readonly string[])[] = [
+      ['setup', 'status'],
+      ['setup', 'init'],
+      ['setup', 'pair'],
+      ['skill', 'deploy'],
+      ['skill', 'list'],
+      ['agents', 'add'],
+      ['locales', 'enable'],
+      ['echo', 'devices'],
+      ['doctor'],
+    ]
+    for (const path of commandPaths) {
+      const help = commandAt(program, path).helpInformation()
+      const label = path.join(' ')
+      expect(help, label).toContain('Global Options:')
+      expect(help.match(/--json\b/g)?.length ?? 0, label).toBe(1)
+    }
+  })
+
+  it('parses --json before and after subcommands', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const fixture = fileURLToPath(
+      new URL('./fixtures/alexacli-mock.mjs', import.meta.url),
+    )
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const beforeCode = await main([
+        'node',
+        'aata',
+        '--json',
+        'echo',
+        'devices',
+        '--config',
+        configPath,
+        '--binary',
+        fixture,
+      ])
+      expect(beforeCode).toBe(0)
+      const before = JSON.parse(chunks.join('')) as {
+        status: string
+        data: { devices: Array<{ name: string }> }
+      }
+      expect(before.status).toBe('ready')
+      expect(before.data.devices.map((device) => device.name)).toEqual([
+        'Office',
+        'Kitchen',
+      ])
+
+      chunks.length = 0
+      const afterCode = await main([
+        'node',
+        'aata',
+        'echo',
+        'devices',
+        '--config',
+        configPath,
+        '--binary',
+        fixture,
+        '--json',
+      ])
+      expect(afterCode).toBe(0)
+      const after = JSON.parse(chunks.join('')) as {
+        status: string
+        data: { devices: Array<{ name: string }> }
+      }
+      expect(after.status).toBe('ready')
+      expect(after.data.devices.map((device) => device.name)).toEqual([
+        'Office',
+        'Kitchen',
+      ])
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+    }
+  })
+
+  it('emits standard doctor JSON envelopes for pass and fail', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const passCapture = captureIo()
+    expect(
+      await runDoctor({
+        config: configPath,
+        json: true,
+        io: passCapture.io,
+      }),
+    ).toBe(0)
+    const passPayload = JSON.parse(passCapture.out.join('\n')) as {
+      status: string
+      configPath: string
+      data: { ok: boolean; checks: unknown[] }
+    }
+    expect(passPayload).toMatchObject({
+      status: 'ready',
+      configPath,
+      data: { ok: true },
+    })
+    expect(Array.isArray(passPayload.data.checks)).toBe(true)
+
+    const failCapture = captureIo()
+    const missingPath = join(dir, 'missing.json')
+    expect(
+      await runDoctor({
+        config: missingPath,
+        json: true,
+        io: failCapture.io,
+      }),
+    ).toBe(1)
+    const failPayload = JSON.parse(failCapture.out.join('\n')) as {
+      status: string
+      configPath: string
+      error: { code: string; message: string }
+      data: { ok: boolean; checks: unknown[] }
+    }
+    expect(failPayload).toMatchObject({
+      status: 'error',
+      configPath: missingPath,
+      error: { code: 'DOCTOR_FAILED' },
+      data: { ok: false },
+    })
+    expect(failPayload.error.message).toMatch(
+      /^Doctor found \d+ failing check\(s\): .*config.*\.$/,
+    )
+    expect(Array.isArray(failPayload.data.checks)).toBe(true)
+
+    const humanCapture = captureIo()
+    expect(await runDoctor({ configPath, io: humanCapture.io })).toBe(0)
+    const human = humanCapture.out.join('\n')
+    expect(human).toContain('[PASS] config:')
+    expect(human).toContain('Doctor: OK')
   })
 
   it('dispatches echo devices through main', async () => {
@@ -331,7 +507,13 @@ describe('AATA CLI program', () => {
       { encoding: 'utf8' },
     )
     expect(result.status).toBe(0)
-    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true })
+    const payload = JSON.parse(result.stdout) as {
+      status: string
+      data: { ok: boolean; checks: unknown[] }
+    }
+    expect(payload.status).toBe('ready')
+    expect(payload.data.ok).toBe(true)
+    expect(Array.isArray(payload.data.checks)).toBe(true)
     expect(result.stderr).not.toContain('ExperimentalWarning')
     expect(result.stderr).not.toContain('SQLite')
   })
@@ -441,9 +623,76 @@ describe('AATA CLI program', () => {
     },
   )
 
+  it('dispatches skill list through main', async () => {
+    const dir = tempDir()
+    const fixture = fileURLToPath(
+      new URL('../../../tests/fixtures/fake-ask.mjs', import.meta.url),
+    )
+    const statePath = join(dir, 'fake-ask-state.json')
+    writeFileSync(
+      statePath,
+      `${JSON.stringify({
+        skills: [
+          {
+            skillId: 'amzn1.ask.skill.main',
+            nameByLocale: { 'en-US': 'Main Skill' },
+            stage: 'development',
+            lastUpdated: '2026-12-24T12:00:00Z',
+            apis: ['custom'],
+          },
+        ],
+      })}\n`,
+    )
+    const previousState = process.env.AATA_FAKE_ASK_STATE
+    process.env.AATA_FAKE_ASK_STATE = statePath
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        'skill',
+        'list',
+        '--binary',
+        fixture,
+        '--json',
+      ])
+      expect(code).toBe(0)
+      const result = JSON.parse(chunks.join('')) as {
+        status: string
+        data: { vendorId: string; skills: Array<{ skillId: string }> }
+      }
+      expect(result.status).toBe('ready')
+      expect(result.data.vendorId).toBe('VENDOR_1')
+      expect(result.data.skills.map((skill) => skill.skillId)).toEqual([
+        'amzn1.ask.skill.main',
+      ])
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+      if (previousState === undefined) {
+        delete process.env.AATA_FAKE_ASK_STATE
+      } else {
+        process.env.AATA_FAKE_ASK_STATE = previousState
+      }
+    }
+  })
+
   it('returns 1 through main for an invalid config', async () => {
     const dir = tempDir()
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const chunks: string[] = []
+    const writeSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
     const previousExitCode = process.exitCode
     try {
       const code = await main([
@@ -455,9 +704,17 @@ describe('AATA CLI program', () => {
         '--json',
       ])
       expect(code).toBe(1)
+      const payload = JSON.parse(chunks.join('')) as {
+        status: string
+        error: { code: string }
+        data: { ok: boolean }
+      }
+      expect(payload.status).toBe('error')
+      expect(payload.error.code).toBe('DOCTOR_FAILED')
+      expect(payload.data.ok).toBe(false)
     } finally {
       process.exitCode = previousExitCode
-      logSpy.mockRestore()
+      writeSpy.mockRestore()
     }
   })
 })

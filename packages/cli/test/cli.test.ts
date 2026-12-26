@@ -86,6 +86,7 @@ import {
   tempDir,
   writeCliConfig,
 } from './helpers.js'
+import { projectPackage, rawSettings } from '../src/setup/planner.js'
 
 vi.mock('@clack/prompts', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>()
@@ -202,6 +203,7 @@ function fakeSkillPublisher(
     listVendors: async () => [
       { id: 'VENDOR_1', name: 'Fake Vendor', roles: [] },
     ],
+    listSkills: async () => [],
     createSkill: async () => {
       calls.push('create')
       return { skillId: 'amzn1.ask.skill.deployed' }
@@ -236,6 +238,7 @@ const noTunnel = async () => ({
   suggestedSslCertificateType: 'Wildcard' as const,
   cloudflareFallbackCommand: 'cloudflared tunnel --url http://127.0.0.1:3456',
   tailscaleFallbackCommand: 'tailscale funnel 3456',
+  tailscaleInstalled: false,
 })
 
 function setupJourneyPrompt(
@@ -404,6 +407,51 @@ describe('config inspection', () => {
       { accessToken: '<redacted>', label: 'ok' },
     ])
     expect(redacted['apiKeyEnv']).toBe('KEY')
+  })
+
+  it('preserves shared non-circular arrays and objects at every occurrence', () => {
+    const sharedArray = ['value', { label: 'item' }]
+    const sharedObject = { nested: 'value', list: ['a', 'b'] }
+    const redacted = redactSecrets({
+      firstArray: sharedArray,
+      secondArray: sharedArray,
+      nested: { thirdArray: sharedArray },
+      firstObject: sharedObject,
+      secondObject: sharedObject,
+      repeated: [sharedArray, sharedArray],
+    }) as Record<string, unknown>
+    expect(redacted['firstArray']).toEqual(['value', { label: 'item' }])
+    expect(redacted['secondArray']).toEqual(redacted['firstArray'])
+    expect(
+      (redacted['nested'] as Record<string, unknown>)['thirdArray'],
+    ).toEqual(redacted['firstArray'])
+    expect(redacted['firstObject']).toEqual({
+      nested: 'value',
+      list: ['a', 'b'],
+    })
+    expect(redacted['secondObject']).toEqual(redacted['firstObject'])
+    expect(redacted['repeated']).toEqual([
+      redacted['firstArray'],
+      redacted['firstArray'],
+    ])
+  })
+
+  it('replaces true circular objects and arrays with <circular>', () => {
+    const circularObject: Record<string, unknown> = { name: 'root' }
+    circularObject['self'] = circularObject
+    circularObject['list'] = [circularObject]
+    const circularArray: unknown[] = ['value']
+    circularArray.push(circularArray)
+    const redacted = redactSecrets({
+      object: circularObject,
+      array: circularArray,
+    }) as Record<string, unknown>
+    expect(redacted['object']).toEqual({
+      name: 'root',
+      self: '<circular>',
+      list: ['<circular>'],
+    })
+    expect(redacted['array']).toEqual(['value', '<circular>'])
   })
 
   it('redacts the JSON envelope centrally', () => {
@@ -938,7 +986,14 @@ describe('locale and invocation management', () => {
         join(dir, 'skill-package', 'interactionModels', 'custom', 'es-ES.json'),
       ),
     ).toBe(true)
-    expect(capture.out.join('\n')).toContain('aata start')
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const next = payload.nextSteps.join('\n')
+    expect(next).toContain(
+      `Run "aata --config ${configPath} skill deploy" to sync Amazon automatically via ask-cli.`,
+    )
+    expect(next).toContain(
+      `Restart "aata --config ${configPath} start" for the changes to take effect.`,
+    )
   })
 
   it('requires a replacement when disabling the default locale', async () => {
@@ -1793,6 +1848,48 @@ describe('setup', () => {
     expect(result.status).toBe('timed_out')
   })
 
+  it('warns interactively when an incoming pairing request is rejected', async () => {
+    const port = await freePort()
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+    })
+    const flowPromise = runPairingFlow({
+      applicationId: 'amzn1.ask.skill.test',
+      host: '127.0.0.1',
+      port,
+      prompt,
+      signatureVerifier: {
+        verify: async () => {
+          throw new Error('bad signature secret')
+        },
+      },
+      timestampVerifier: { verify: async () => undefined },
+      onListening: listening,
+      timeoutMs: 500,
+    })
+    await ready
+    const response = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify({ secret: 'top-secret-body' }),
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'pairing_required' })
+    expect(await flowPromise).toEqual({ status: 'timed_out' })
+    expect(prompt.logs).toContainEqual(
+      'warn:Ignored an incoming POST /alexa request: Invalid Alexa request signature.',
+    )
+    expect(prompt.logs.join('\n')).not.toContain('top-secret-body')
+  })
+
   it('deploys the skill interactively when the opt-in is accepted', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')
@@ -1829,7 +1926,9 @@ describe('setup', () => {
       nextSteps: string[]
     }
     expect(payload.status).toBe('needs_alexa_setup')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} setup --resume`,
+    )
     expect(publisher.calls).toContain('create')
     expect(publisher.calls).toContain('model:en-US')
     expect(publisher.calls).toContain('enable')
@@ -1860,7 +1959,9 @@ describe('setup', () => {
     const payload = parseJson(capture.out) as { nextSteps: string[] }
     const nextSteps = payload.nextSteps.join('\n')
     expect(nextSteps).toContain('NEXT STEPS — MANUAL ALEXA SKILL SETUP')
-    expect(nextSteps).toContain('aata skill deploy')
+    expect(nextSteps).toContain(
+      `aata --config ${join(dir, 'config.json')} skill deploy`,
+    )
     expect(publisher.calls).toEqual([])
     expect(
       loadSetupState(join(dir, 'setup.json'))?.applicationId,
@@ -3912,6 +4013,7 @@ describe('setup text prompt placeholders and defaults', () => {
         cloudflareFallbackCommand:
           'cloudflared tunnel --url http://127.0.0.1:3456',
         tailscaleFallbackCommand: 'tailscale funnel 3456',
+        tailscaleInstalled: false,
       }),
     })
     expect(result.cancelled).toBe(false)
@@ -4188,5 +4290,98 @@ describe('config transactions', () => {
     expect(
       (readConfig(configPath) as { server: { port: number } }).server.port,
     ).toBe(3999)
+  })
+
+  it('cleans up draft package backups and restores the previous package on failure', () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const setupStatePath = join(dir, 'setup.json')
+    const packagePath = join(dir, 'skill-package')
+    const initialDraft = { version: 1 }
+    const initial = applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState(
+          makeSetupState({
+            stage: 'local_ready',
+            draft: initialDraft,
+            allowedUserIds: [],
+          }),
+        ),
+        skillPackagePath: packagePath,
+        skillPackageFiles: projectPackage(rawSettings(initialDraft)),
+      }),
+    )
+    expect(initial.backupPaths).toEqual([])
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+
+    const updatedDraft = {
+      version: 1,
+      alexa: { defaultLocale: 'es-ES', enabledLocales: ['es-ES', 'en-US'] },
+    }
+    const updated = applyTransaction(
+      buildTransactionPlan({
+        configPath,
+        setupStatePath,
+        setupStateText: serializeSetupState(
+          makeSetupState({
+            stage: 'local_ready',
+            draft: updatedDraft,
+            allowedUserIds: [],
+          }),
+        ),
+        skillPackagePath: packagePath,
+        skillPackageFiles: projectPackage(rawSettings(updatedDraft)),
+      }),
+    )
+    expect(
+      updated.backupPaths.some((path) =>
+        path.includes('skill-package.backup-'),
+      ),
+    ).toBe(false)
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+    const beforeSkillJson = readFileSync(
+      join(packagePath, 'skill.json'),
+      'utf8',
+    )
+    const beforeModel = readFileSync(
+      join(packagePath, 'interactionModels', 'custom', 'es-ES.json'),
+      'utf8',
+    )
+    expect(() =>
+      applyTransaction(
+        buildTransactionPlan({
+          configPath,
+          setupStatePath,
+          setupStateText: '{not-json',
+          skillPackagePath: packagePath,
+          skillPackageFiles: projectPackage(rawSettings(initialDraft)),
+        }),
+      ),
+    ).toThrow(/setup state/i)
+    expect(readFileSync(join(packagePath, 'skill.json'), 'utf8')).toBe(
+      beforeSkillJson,
+    )
+    expect(
+      readFileSync(
+        join(packagePath, 'interactionModels', 'custom', 'es-ES.json'),
+        'utf8',
+      ),
+    ).toBe(beforeModel)
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('skill-package.backup-'),
+      ),
+    ).toEqual([])
+    expect(existsSync(configPath)).toBe(false)
   })
 })

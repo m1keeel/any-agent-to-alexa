@@ -21,6 +21,7 @@ export interface CreatePairingServerOptions {
   host?: string
   port: number
   onCandidate: (candidate: PairingCandidate) => void | Promise<void>
+  onRejected?: (reason: string) => void
   signatureVerifier?: SignatureVerifierLike
   timestampVerifier?: TimestampVerifierLike
   logger?: FastifyServerOptions['logger']
@@ -83,6 +84,13 @@ export function createPairingServer(
     logger: options.logger ?? false,
     bodyLimit: 1_048_576,
   })
+  const notifyRejected = (reason: string): void => {
+    try {
+      options.onRejected?.(reason)
+    } catch (error) {
+      app.log.error({ err: error }, 'Pairing rejection callback failed')
+    }
+  }
   app.decorateRequest('rawBody', null)
   app.removeContentTypeParser('application/json')
   app.addContentTypeParser(
@@ -115,6 +123,7 @@ export function createPairingServer(
     async (request, reply) => {
       const rawBody = request.rawBody
       if (!Buffer.isBuffer(rawBody)) {
+        notifyRejected('Missing or non-JSON request body')
         return reply.code(403).send({ error: 'pairing_required' })
       }
 
@@ -145,6 +154,17 @@ export function createPairingServer(
         } catch (error) {
           request.log.error({ err: error }, 'Pairing candidate callback failed')
         }
+      } else if (!verification.ok) {
+        if (verification.reason === 'userId is not allowed') {
+          notifyRejected(
+            typeof verification.userId === 'string' &&
+              verification.userId !== ''
+              ? 'applicationId mismatch'
+              : 'Missing Alexa userId in request',
+          )
+        } else {
+          notifyRejected(verification.reason ?? 'Request verification failed')
+        }
       }
 
       // Fail closed: never execute a skill during pairing, and never leak
@@ -155,6 +175,15 @@ export function createPairingServer(
 
   app.setErrorHandler(async (error, request, reply) => {
     if (request.url.startsWith('/alexa')) {
+      const statusCode = (error as { statusCode?: unknown }).statusCode
+      const code = (error as { code?: unknown }).code
+      const nonJsonContentType =
+        statusCode === 415 || code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE'
+      notifyRejected(
+        nonJsonContentType
+          ? 'Missing or non-JSON request body'
+          : 'Invalid JSON request body',
+      )
       return reply.code(403).send({ error: 'pairing_required' })
     }
     const rawStatus = (error as { statusCode?: unknown }).statusCode

@@ -32,7 +32,10 @@ import type { AgentWorkspaceResolver } from '../router/index.js'
 import { extractAgentHint } from '../router/agent-hint.js'
 import type { SqliteStore } from '../storage/index.js'
 import { VoiceFormatter } from '../voice/index.js'
-import { formatToolProgressSpeech } from '../voice/tool-progress.js'
+import {
+  formatToolProgressSpeech,
+  sanitizeProgressSummary,
+} from '../voice/tool-progress.js'
 import { message } from '../voice/messages.js'
 
 export interface JobManagerOptions {
@@ -1042,6 +1045,10 @@ export class JobManager implements BridgeGateway {
     let finished = false
     let finalized = false
     let firstProgressEmitted = false
+    const workspacePath =
+      job.workspaceId !== null
+        ? this.config.workspaces[job.workspaceId]?.path
+        : undefined
 
     const finalize = (): void => {
       if (finalized) {
@@ -1174,9 +1181,10 @@ export class JobManager implements BridgeGateway {
           break
         }
         case 'progress': {
+          const summary = sanitizeProgressSummary(event.summary, workspacePath)
           const count = this.store.incrementJobToolProgress(
             jobId,
-            event.summary,
+            summary,
             event.toolName,
           )
           if (!firstProgressEmitted) {
@@ -1188,7 +1196,7 @@ export class JobManager implements BridgeGateway {
                 locale,
                 agentDisplayName,
                 toolName: event.toolName,
-                progressSummary: event.summary,
+                progressSummary: summary,
                 toolCallCount: count,
               }),
             })
@@ -1196,6 +1204,7 @@ export class JobManager implements BridgeGateway {
           break
         }
         case 'needs_approval': {
+          const summary = sanitizeProgressSummary(event.summary, workspacePath)
           // Fail closed whenever the approval cannot be safely delegated.
           if (
             securityMode === 'read-only' ||
@@ -1209,7 +1218,7 @@ export class JobManager implements BridgeGateway {
             }
             failJob(
               'READ_ONLY_WRITE_DENIED',
-              `Write approval denied: ${event.summary}`,
+              `Write approval denied: ${summary}`,
             )
             break
           }
@@ -1218,16 +1227,13 @@ export class JobManager implements BridgeGateway {
             void entry.handle
               .respondApproval(event.approvalId, false)
               .catch(() => undefined)
-            failJob(
-              'PIN_NOT_CONFIGURED',
-              `Approval requested: ${event.summary}`,
-            )
+            failJob('PIN_NOT_CONFIGURED', `Approval requested: ${summary}`)
             break
           }
 
           this.store.updateJob(jobId, {
             status: 'needs_approval',
-            progressSummary: event.summary,
+            progressSummary: summary,
           })
           const approval: PendingApprovalRecord = {
             id: randomUUID(),
@@ -1237,7 +1243,7 @@ export class JobManager implements BridgeGateway {
             workspaceId: job.workspaceId,
             kind: 'midrun',
             driverApprovalId: event.approvalId,
-            summary: event.summary,
+            summary,
             status: 'pending',
             expiresAt: new Date(
               Date.now() + this.config.security.approvalTtlMs,
@@ -1255,7 +1261,7 @@ export class JobManager implements BridgeGateway {
             action: 'midrun_approval_requested',
             securityMode,
             outcome: 'needs_approval',
-            detail: event.summary.slice(0, 500),
+            detail: summary.slice(0, 500),
           })
           if (entry.notifyOnTerminal) {
             this.notifyTerminal(jobId, 'job.needs_approval', {
@@ -1293,10 +1299,6 @@ export class JobManager implements BridgeGateway {
     }
     this.activeRuns.set(jobId, entry)
 
-    const workspacePath =
-      job.workspaceId !== null
-        ? this.config.workspaces[job.workspaceId]?.path
-        : undefined
     const runInput: RunInput = {
       runId: jobId,
       prompt: job.prompt,

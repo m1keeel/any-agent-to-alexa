@@ -62,6 +62,27 @@ function scrubSecrets(value: string): string {
     .trim()
 }
 
+export function sanitizeTextForAlexacli(text: string): string {
+  return text
+    .normalize('NFC')
+    .replace(/ñ(?=[iIíÍ])/g, 'n')
+    .replace(/Ñ(?=[iIíÍ])/g, 'N')
+    .replace(/ñ/g, 'ni')
+    .replace(/Ñ(?=\p{Lu})/gu, 'NI')
+    .replace(/Ñ/g, 'Ni')
+    .replace(/[¿¡]/g, '')
+    .replace(/[“”«»]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[–—]/g, '-')
+    .replace(/…/g, '...')
+    .replace(/\u00A0/g, ' ')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function looksLikeAuthFailure(value: string): boolean {
   return /\b(auth|authentication|authenticate|cookie|token|session|login|sign[- ]?in|2fa|otp)\b/i.test(
     value,
@@ -377,7 +398,7 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
   }
 
   async speak(options: EchoSpeakOptions): Promise<void> {
-    const text = options.text.trim()
+    const text = sanitizeTextForAlexacli(options.text)
     if (text === '') {
       throw new AlexacliProviderError(
         'ALEXACLI_INVALID_ARGUMENT',
@@ -399,7 +420,7 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
   }
 
   async command(options: EchoCommandOptions): Promise<void> {
-    const text = options.text.trim()
+    const text = sanitizeTextForAlexacli(options.text)
     if (text === '') {
       throw new AlexacliProviderError(
         'ALEXACLI_INVALID_ARGUMENT',
@@ -415,7 +436,7 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
   }
 
   async ask(options: EchoCommandOptions): Promise<EchoAskResult> {
-    const text = options.text.trim()
+    const text = sanitizeTextForAlexacli(options.text)
     if (text === '') {
       throw new AlexacliProviderError(
         'ALEXACLI_INVALID_ARGUMENT',

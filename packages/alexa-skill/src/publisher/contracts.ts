@@ -62,10 +62,19 @@ export interface RemoteSkillManifestSummary {
   locales: string[]
 }
 
+export interface RemoteSkillSummary {
+  skillId: string
+  nameByLocale: Record<string, string>
+  stage: string
+  lastUpdated?: string
+  apis?: string[]
+}
+
 export interface AlexaSkillPublisher {
   readonly kind: string
   healthcheck(): Promise<{ ok: boolean; version?: string; detail?: string }>
   listVendors(): Promise<VendorSummary[]>
+  listSkills(vendorId: string): Promise<RemoteSkillSummary[]>
   createSkill(
     vendorId: string,
     manifestJson: string,
