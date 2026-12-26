@@ -13,7 +13,8 @@ import type { ProgressiveResponseClient } from './progressive.js'
 
 export interface CreateBridgeSkillOptions {
   defaultLocale?: string
-  progressiveResponse?: ProgressiveResponseConfig
+  dialogStyle?: 'live' | 'guided'
+  progressiveResponse?: Partial<ProgressiveResponseConfig>
   progressiveClient?: ProgressiveResponseClient
 }
 
@@ -31,12 +32,26 @@ export function createBridgeSkill(
 ): AlexaSkill {
   const defaultLocale = options.defaultLocale ?? 'es-ES'
   const handlerOptions: SkillHandlerOptions = {
+    ...(options.dialogStyle !== undefined
+      ? { dialogStyle: options.dialogStyle }
+      : {}),
     ...(options.progressiveResponse !== undefined
       ? {
           progressiveResponse: {
-            enabled: options.progressiveResponse.enabled,
-            delayMs: options.progressiveResponse.delayMs,
-            timeoutMs: options.progressiveResponse.timeoutMs,
+            enabled: options.progressiveResponse.enabled ?? true,
+            delayMs: options.progressiveResponse.delayMs ?? 1200,
+            timeoutMs: options.progressiveResponse.timeoutMs ?? 1500,
+            ...(options.progressiveResponse.maxDirectives !== undefined
+              ? {
+                  maxDirectives: options.progressiveResponse.maxDirectives,
+                }
+              : {}),
+            ...(options.progressiveResponse.minUpdateIntervalMs !== undefined
+              ? {
+                  minUpdateIntervalMs:
+                    options.progressiveResponse.minUpdateIntervalMs,
+                }
+              : {}),
           },
         }
       : {}),

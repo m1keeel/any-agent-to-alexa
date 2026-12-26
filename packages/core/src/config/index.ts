@@ -17,10 +17,9 @@ export {
   AlexaEndpointUrlSchema,
   AlexaPublishingConfigSchema,
   AlexaSslCertificateTypeSchema,
-  DEFAULT_INVOCATION_NAMES,
   InvocationNameSchema,
   InvocationNamesSchema,
-  SUPPORTED_LOCALES,
+  PLATFORM_RESERVED_WORDS,
   SupportedLocaleListSchema,
   SupportedLocaleSchema,
   defaultInvocationName,
@@ -87,6 +86,8 @@ export const ProgressiveResponseConfigSchema = z.object({
   enabled: z.boolean().default(true),
   delayMs: z.number().int().min(300).max(4000).default(1200),
   timeoutMs: z.number().int().min(300).max(3000).default(1500),
+  maxDirectives: z.number().int().min(1).max(3).default(2),
+  minUpdateIntervalMs: z.number().int().min(100).max(6000).default(2400),
 })
 
 /** 24-hour `HH:MM`, e.g. `23:00`. */
@@ -161,6 +162,7 @@ export const NotificationEventTypeSchema = z.enum([
   'job.completed',
   'job.failed',
   'job.needs_approval',
+  'job.progress',
 ])
 
 const NotificationEventsSchema = z.array(NotificationEventTypeSchema).min(1)
@@ -228,6 +230,14 @@ export const NotificationsConfigSchema = z
     ]),
     includeResultText: z.boolean().default(true),
     maxSpokenChars: z.number().int().min(80).max(500).default(300),
+    progress: z
+      .object({
+        enabled: z.boolean().default(false),
+        minIntervalMs: z.number().int().min(5000).max(120000).default(20000),
+        onlyOnPhaseChange: z.boolean().default(true),
+        maxUpdatesPerJob: z.number().int().min(1).max(10).default(3),
+      })
+      .prefault({}),
     channels: z.array(NotificationChannelConfigSchema).default([]),
   })
   .superRefine((notifications, ctx) => {
@@ -351,6 +361,8 @@ const VoiceConfigSchema = z.object({
   maxSpokenChars: z.number().int().min(100).max(2000).default(600),
   maxSentences: z.number().int().min(1).max(10).default(3),
   includePromptHint: z.boolean().default(true),
+  dialogStyle: z.enum(['live', 'guided']).default('live'),
+  progressDetail: z.enum(['off', 'general', 'smart']).default('smart'),
   llmSummarizer: LlmSummarizerConfigSchema.prefault({}),
 })
 

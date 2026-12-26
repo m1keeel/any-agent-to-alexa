@@ -215,6 +215,37 @@ describe('AcpDriver', () => {
     })
   })
 
+  it('emits sanitized file and command progress targets', async () => {
+    const fileDriver = new AcpDriver()
+    const fileResult = await collect(fileDriver, 'target file')
+    await waitFor(() => fileResult.events.some(settled))
+    expect(
+      fileResult.events.find((event) => event.type === 'progress'),
+    ).toMatchObject({
+      toolName: 'read',
+      target: 'app.ts',
+      targetKind: 'file',
+    })
+    await fileDriver.shutdown()
+
+    const commandDriver = new AcpDriver()
+    const commandEvents: NormalizedEvent[] = []
+    await commandDriver.startRun(
+      input('target command', { securityMode: 'auto' }),
+      { command: fixture, initTimeoutMs: 3000 },
+      (event) => commandEvents.push(event),
+    )
+    await waitFor(() => commandEvents.some(settled))
+    expect(
+      commandEvents.find((event) => event.type === 'progress'),
+    ).toMatchObject({
+      target: 'pnpm test',
+      targetKind: 'command',
+    })
+    expect(JSON.stringify(commandEvents)).not.toContain('token')
+    await commandDriver.shutdown()
+  })
+
   it('resumes an existing session without emitting a new session binding', async () => {
     const driver = new AcpDriver()
     const { events } = await collect(driver, 'resume please', {

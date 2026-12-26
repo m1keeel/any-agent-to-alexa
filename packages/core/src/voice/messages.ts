@@ -3,10 +3,14 @@ import {
   normalizeLocaleTag,
   primaryLanguageSubtag,
   resolveVoiceCatalog,
+  type DialogKey,
   type FormatterKey,
+  type FormatterTextKey,
   type MessageKey,
   type VoiceDialogCatalog,
+  type VoiceFormatterCatalog,
 } from './catalog.js'
+import { LOCALE_MANIFEST } from './locales-manifest.js'
 
 export type { MessageKey } from './catalog.js'
 
@@ -21,18 +25,39 @@ export function message(
   key: MessageKey,
   values: Record<string, string> = {},
 ): string {
-  const template = resolveVoiceCatalog(locale).messages[key]
-  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
-    Object.hasOwn(values, name) ? (values[name] ?? match) : match,
-  )
+  return fillTemplate(resolveVoiceCatalog(locale).messages[key], values)
 }
 
-export function formatterText(locale: string, key: FormatterKey): string {
+export function formatterText(locale: string, key: FormatterTextKey): string {
+  return resolveVoiceCatalog(locale).formatter[key] as string
+}
+
+export function formatterValue<K extends FormatterKey>(
+  locale: string,
+  key: K,
+): VoiceFormatterCatalog[K] {
   return resolveVoiceCatalog(locale).formatter[key]
 }
 
 export function dialogStrings(locale: string): VoiceDialogCatalog {
   return resolveVoiceCatalog(locale).dialog
+}
+
+function fillTemplate(
+  template: string,
+  values: Record<string, string>,
+): string {
+  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
+    Object.hasOwn(values, name) ? (values[name] ?? match) : match,
+  )
+}
+
+export function dialogMessage(
+  locale: string,
+  key: DialogKey,
+  values: Record<string, string> = {},
+): string {
+  return fillTemplate(resolveVoiceCatalog(locale).dialog[key], values)
 }
 
 /**
@@ -42,17 +67,18 @@ export function dialogStrings(locale: string): VoiceDialogCatalog {
  */
 export function speechLanguage(locale: string): SupportedLocale {
   const normalized = normalizeLocaleTag(locale)
-  if (normalized === 'es-mx') {
-    return 'es-MX'
+  const exact = LOCALE_MANIFEST.find(
+    (entry) => entry.locale.toLowerCase() === normalized,
+  )
+  if (exact !== undefined) {
+    return exact.locale
   }
-  if (normalized === 'es-us') {
-    return 'es-US'
+  const primary = primaryLanguageSubtag(normalized)
+  const byVoiceCatalog = LOCALE_MANIFEST.find(
+    (entry) => entry.voiceCatalog === primary,
+  )
+  if (byVoiceCatalog !== undefined) {
+    return byVoiceCatalog.locale
   }
-  if (normalized === 'es-es') {
-    return 'es-ES'
-  }
-  if (normalized === 'en-us') {
-    return 'en-US'
-  }
-  return primaryLanguageSubtag(normalized) === 'es' ? 'es-ES' : 'en-US'
+  return 'en-US'
 }

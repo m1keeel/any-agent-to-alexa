@@ -1,0 +1,36 @@
+{
+  "locales": [
+    {
+      "locale": "es-ES",
+      "voiceCatalog": "es",
+      "language": "Spanish",
+      "region": "Spain",
+      "label": "Spanish (Spain) — es-ES",
+      "defaultInvocationName": "mi agente"
+    },
+    {
+      "locale": "es-MX",
+      "voiceCatalog": "es",
+      "language": "Spanish",
+      "region": "Mexico",
+      "label": "Spanish (Mexico) — es-MX",
+      "defaultInvocationName": "mi agente"
+    },
+    {
+      "locale": "es-US",
+      "voiceCatalog": "es",
+      "language": "Spanish",
+      "region": "United States",
+      "label": "Spanish (United States) — es-US",
+      "defaultInvocationName": "mi agente"
+    },
+    {
+      "locale": "en-US",
+      "voiceCatalog": "en",
+      "language": "English",
+      "region": "United States",
+      "label": "English (United States) — en-US",
+      "defaultInvocationName": "my agent"
+    }
+  ]
+}

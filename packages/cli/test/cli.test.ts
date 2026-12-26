@@ -1217,7 +1217,7 @@ describe('locale and invocation management', () => {
     for (const phrase of [
       ['alexa', 'assistant'],
       ['my', 'agent', '2'],
-      ['de', 'agente'],
+      ['the', 'agent'],
     ]) {
       const capture = captureIo()
       expect(

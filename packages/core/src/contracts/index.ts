@@ -17,9 +17,17 @@ export interface RunInput {
   timeoutMs?: number
 }
 
+export type ProgressTargetKind = 'file' | 'command' | 'host'
+
 export type NormalizedEvent =
   | { type: 'session_bound'; externalSessionId: string }
-  | { type: 'progress'; summary: string; toolName?: string }
+  | {
+      type: 'progress'
+      summary: string
+      toolName?: string
+      target?: string
+      targetKind?: ProgressTargetKind
+    }
   | { type: 'needs_approval'; approvalId: string; summary: string }
   | { type: 'completed'; rawText: string; spokenSummary?: string }
   | { type: 'error'; code: string; message: string; recoverable: boolean }
@@ -43,6 +51,8 @@ export interface AgentDriver {
     config: Record<string, unknown>,
     emit: (event: NormalizedEvent) => void,
   ): Promise<RunHandle>
+  disposeSession?(externalSessionId: string): Promise<void>
+  shutdown?(): Promise<void>
 }
 
 /**
@@ -54,9 +64,13 @@ export interface DriverRegistryPort {
     kind: string,
     config?: Record<string, unknown>,
   ): AgentDriver | undefined
+  disposeSession?(externalSessionId: string): Promise<void>
+  shutdown?(): Promise<void>
 }
 
-export type SupportedLocale = 'es-ES' | 'es-MX' | 'es-US' | 'en-US'
+import type { SupportedLocale } from '../voice/locales-manifest.js'
+
+export type { SupportedLocale }
 
 export interface AskBridgeInput {
   userId: string
@@ -151,6 +165,7 @@ export interface SwitchContextResult {
   agentDisplayName?: string
   workspaceId?: string
   workspaceDisplayName?: string
+  hasExistingSession?: boolean
   speechText: string
   errorCode?: string
 }
@@ -162,6 +177,22 @@ export interface JobStatusResult {
   agentDisplayName?: string
   progressSummary?: string
   speechText: string
+}
+
+export interface ActiveContextResult {
+  agentId?: string
+  agentDisplayName?: string
+  workspaceId?: string
+  workspaceDisplayName?: string
+}
+
+export interface WaitStatusInput {
+  userId: string
+  locale: string
+  jobId?: string
+  /** Optional wait budget; defaults to `config.alexa.syncBudgetMs`. */
+  waitBudgetMs?: number
+  onProgress?: AskBridgeInput['onProgress']
 }
 
 export interface JobCancelResult {
@@ -210,6 +241,7 @@ export interface BridgeGateway {
     locale: string,
     jobId?: string,
   ): Promise<JobStatusResult>
+  waitForStatus(input: WaitStatusInput): Promise<JobStatusResult>
   cancel(
     userId: string,
     locale: string,
@@ -219,7 +251,7 @@ export interface BridgeGateway {
    * Extracts an optional agent name from the beginning of a raw voice
    * transcript and returns the cleaned prompt for the agent.
    */
-  parseAgentPrompt(transcript: string): AgentHintParseResult
+  parseAgentPrompt(transcript: string, locale?: string): AgentHintParseResult
   /**
    * Called on `LaunchRequest`. Clears the user's agent sessions when
    * `sessions.resetOnLaunch` is enabled, preserving `lastJobId` and never
@@ -231,6 +263,13 @@ export interface BridgeGateway {
    * `lastJobId` without deleting jobs or stored results.
    */
   newConversation(userId: string): Promise<ConversationResetResult>
+  getActiveContext(userId: string): Promise<ActiveContextResult>
+  clearAgentSession(
+    userId: string,
+    agentId: string,
+    workspaceId?: string | null,
+  ): Promise<{ cleared: boolean }>
+  detachFromVoice?(userId: string, jobId?: string): Promise<void>
 }
 
 export type JobStatus =
@@ -249,6 +288,8 @@ export interface JobRecord {
   status: JobStatus
   progressSummary: string | null
   lastToolName: string | null
+  lastProgressTarget?: string | null
+  lastProgressTargetKind?: ProgressTargetKind | null
   toolCallCount: number
   rawResult: string | null
   spokenResult: string | null

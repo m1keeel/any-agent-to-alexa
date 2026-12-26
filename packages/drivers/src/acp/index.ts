@@ -1,14 +1,17 @@
 import { spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import {
   DriverError,
   sanitizeProgressSummary,
+  sanitizeProgressTarget,
   type AgentCapabilities,
   type AgentDriver,
   type HealthcheckResult,
   type NormalizedEvent,
+  type ProgressTargetKind,
   type RunHandle,
   type RunInput,
 } from '@any-agent-alexa/core'
@@ -24,6 +27,11 @@ import {
   classifyAntigravityNotice,
   classifyAntigravityRpcError,
 } from '../antigravity/errors.js'
+import {
+  AcpProcessPool,
+  buildAcpPoolKey,
+  type PoolableAcpConnection,
+} from './pool.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -58,6 +66,7 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
      * auto-allowed after the pre-flight PIN.
      */
     requireMidRunPin: z.boolean().default(false),
+    keepAliveMs: z.number().int().min(0).max(600000).default(120000),
   }),
 )
 
@@ -153,6 +162,8 @@ interface AcpToolCallInfo {
   toolName?: string
   summary: string
   inputPreview?: string
+  target?: string
+  targetKind?: ProgressTargetKind
   hasExplicitMetadata: boolean
 }
 
@@ -287,6 +298,56 @@ function extractAcpToolCallInfo(
     summary = rawTitle ?? toolName ?? 'Running tool'
   }
 
+  let rawTarget: string | undefined
+  let rawTargetKind: ProgressTargetKind | undefined
+  if (firstLocationPath !== undefined) {
+    rawTarget = firstLocationPath
+    rawTargetKind = 'file'
+  }
+  const rawInputFilePath =
+    rawTarget === undefined
+      ? firstRawInputValue(rawInput, ['file_path', 'filePath', 'Path', 'path'])
+      : undefined
+  if (rawInputFilePath !== undefined) {
+    rawTarget = rawInputFilePath
+    rawTargetKind = 'file'
+  }
+  const rawInputCommand =
+    rawTarget === undefined
+      ? firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
+      : undefined
+  if (rawInputCommand !== undefined) {
+    rawTarget = rawInputCommand
+    rawTargetKind = 'command'
+  }
+  const rawInputUrl =
+    rawTarget === undefined
+      ? firstRawInputValue(rawInput, ['url', 'Url'])
+      : undefined
+  if (rawInputUrl !== undefined) {
+    rawTarget = rawInputUrl
+    rawTargetKind = 'host'
+  }
+  if (
+    rawTarget === undefined &&
+    rawTitle !== undefined &&
+    normalizedTitle?.toolName !== undefined &&
+    /^(?:bash|sh|zsh|shell|terminal|exec|command|cmd|run|execute)$/i.test(
+      normalizedTitle.toolName,
+    )
+  ) {
+    const titleCommand = ACP_TOOL_TITLE_PATTERN.exec(rawTitle.trim())?.[2]
+    if (titleCommand !== undefined && titleCommand.trim() !== '') {
+      rawTarget = titleCommand.trim()
+      rawTargetKind = 'command'
+    }
+  }
+  const target =
+    rawTarget !== undefined && rawTargetKind !== undefined
+      ? sanitizeProgressTarget(rawTargetKind, rawTarget)
+      : undefined
+  const targetKind = target === undefined ? undefined : rawTargetKind
+
   return {
     ...(toolCallId !== undefined ? { toolCallId } : {}),
     ...(status !== undefined ? { status } : {}),
@@ -295,6 +356,8 @@ function extractAcpToolCallInfo(
     ...(rawTitle !== undefined ? { rawTitle } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
     ...(inputPreview !== undefined ? { inputPreview } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(targetKind !== undefined ? { targetKind } : {}),
     summary: sanitizeProgressSummary(summary, workspaceCwd),
     hasExplicitMetadata:
       rawTitle !== undefined ||
@@ -491,6 +554,269 @@ function delay(ms: number): Promise<void> {
  * prompt run in the background so the Alexa Wait-with-Budget window is not
  * blocked by protocol handshakes.
  */
+interface ConnectionTurn {
+  onUpdate(update: JsonRpcRecord): void
+  onPermissionRequest(id: unknown, params: JsonRpcRecord): void
+  onProcessError(error: Error): void
+  onProcessClose(code: number | null): void
+}
+
+class AcpConnection implements PoolableAcpConnection {
+  readonly child: ChildProcess
+  readonly command: string
+  sessionId = ''
+  antigravitySession = false
+  sessionResult: JsonRpcRecord | null = null
+  stderr = ''
+  private readonly pending = new Map<number, PendingRequest>()
+  private nextRequestId = 2
+  private activeTurn: ConnectionTurn | null = null
+  private readonly lines
+  private closed = false
+  private terminating: Promise<void> | null = null
+
+  constructor(child: ChildProcess, command: string) {
+    this.child = child
+    this.command = command
+    if (child.stdout !== null) {
+      this.lines = createInterface({ input: child.stdout })
+      this.lines.on('line', (line) => this.handleLine(line))
+    }
+    if (child.stderr !== null) {
+      child.stderr.on('data', (chunk: Buffer) => {
+        this.stderr = tail(this.stderr + chunk.toString('utf8'), 500)
+      })
+    }
+    child.stdin?.on('error', () => {
+      // The process may disappear mid-write; the close handler reports it.
+    })
+    child.on('error', (error) => {
+      this.rejectAllPending(error.message)
+      this.activeTurn?.onProcessError(error)
+    })
+    child.on('close', (code) => {
+      this.closed = true
+      this.lines?.close()
+      this.rejectAllPending(`ACP process exited with code ${String(code)}`)
+      this.activeTurn?.onProcessClose(code)
+    })
+  }
+
+  get pendingCount(): number {
+    return this.pending.size
+  }
+
+  attachTurn(turn: ConnectionTurn): void {
+    this.activeTurn = turn
+  }
+
+  detachTurn(turn: ConnectionTurn): void {
+    if (this.activeTurn === turn) {
+      this.activeTurn = null
+    }
+  }
+
+  isAlive(): boolean {
+    return (
+      !this.closed &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null &&
+      this.child.stdin !== null &&
+      !this.child.stdin.destroyed
+    )
+  }
+
+  setActive(active: boolean): void {
+    const streamRef = (stream: unknown, method: 'ref' | 'unref'): void => {
+      if (
+        stream !== null &&
+        typeof stream === 'object' &&
+        method in stream &&
+        typeof (stream as Record<string, unknown>)[method] === 'function'
+      ) {
+        ;((stream as Record<string, unknown>)[method] as () => void).call(
+          stream,
+        )
+      }
+    }
+    if (active) {
+      streamRef(this.child, 'ref')
+      streamRef(this.child.stdout, 'ref')
+      streamRef(this.child.stderr, 'ref')
+    } else {
+      streamRef(this.child, 'unref')
+      streamRef(this.child.stdout, 'unref')
+      streamRef(this.child.stderr, 'unref')
+    }
+  }
+
+  write(message: JsonRpcRecord): boolean {
+    if (
+      this.child.stdin === null ||
+      this.child.stdin.destroyed ||
+      this.child.exitCode !== null ||
+      this.child.signalCode !== null
+    ) {
+      return false
+    }
+    try {
+      this.child.stdin.write(`${JSON.stringify(message)}\n`)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  respondResult(id: unknown, result: unknown): void {
+    this.write({ jsonrpc: '2.0', id, result })
+  }
+
+  respondError(id: unknown, code: number, message: string): void {
+    this.write({ jsonrpc: '2.0', id, error: { code, message } })
+  }
+
+  request(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    if (!this.isAlive()) {
+      return Promise.reject(
+        new DriverError(
+          'ACP_PROCESS_EXITED',
+          `ACP process is not available for "${method}"`,
+        ),
+      )
+    }
+    const id = this.nextRequestId
+    this.nextRequestId += 1
+    return new Promise<unknown>((resolveRequest, rejectRequest) => {
+      const entry: PendingRequest = {
+        resolve: (value) => {
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer)
+          }
+          resolveRequest(value)
+        },
+        reject: (error) => {
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer)
+          }
+          rejectRequest(error)
+        },
+      }
+      if (timeoutMs !== undefined) {
+        entry.timer = setTimeout(() => {
+          this.pending.delete(id)
+          rejectRequest(
+            new DriverError(
+              'ACP_REQUEST_TIMEOUT',
+              `ACP request "${method}" timed out after ${timeoutMs} ms`,
+            ),
+          )
+        }, timeoutMs)
+        entry.timer.unref?.()
+      }
+      this.pending.set(id, entry)
+      if (!this.write({ jsonrpc: '2.0', id, method, params })) {
+        this.pending.delete(id)
+        entry.reject(
+          new DriverError(
+            'ACP_PROCESS_EXITED',
+            `ACP process is not available for "${method}"`,
+          ),
+        )
+      }
+    })
+  }
+
+  rejectAllPending(reason: string): void {
+    for (const [id, entry] of this.pending) {
+      this.pending.delete(id)
+      entry.reject(new DriverError('ACP_PROCESS_EXITED', reason))
+    }
+  }
+
+  async terminate(): Promise<void> {
+    if (this.terminating !== null) {
+      return this.terminating
+    }
+    this.terminating = (async () => {
+      this.closed = true
+      this.lines?.close()
+      this.rejectAllPending('ACP process terminated')
+      if (this.child.exitCode === null && this.child.signalCode === null) {
+        await terminateChild(this.child)
+      }
+    })()
+    return this.terminating
+  }
+
+  private handleLine(line: string): void {
+    const trimmed = line.trim()
+    if (trimmed === '') {
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    const message = asRecord(parsed)
+    if (message === null) {
+      return
+    }
+    this.handleMessage(message)
+  }
+
+  private handleMessage(message: JsonRpcRecord): void {
+    const method = message['method']
+    if (typeof method === 'string') {
+      const params = asRecord(message['params']) ?? {}
+      const id = message['id']
+      if (id !== undefined && id !== null) {
+        if (method === 'session/request_permission') {
+          this.activeTurn?.onPermissionRequest(id, params)
+        } else {
+          this.respondError(id, -32601, `Method not found: ${method}`)
+        }
+      } else if (method === 'session/update') {
+        const update = asRecord(params['update'])
+        if (update !== null) {
+          this.activeTurn?.onUpdate(update)
+        }
+      }
+      return
+    }
+
+    const id = message['id']
+    if (typeof id === 'number') {
+      const entry = this.pending.get(id)
+      if (entry !== undefined) {
+        this.pending.delete(id)
+        if (message['error'] !== undefined) {
+          const error = asRecord(message['error'])
+          const text =
+            typeof error?.['message'] === 'string'
+              ? error['message']
+              : 'Unknown JSON-RPC error'
+          const rpcCode =
+            typeof error?.['code'] === 'number' ? error['code'] : -32603
+          entry.reject(new AcpRequestError(rpcCode, text, error?.['data']))
+        } else {
+          entry.resolve(message['result'])
+        }
+      }
+    }
+  }
+}
+
+export interface AcpDriverOptions {
+  pool?: AcpProcessPool<AcpConnection>
+  maxIdleProcesses?: number
+}
+
 export class AcpDriver implements AgentDriver {
   readonly kind = 'acp'
   readonly capabilities: AgentCapabilities = {
@@ -499,6 +825,15 @@ export class AcpDriver implements AgentDriver {
     cancel: true,
     readOnlyFlag: false,
     approvalGate: true,
+  }
+  private readonly pool: AcpProcessPool<AcpConnection>
+
+  constructor(options: AcpDriverOptions = {}) {
+    this.pool =
+      options.pool ??
+      new AcpProcessPool<AcpConnection>({
+        maxIdleProcesses: options.maxIdleProcesses ?? 4,
+      })
   }
 
   async healthcheck(
@@ -568,6 +903,14 @@ export class AcpDriver implements AgentDriver {
     })
   }
 
+  async disposeSession(externalSessionId: string): Promise<void> {
+    await this.pool.disposeSession(externalSessionId)
+  }
+
+  async shutdown(): Promise<void> {
+    await this.pool.shutdown()
+  }
+
   async startRun(
     input: RunInput,
     rawConfig: Record<string, unknown>,
@@ -576,33 +919,78 @@ export class AcpDriver implements AgentDriver {
     const config = AcpConfigSchema.parse(rawConfig)
     ensureWorkspaceDirectory(input.cwd)
     const absoluteCwd = resolve(input.cwd ?? process.cwd())
-
-    let child
-    try {
-      child = spawn(config.command, config.args, {
-        cwd: input.cwd,
-        shell: false,
-        env: buildSpawnEnv(config.env),
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-    } catch (error) {
-      throw new DriverError(
-        'ACP_START_FAILED',
-        `Failed to spawn "${config.command}": ${(error as Error).message}`,
-      )
+    const spawnEnv = buildSpawnEnv(config.env)
+    const envRecord: Record<string, string> = {}
+    for (const [key, value] of Object.entries(spawnEnv)) {
+      if (typeof value === 'string') {
+        envRecord[key] = value
+      }
     }
+    const keyBase = {
+      command: config.command,
+      args: config.args,
+      cwd: absoluteCwd,
+      securityMode: input.securityMode,
+      ...(config.sessionMode !== undefined
+        ? { sessionMode: config.sessionMode }
+        : {}),
+      ...(config.model !== undefined ? { model: config.model } : {}),
+      ...(config.effort !== undefined ? { effort: config.effort } : {}),
+      requireMidRunPin: config.requireMidRunPin,
+      ...(config.antigravityDialect !== undefined
+        ? { antigravityDialect: config.antigravityDialect }
+        : {}),
+      env: envRecord,
+      mcpServers: config.mcpServers,
+    }
+    const keepAliveMs = config.keepAliveMs
+    const inputSessionId = input.externalSessionId?.trim() ?? ''
+    let connection: AcpConnection | undefined
+    let reused = false
+    if (keepAliveMs > 0 && inputSessionId !== '') {
+      const acquired = this.pool.acquire(
+        buildAcpPoolKey({ ...keyBase, sessionId: inputSessionId }),
+      )
+      if (acquired !== undefined) {
+        connection = acquired
+        reused = true
+      }
+    }
+    if (connection === undefined) {
+      let child
+      try {
+        child = spawn(config.command, config.args, {
+          cwd: input.cwd,
+          shell: false,
+          env: spawnEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      } catch (error) {
+        throw new DriverError(
+          'ACP_START_FAILED',
+          `Failed to spawn "${config.command}": ${(error as Error).message}`,
+        )
+      }
+      connection = new AcpConnection(child, config.command)
+    }
+    const conn = connection
+    conn.setActive(true)
 
     let settled = false
     let cancelled = false
-    let stderr = ''
-    let sessionId: string | undefined
-    let sessionResult: JsonRpcRecord | null = null
-    let antigravitySession = config.antigravityDialect === true
+    let cleanCompletion = false
+    let turnClosed = false
+    let sessionId: string | undefined = reused ? inputSessionId : undefined
+    let sessionGeneration: number | undefined =
+      inputSessionId !== ''
+        ? this.pool.generationForSession(inputSessionId)
+        : undefined
+    let sessionResult: JsonRpcRecord | null = reused ? conn.sessionResult : null
+    let antigravitySession = reused
+      ? conn.antigravitySession
+      : config.antigravityDialect === true
     let accumulatedText = ''
-    /** Turn boundary: `session/load` replay is ignored until the prompt starts. */
     let promptStarted = false
-    let nextRequestId = 2
-    const pending = new Map<number, PendingRequest>()
     const pendingApprovals = new Map<
       string,
       {
@@ -611,7 +999,6 @@ export class AcpDriver implements AgentDriver {
         rejectOption?: JsonRpcRecord
       }
     >()
-    let cancelPromise: Promise<void> | null = null
     const toolCalls = new Map<
       string,
       {
@@ -619,9 +1006,12 @@ export class AcpDriver implements AgentDriver {
         rawName?: string
         kind?: string
         summary?: string
+        target?: string
+        targetKind?: ProgressTargetKind
         emittedCount: number
       }
     >()
+    let cancelPromise: Promise<void> | null = null
 
     const emitOnce = (event: NormalizedEvent): void => {
       if (!settled && !cancelled) {
@@ -637,78 +1027,13 @@ export class AcpDriver implements AgentDriver {
       settled = true
     }
 
-    const write = (message: JsonRpcRecord): void => {
-      if (child.stdin === null || child.stdin.destroyed) {
+    const completeTurn = (rawText: string): void => {
+      if (settled || cancelled) {
         return
       }
-      child.stdin.write(`${JSON.stringify(message)}\n`)
-    }
-
-    const respondResult = (id: unknown, result: unknown): void => {
-      write({ jsonrpc: '2.0', id, result })
-    }
-
-    const respondError = (id: unknown, code: number, message: string): void => {
-      write({ jsonrpc: '2.0', id, error: { code, message } })
-    }
-
-    const request = (
-      method: string,
-      params: unknown,
-      timeoutMs?: number,
-    ): Promise<unknown> => {
-      if (
-        child.exitCode !== null ||
-        child.signalCode !== null ||
-        child.stdin === null ||
-        child.stdin.destroyed
-      ) {
-        return Promise.reject(
-          new DriverError(
-            'ACP_PROCESS_EXITED',
-            `ACP process is not available for "${method}"`,
-          ),
-        )
-      }
-      const id = nextRequestId
-      nextRequestId += 1
-      return new Promise<unknown>((resolveRequest, rejectRequest) => {
-        const entry: PendingRequest = {
-          resolve: (value) => {
-            if (entry.timer !== undefined) {
-              clearTimeout(entry.timer)
-            }
-            resolveRequest(value)
-          },
-          reject: (error) => {
-            if (entry.timer !== undefined) {
-              clearTimeout(entry.timer)
-            }
-            rejectRequest(error)
-          },
-        }
-        if (timeoutMs !== undefined) {
-          entry.timer = setTimeout(() => {
-            pending.delete(id)
-            rejectRequest(
-              new DriverError(
-                'ACP_REQUEST_TIMEOUT',
-                `ACP request "${method}" timed out after ${timeoutMs} ms`,
-              ),
-            )
-          }, timeoutMs)
-          entry.timer.unref?.()
-        }
-        pending.set(id, entry)
-        write({ jsonrpc: '2.0', id, method, params })
-      })
-    }
-
-    const rejectAllPending = (reason: string): void => {
-      for (const [id, entry] of pending) {
-        pending.delete(id)
-        entry.reject(new DriverError('ACP_PROCESS_EXITED', reason))
-      }
+      emit({ type: 'completed', rawText })
+      cleanCompletion = true
+      settled = true
     }
 
     const resolveHeldApproval = (
@@ -723,11 +1048,11 @@ export class AcpDriver implements AgentDriver {
       const option = approved ? held.allowOption : held.rejectOption
       const optionId = option?.['optionId']
       if (typeof optionId === 'string') {
-        respondResult(held.rpcId, {
+        conn.respondResult(held.rpcId, {
           outcome: { outcome: 'selected', optionId },
         })
       } else {
-        respondResult(held.rpcId, { outcome: { outcome: 'cancelled' } })
+        conn.respondResult(held.rpcId, { outcome: { outcome: 'cancelled' } })
       }
     }
 
@@ -768,9 +1093,9 @@ export class AcpDriver implements AgentDriver {
       const selectOption = (option: JsonRpcRecord | undefined): void => {
         const optionId = option?.['optionId']
         if (typeof optionId === 'string') {
-          respondResult(id, { outcome: { outcome: 'selected', optionId } })
+          conn.respondResult(id, { outcome: { outcome: 'selected', optionId } })
         } else {
-          respondResult(id, { outcome: { outcome: 'cancelled' } })
+          conn.respondResult(id, { outcome: { outcome: 'cancelled' } })
         }
       }
 
@@ -882,6 +1207,8 @@ export class AcpDriver implements AgentDriver {
           (info.hasExplicitMetadata ? info.summary : undefined) ??
           previous?.summary ??
           'Running tool'
+        const effectiveTarget = info.target ?? previous?.target
+        const effectiveTargetKind = info.targetKind ?? previous?.targetKind
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -895,6 +1222,12 @@ export class AcpDriver implements AgentDriver {
               ? { rawName: effectiveRawName }
               : {}),
             ...(effectiveKind !== undefined ? { kind: effectiveKind } : {}),
+            ...(effectiveTarget !== undefined
+              ? { target: effectiveTarget }
+              : {}),
+            ...(effectiveTargetKind !== undefined
+              ? { targetKind: effectiveTargetKind }
+              : {}),
             summary: effectiveSummary,
             emittedCount,
           })
@@ -930,12 +1263,12 @@ export class AcpDriver implements AgentDriver {
             summary: effectiveSummary,
           })
           settled = true
-          void terminateChild(child)
+          void conn.terminate()
           return
         }
 
         // A distinct toolCallId must increment tool_call_count at most once.
-        // Subsequent updates for the same call only merge metadata (e.g. the
+        // Subsequent updates for the same call only merge metadata (e.g., the
         // first in_progress update supplying a real title after a bare call).
         if (updateType === 'tool_call_update' && previous !== undefined) {
           const previousHasStableSummary =
@@ -963,99 +1296,12 @@ export class AcpDriver implements AgentDriver {
             ? { toolName: effectiveToolName }
             : {}),
           summary: effectiveSummary,
+          ...(effectiveTarget !== undefined && effectiveTargetKind !== undefined
+            ? { target: effectiveTarget, targetKind: effectiveTargetKind }
+            : {}),
         })
       }
     }
-
-    const handleMessage = (message: JsonRpcRecord): void => {
-      const method = message['method']
-      if (typeof method === 'string') {
-        const params = asRecord(message['params']) ?? {}
-        const id = message['id']
-        if (id !== undefined && id !== null) {
-          if (method === 'session/request_permission') {
-            handlePermissionRequest(id, params)
-          } else {
-            respondError(id, -32601, `Method not found: ${method}`)
-          }
-        } else if (method === 'session/update') {
-          const update = asRecord(params['update'])
-          if (update !== null) {
-            handleSessionUpdate(update)
-          }
-        }
-        return
-      }
-
-      const id = message['id']
-      if (typeof id === 'number') {
-        const entry = pending.get(id)
-        if (entry !== undefined) {
-          pending.delete(id)
-          if (message['error'] !== undefined) {
-            const error = asRecord(message['error'])
-            const text =
-              typeof error?.['message'] === 'string'
-                ? error['message']
-                : 'Unknown JSON-RPC error'
-            const rpcCode =
-              typeof error?.['code'] === 'number' ? error['code'] : -32603
-            entry.reject(new AcpRequestError(rpcCode, text, error?.['data']))
-          } else {
-            entry.resolve(message['result'])
-          }
-        }
-      }
-    }
-
-    if (child.stdout !== null) {
-      const lines = createInterface({ input: child.stdout })
-      lines.on('line', (line) => {
-        const trimmed = line.trim()
-        if (trimmed === '') {
-          return
-        }
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(trimmed)
-        } catch {
-          return
-        }
-        const message = asRecord(parsed)
-        if (message !== null) {
-          handleMessage(message)
-        }
-      })
-    }
-
-    if (child.stderr !== null) {
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr = tail(stderr + chunk.toString('utf8'), 500)
-      })
-    }
-
-    child.stdin?.on('error', () => {
-      // The process may disappear mid-write; the close handler reports it.
-    })
-
-    child.on('error', (error) => {
-      fail(
-        'ACP_SPAWN_ERROR',
-        `Failed to start "${config.command}": ${error.message}`,
-      )
-      rejectAllPending(error.message)
-    })
-
-    child.on('close', (code) => {
-      if (!settled && !cancelled) {
-        fail(
-          `ACP_EXIT_${String(code)}`,
-          `ACP process exited with code ${String(code)}. ${stderr}`.trim(),
-        )
-      }
-      rejectAllHeldApprovals()
-      rejectAllPending(`ACP process exited with code ${String(code)}`)
-    })
 
     const isPreservedSessionConfigError = (error: unknown): boolean => {
       if (!(error instanceof AcpRequestError)) {
@@ -1160,7 +1406,7 @@ export class AcpDriver implements AgentDriver {
             if (modeOption.currentValue !== wantedMode) {
               try {
                 const result = asRecord(
-                  await request('session/set_config_option', {
+                  await conn.request('session/set_config_option', {
                     sessionId: activeSessionId,
                     configId: modeOption.id,
                     value: match.value,
@@ -1199,7 +1445,7 @@ export class AcpDriver implements AgentDriver {
           if (available && currentModeId !== wantedMode) {
             try {
               const result = asRecord(
-                await request('session/set_mode', {
+                await conn.request('session/set_mode', {
                   sessionId: activeSessionId,
                   modeId: wantedMode,
                 }),
@@ -1238,7 +1484,7 @@ export class AcpDriver implements AgentDriver {
           if (modelOption !== undefined) {
             if (modelOption.currentValue !== wantedModel) {
               const result = asRecord(
-                await request('session/set_config_option', {
+                await conn.request('session/set_config_option', {
                   sessionId: activeSessionId,
                   configId: modelOption.id,
                   value: wantedModel,
@@ -1256,7 +1502,7 @@ export class AcpDriver implements AgentDriver {
             sessionResult['models'] !== null
           ) {
             const result = asRecord(
-              await request('session/set_model', {
+              await conn.request('session/set_model', {
                 sessionId: activeSessionId,
                 modelId: wantedModel,
               }),
@@ -1269,7 +1515,7 @@ export class AcpDriver implements AgentDriver {
             }
           } else {
             const result = asRecord(
-              await request('session/set_config_option', {
+              await conn.request('session/set_config_option', {
                 sessionId: activeSessionId,
                 configId: 'model',
                 value: wantedModel,
@@ -1327,7 +1573,7 @@ export class AcpDriver implements AgentDriver {
         }
         try {
           const result = asRecord(
-            await request('session/set_config_option', {
+            await conn.request('session/set_config_option', {
               sessionId: activeSessionId,
               configId: effortOption.id,
               value,
@@ -1350,109 +1596,155 @@ export class AcpDriver implements AgentDriver {
           throw optionUnsupportedError(wantedEffort, 'rejected')
         }
       }
+      conn.sessionResult = sessionResult
+      conn.antigravitySession = antigravitySession
     }
+
+    const turn: ConnectionTurn = {
+      onUpdate: handleSessionUpdate,
+      onPermissionRequest: handlePermissionRequest,
+      onProcessError: (error) => {
+        fail(
+          'ACP_SPAWN_ERROR',
+          `Failed to start "${config.command}": ${error.message}`,
+        )
+      },
+      onProcessClose: (code) => {
+        if (!settled && !cancelled) {
+          fail(
+            `ACP_EXIT_${String(code)}`,
+            `ACP process exited with code ${String(code)}. ${conn.stderr}`.trim(),
+          )
+        }
+        rejectAllHeldApprovals()
+      },
+    }
+    conn.attachTurn(turn)
 
     const runProtocol = async (): Promise<void> => {
       try {
-        const initResult = asRecord(
-          await request(
-            'initialize',
-            {
-              protocolVersion: 1,
-              clientCapabilities: {},
-              clientInfo: { name: 'any-agent-to-alexa', version: '0.1.0' },
-            },
-            config.initTimeoutMs,
-          ),
-        )
-        const initAgentInfo = asRecord(initResult?.['agentInfo'])
-        if (initAgentInfo?.['name'] === 'Antigravity ACP Server') {
-          antigravitySession = true
-        }
-        const capabilities = asRecord(initResult?.['agentCapabilities'])
-        const sessionCapabilities = asRecord(
-          capabilities?.['sessionCapabilities'],
-        )
-
-        const createSession = async (): Promise<string> => {
-          const created = asRecord(
-            await request('session/new', {
-              cwd: absoluteCwd,
-              mcpServers: config.mcpServers,
-            }),
+        if (!reused) {
+          const initResult = asRecord(
+            await conn.request(
+              'initialize',
+              {
+                protocolVersion: 1,
+                clientCapabilities: {},
+                clientInfo: { name: 'any-agent-to-alexa', version: '0.1.0' },
+              },
+              config.initTimeoutMs,
+            ),
           )
-          const createdId = created?.['sessionId'] ?? created?.['session_id']
-          if (typeof createdId !== 'string' || createdId === '') {
-            throw new DriverError(
-              'ACP_SESSION_ID_MISSING',
-              'ACP session/new response did not include a sessionId',
-            )
+          const initAgentInfo = asRecord(initResult?.['agentInfo'])
+          if (initAgentInfo?.['name'] === 'Antigravity ACP Server') {
+            antigravitySession = true
           }
-          sessionResult = created
-          emitOnce({ type: 'session_bound', externalSessionId: createdId })
-          return createdId
-        }
+          const capabilities = asRecord(initResult?.['agentCapabilities'])
+          const sessionCapabilities = asRecord(
+            capabilities?.['sessionCapabilities'],
+          )
 
-        if (
-          input.externalSessionId !== undefined &&
-          hasAcpCapability(sessionCapabilities?.['resume'])
-        ) {
-          try {
-            const resumed = asRecord(
-              await request('session/resume', {
-                sessionId: input.externalSessionId,
-                cwd: absoluteCwd,
-              }),
-            )
-            sessionId = input.externalSessionId
-            sessionResult = resumed
-          } catch (error) {
-            if (!isRecoverableAcpSessionError(error)) {
-              throw error
-            }
-          }
-        } else if (
-          input.externalSessionId !== undefined &&
-          capabilities?.['loadSession'] === true
-        ) {
-          try {
-            const loaded = asRecord(
-              await request('session/load', {
-                sessionId: input.externalSessionId,
+          const createSession = async (): Promise<string> => {
+            const created = asRecord(
+              await conn.request('session/new', {
                 cwd: absoluteCwd,
                 mcpServers: config.mcpServers,
               }),
             )
-            sessionId = input.externalSessionId
-            sessionResult = loaded
-          } catch (error) {
-            // OpenCode 2.x refuses to load a session from another folder with
-            // -32602 + { sessionId, cwd }. That session is not resumable here;
-            // continue with a fresh session instead of failing the turn.
-            if (
-              !isSessionInOtherFolder(
-                error,
-                input.externalSessionId,
-                absoluteCwd,
+            const createdId = created?.['sessionId'] ?? created?.['session_id']
+            if (typeof createdId !== 'string' || createdId === '') {
+              throw new DriverError(
+                'ACP_SESSION_ID_MISSING',
+                'ACP session/new response did not include a sessionId',
               )
-            ) {
-              throw error
             }
+            sessionResult = created
+            conn.sessionResult = created
+            conn.sessionId = createdId
+            sessionGeneration = this.pool.generationForSession(createdId)
+            emitOnce({ type: 'session_bound', externalSessionId: createdId })
+            return createdId
+          }
+
+          if (
+            input.externalSessionId !== undefined &&
+            hasAcpCapability(sessionCapabilities?.['resume'])
+          ) {
+            try {
+              const resumed = asRecord(
+                await conn.request('session/resume', {
+                  sessionId: input.externalSessionId,
+                  cwd: absoluteCwd,
+                }),
+              )
+              sessionId = input.externalSessionId
+              if (sessionGeneration === undefined) {
+                sessionGeneration = this.pool.generationForSession(
+                  input.externalSessionId,
+                )
+              }
+              sessionResult = resumed
+            } catch (error) {
+              if (!isRecoverableAcpSessionError(error)) {
+                throw error
+              }
+            }
+          } else if (
+            input.externalSessionId !== undefined &&
+            capabilities?.['loadSession'] === true
+          ) {
+            try {
+              const loaded = asRecord(
+                await conn.request('session/load', {
+                  sessionId: input.externalSessionId,
+                  cwd: absoluteCwd,
+                  mcpServers: config.mcpServers,
+                }),
+              )
+              sessionId = input.externalSessionId
+              if (sessionGeneration === undefined) {
+                sessionGeneration = this.pool.generationForSession(
+                  input.externalSessionId,
+                )
+              }
+              sessionResult = loaded
+            } catch (error) {
+              // OpenCode 2.x refuses to load a session from another folder with
+              // -32602 + { sessionId, cwd }. That session is not resumable here;
+              // continue with a fresh session instead of failing the turn.
+              if (
+                !isSessionInOtherFolder(
+                  error,
+                  input.externalSessionId,
+                  absoluteCwd,
+                )
+              ) {
+                throw error
+              }
+            }
+          }
+
+          if (sessionId === undefined) {
+            sessionId = await createSession()
+          }
+
+          if (settled || cancelled || sessionId === undefined) {
+            return
+          }
+          conn.sessionId = sessionId
+
+          await applySessionConfiguration()
+
+          if (settled || cancelled) {
+            return
           }
         }
 
-        if (sessionId === undefined) {
-          sessionId = await createSession()
-        }
-
-        if (settled || cancelled || sessionId === undefined) {
-          return
-        }
-
-        await applySessionConfiguration()
-
-        if (settled || cancelled) {
-          return
+        if (sessionId === undefined || sessionId === '') {
+          throw new DriverError(
+            'ACP_SESSION_ID_MISSING',
+            'ACP session is not available for session/prompt',
+          )
         }
 
         // Open a clean turn right before the prompt: any history replayed by
@@ -1462,7 +1754,7 @@ export class AcpDriver implements AgentDriver {
         promptStarted = true
 
         const promptResult = asRecord(
-          await request('session/prompt', {
+          await conn.request('session/prompt', {
             sessionId,
             prompt: [{ type: 'text', text: input.prompt }],
           }),
@@ -1539,6 +1831,7 @@ export class AcpDriver implements AgentDriver {
               message: antigravityFailure.message,
               recoverable: antigravityFailure.recoverable,
             })
+            settled = true
           } else if (isHermesNoProvider(accumulatedText)) {
             emitOnce({
               type: 'error',
@@ -1546,19 +1839,14 @@ export class AcpDriver implements AgentDriver {
               message: HERMES_NO_PROVIDER_MESSAGE,
               recoverable: true,
             })
+            settled = true
           } else {
-            emitOnce({ type: 'completed', rawText: accumulatedText })
+            completeTurn(accumulatedText)
           }
-          settled = true
         } else {
-          emitOnce({
-            type: 'completed',
-            rawText:
-              accumulatedText !== ''
-                ? accumulatedText
-                : `Stopped: ${stopReason}`,
-          })
-          settled = true
+          completeTurn(
+            accumulatedText !== '' ? accumulatedText : `Stopped: ${stopReason}`,
+          )
         }
       } catch (error) {
         if (!settled && !cancelled) {
@@ -1621,9 +1909,32 @@ export class AcpDriver implements AgentDriver {
           }
         }
       } finally {
-        // The turn is over: close the ACP subprocess instead of leaking it.
-        if (child.exitCode === null && child.signalCode === null) {
-          void terminateChild(child).catch(() => undefined)
+        conn.detachTurn(turn)
+        turnClosed = true
+        const canRelease =
+          keepAliveMs > 0 &&
+          cleanCompletion &&
+          !cancelled &&
+          sessionId !== undefined &&
+          sessionId !== '' &&
+          conn.isAlive() &&
+          conn.pendingCount === 0 &&
+          pendingApprovals.size === 0
+        if (canRelease && sessionId !== undefined) {
+          conn.sessionId = sessionId
+          conn.sessionResult = sessionResult
+          conn.antigravitySession = antigravitySession
+          conn.setActive(false)
+          const generation =
+            sessionGeneration ?? this.pool.generationForSession(sessionId)
+          this.pool.release(
+            buildAcpPoolKey({ ...keyBase, sessionId }),
+            conn,
+            keepAliveMs,
+            generation,
+          )
+        } else {
+          await conn.terminate().catch(() => undefined)
         }
       }
     }
@@ -1632,6 +1943,9 @@ export class AcpDriver implements AgentDriver {
 
     const handle: RunHandle = {
       cancel: async (): Promise<void> => {
+        if (turnClosed) {
+          return
+        }
         if (cancelPromise !== null) {
           return cancelPromise
         }
@@ -1639,17 +1953,17 @@ export class AcpDriver implements AgentDriver {
         cancelPromise = (async () => {
           rejectAllHeldApprovals()
           if (sessionId !== undefined) {
-            write({
+            conn.write({
               jsonrpc: '2.0',
               method: 'session/cancel',
               params: { sessionId },
             })
           }
-          if (child.exitCode === null && child.signalCode === null) {
+          if (conn.isAlive()) {
             await delay(1500)
           }
-          if (child.exitCode === null && child.signalCode === null) {
-            await terminateChild(child)
+          if (conn.isAlive()) {
+            await conn.terminate()
           }
           settled = true
         })()

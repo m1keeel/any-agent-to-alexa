@@ -63,7 +63,11 @@ describe('BridgeConfigSchema', () => {
       enabled: true,
       delayMs: 1200,
       timeoutMs: 1500,
+      maxDirectives: 2,
+      minUpdateIntervalMs: 2400,
     })
+    expect(config.voice.dialogStyle).toBe('live')
+    expect(config.voice.progressDetail).toBe('smart')
     expect(config.voice.llmSummarizer).toEqual({
       enabled: false,
       baseUrl: 'https://api.openai.com/v1',
@@ -510,6 +514,12 @@ describe('Phase 3 outbound and notification config', () => {
       events: ['job.completed', 'job.failed', 'job.needs_approval'],
       includeResultText: true,
       maxSpokenChars: 300,
+      progress: {
+        enabled: false,
+        minIntervalMs: 20000,
+        onlyOnPhaseChange: true,
+        maxUpdatesPerJob: 3,
+      },
       channels: [],
     })
   })

@@ -116,6 +116,7 @@ export function createBridgeRuntime(
     options.skill ??
     createBridgeSkill(jobManager, {
       defaultLocale: config.alexa.defaultLocale,
+      dialogStyle: config.voice.dialogStyle,
       progressiveResponse: config.alexa.progressiveResponse,
     })
   const verifier =

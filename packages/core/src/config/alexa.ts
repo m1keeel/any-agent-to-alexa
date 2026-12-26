@@ -1,12 +1,17 @@
 import { z } from 'zod'
-import type { SupportedLocale } from '../contracts/index.js'
+import {
+  DEFAULT_INVOCATION_NAMES,
+  LOCALE_MANIFEST,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from '../voice/locales-manifest.js'
+import {
+  getRegisteredVoiceCatalogs,
+  resolveVoiceCatalog,
+} from '../voice/catalog.js'
 import type { BridgeConfig } from './index.js'
 
-/**
- * Strictest supported Alexa locale set. The CLI enables or disables these
- * locales but never creates new translations or arbitrary locale identifiers.
- */
-export const SUPPORTED_LOCALES = ['es-ES', 'es-MX', 'es-US', 'en-US'] as const
+export { DEFAULT_INVOCATION_NAMES, SUPPORTED_LOCALES }
 
 export const SupportedLocaleSchema = z.enum(SUPPORTED_LOCALES)
 
@@ -25,59 +30,13 @@ export const AlexaPublishingConfigSchema = z.object({
 })
 export type AlexaPublishingConfig = z.infer<typeof AlexaPublishingConfigSchema>
 
-export const DEFAULT_INVOCATION_NAMES: Readonly<
-  Record<SupportedLocale, string>
-> = {
-  'es-ES': 'mi agente',
-  'es-MX': 'mi agente',
-  'es-US': 'mi agente',
-  'en-US': 'my agent',
-}
-
 /**
- * Conservative subset of Amazon's invocation-name rules. Edge cases are
- * rejected rather than certified against every Amazon exception.
- *
- * https://developer.amazon.com/en-US/docs/alexa/custom-skills/choose-the-invocation-name-for-a-custom-skill.html
+ * Amazon platform wake words stay hardcoded in TypeScript so a community
+ * locale catalog can never weaken platform compliance checks.
  */
-const RESERVED_WORDS = new Set([
-  'alexa',
-  'amazon',
-  'echo',
-  'skill',
-  'app',
-  'aplicación',
-  'aplicacion',
-])
-
-const TWO_WORD_ARTICLE_OR_PREPOSITION = new Set([
-  'the',
-  'a',
-  'an',
-  'el',
-  'la',
-  'los',
-  'las',
-  'un',
-  'una',
-  'unos',
-  'unas',
-  'al',
-  'de',
-  'del',
-  'en',
-  'para',
-  'por',
-  'con',
-  'to',
-  'for',
-  'from',
-  'in',
-  'on',
-  'of',
-  'by',
-  'with',
-])
+export const PLATFORM_RESERVED_WORDS: ReadonlySet<string> = Object.freeze(
+  new Set(['alexa', 'amazon', 'echo', 'skill', 'app']),
+)
 
 const WORD_PATTERN = /^[\p{Ll}]+(?:'[\p{Ll}]+)?$/u
 const POSSESSIVE_PATTERN = /^[\p{Ll}]+'s$/u
@@ -91,14 +50,45 @@ function baseWord(word: string): string {
   return apostrophe === -1 ? word : word.slice(0, apostrophe)
 }
 
+interface InvocationWordSets {
+  reservedWords: Set<string>
+  articlesAndPrepositions: Set<string>
+}
+
+function invocationWordSets(locale?: string): InvocationWordSets {
+  const reservedWords = new Set<string>()
+  const articlesAndPrepositions = new Set<string>()
+  if (locale !== undefined) {
+    const catalog = resolveVoiceCatalog(locale).invocation
+    for (const word of catalog.reservedWords) {
+      reservedWords.add(normalizeInvocationName(word))
+    }
+    for (const word of catalog.articlesAndPrepositions) {
+      articlesAndPrepositions.add(normalizeInvocationName(word))
+    }
+    return { reservedWords, articlesAndPrepositions }
+  }
+  for (const catalog of getRegisteredVoiceCatalogs()) {
+    for (const word of catalog.invocation.reservedWords) {
+      reservedWords.add(normalizeInvocationName(word))
+    }
+    for (const word of catalog.invocation.articlesAndPrepositions) {
+      articlesAndPrepositions.add(normalizeInvocationName(word))
+    }
+  }
+  return { reservedWords, articlesAndPrepositions }
+}
+
 /**
- * Validates the locale-independent portion of an invocation name. The
- * locale-specific apostrophe rule lives in `validateInvocationNameForLocale`.
+ * Validates an invocation name. Without a locale it fails closed against the
+ * union of all registered catalog invocation sets; with a locale it uses only
+ * that locale's catalog so unrelated languages never false-positive.
  */
 export function validateInvocationName(
   input: string,
   ctx: z.RefinementCtx,
   path: Array<string | number> = [],
+  locale?: string,
 ): void {
   const normalized = normalizeInvocationName(input)
   if (normalized.length < 3 || normalized.length > 50) {
@@ -121,6 +111,7 @@ export function validateInvocationName(
     return
   }
 
+  const wordSets = invocationWordSets(locale)
   for (const word of words) {
     if (word === '' || !WORD_PATTERN.test(word)) {
       ctx.addIssue({
@@ -131,7 +122,12 @@ export function validateInvocationName(
       })
       return
     }
-    if (RESERVED_WORDS.has(baseWord(word))) {
+    const base = baseWord(word)
+    if (
+      PLATFORM_RESERVED_WORDS.has(base) ||
+      wordSets.reservedWords.has(base) ||
+      wordSets.reservedWords.has(word)
+    ) {
       ctx.addIssue({
         code: 'custom',
         path,
@@ -143,8 +139,10 @@ export function validateInvocationName(
   }
 
   if (words.length === 2) {
-    const banned = words.find((word) =>
-      TWO_WORD_ARTICLE_OR_PREPOSITION.has(word),
+    const banned = words.find(
+      (word) =>
+        wordSets.articlesAndPrepositions.has(word) ||
+        wordSets.articlesAndPrepositions.has(baseWord(word)),
     )
     if (banned !== undefined) {
       ctx.addIssue({
@@ -159,10 +157,11 @@ export function validateInvocationName(
 
 export function validateInvocationNameForLocale(
   value: string,
-  locale: SupportedLocale,
+  locale: string,
   ctx: z.RefinementCtx,
   path: Array<string | number> = [],
 ): void {
+  validateInvocationName(value, ctx, path, locale)
   const normalized = normalizeInvocationName(value)
   const words = normalized.split(' ')
   for (const word of words) {
@@ -203,6 +202,21 @@ export const InvocationNameSchema = z
       }),
   )
 
+function invocationNameSchemaForLocale(locale: SupportedLocale) {
+  return z
+    .string()
+    .transform((value) => normalizeInvocationName(value))
+    .pipe(
+      z
+        .string()
+        .min(3)
+        .max(50)
+        .superRefine((value, ctx) => {
+          validateInvocationNameForLocale(value, locale, ctx)
+        }),
+    )
+}
+
 export const SupportedLocaleListSchema = z
   .array(SupportedLocaleSchema)
   .min(1)
@@ -210,24 +224,21 @@ export const SupportedLocaleListSchema = z
     message: 'enabledLocales must not contain duplicates',
   })
 
+type InvocationNamesShape = Record<
+  SupportedLocale,
+  z.ZodOptional<ReturnType<typeof invocationNameSchemaForLocale>>
+>
+
 export const InvocationNamesSchema = z
-  .object({
-    'es-ES': InvocationNameSchema.optional(),
-    'es-MX': InvocationNameSchema.optional(),
-    'es-US': InvocationNameSchema.optional(),
-    'en-US': InvocationNameSchema.optional(),
-  })
+  .object(
+    Object.fromEntries(
+      LOCALE_MANIFEST.map((entry) => [
+        entry.locale,
+        invocationNameSchemaForLocale(entry.locale).optional(),
+      ]),
+    ) as InvocationNamesShape,
+  )
   .prefault({})
-  .superRefine((names, ctx) => {
-    for (const [locale, value] of Object.entries(names)) {
-      if (value === undefined) {
-        continue
-      }
-      validateInvocationNameForLocale(value, locale as SupportedLocale, ctx, [
-        locale,
-      ])
-    }
-  })
 
 export const AlexaEndpointUrlSchema = z.url().superRefine((value, ctx) => {
   let url: URL

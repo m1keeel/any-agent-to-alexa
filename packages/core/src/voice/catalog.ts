@@ -10,21 +10,67 @@ import esJson from './locales/es.json' with { type: 'json' }
 export type MessageKey = keyof typeof enJson.messages
 export type FormatterKey = keyof typeof enJson.formatter
 export type DialogKey = keyof typeof enJson.dialog
+export type RoutingKey = keyof typeof enJson.routing
+export type InvocationKey = keyof typeof enJson.invocation
+
+type FormatterValue<K extends FormatterKey> =
+  (typeof enJson.formatter)[K] extends boolean ? boolean : string
 
 export type VoiceMessagesCatalog = Record<MessageKey, string>
-export type VoiceFormatterCatalog = Record<FormatterKey, string>
+export type VoiceFormatterCatalog = {
+  [K in FormatterKey]: FormatterValue<K>
+}
+export type FormatterTextKey = {
+  [K in FormatterKey]: (typeof enJson.formatter)[K] extends boolean ? never : K
+}[FormatterKey]
 export type VoiceDialogCatalog = Record<DialogKey, string>
+
+export interface VoiceRoutingCatalog {
+  leadingNoise: string[]
+  postAgentConnectors: string[]
+  commonWords: string[]
+  targetFillers: string[]
+  singleTargetFillers: string[]
+  agentKeywords: string[]
+  workspaceKeywords: string[]
+  compoundSeparators: string[]
+}
+
+export interface VoiceInvocationCatalog {
+  reservedWords: string[]
+  articlesAndPrepositions: string[]
+}
 
 export interface VoiceLocaleCatalog {
   messages: VoiceMessagesCatalog
   formatter: VoiceFormatterCatalog
   dialog: VoiceDialogCatalog
+  routing: VoiceRoutingCatalog
+  invocation: VoiceInvocationCatalog
+}
+
+export interface PartialVoiceRoutingCatalog {
+  leadingNoise?: string[]
+  postAgentConnectors?: string[]
+  commonWords?: string[]
+  targetFillers?: string[]
+  singleTargetFillers?: string[]
+  agentKeywords?: string[]
+  workspaceKeywords?: string[]
+  compoundSeparators?: string[]
+}
+
+export interface PartialVoiceInvocationCatalog {
+  reservedWords?: string[]
+  articlesAndPrepositions?: string[]
 }
 
 export interface PartialVoiceLocaleCatalog {
   messages?: Partial<VoiceMessagesCatalog>
   formatter?: Partial<VoiceFormatterCatalog>
   dialog?: Partial<VoiceDialogCatalog>
+  routing?: PartialVoiceRoutingCatalog
+  invocation?: PartialVoiceInvocationCatalog
 }
 
 export const DEFAULT_FALLBACK_LOCALE = 'en'
@@ -38,6 +84,9 @@ const LOCALE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/
 const MESSAGE_KEYS = Object.keys(enJson.messages) as MessageKey[]
 const FORMATTER_KEYS = Object.keys(enJson.formatter) as FormatterKey[]
 const DIALOG_KEYS = Object.keys(enJson.dialog) as DialogKey[]
+const ROUTING_KEYS = Object.keys(enJson.routing) as RoutingKey[]
+
+const RAW_FORMATTER = enJson.formatter as Record<FormatterKey, unknown>
 
 type CompleteShape<K extends string> = { [P in K]: z.ZodString }
 type PartialShape<K extends string> = { [P in K]: z.ZodOptional<z.ZodString> }
@@ -54,11 +103,63 @@ function partialShape<K extends string>(keys: readonly K[]): PartialShape<K> {
   ) as PartialShape<K>
 }
 
+function formatterCompleteShape(): Record<
+  FormatterKey,
+  z.ZodString | z.ZodBoolean
+> {
+  return Object.fromEntries(
+    FORMATTER_KEYS.map((key) => [
+      key,
+      typeof RAW_FORMATTER[key] === 'boolean' ? z.boolean() : z.string().min(1),
+    ]),
+  ) as Record<FormatterKey, z.ZodString | z.ZodBoolean>
+}
+
+function formatterPartialShape(): Record<
+  FormatterKey,
+  z.ZodOptional<z.ZodString | z.ZodBoolean>
+> {
+  return Object.fromEntries(
+    FORMATTER_KEYS.map((key) => [
+      key,
+      (typeof RAW_FORMATTER[key] === 'boolean'
+        ? z.boolean()
+        : z.string().min(1)
+      ).optional(),
+    ]),
+  ) as Record<FormatterKey, z.ZodOptional<z.ZodString | z.ZodBoolean>>
+}
+
+const NonEmptyStringListSchema = z.array(z.string().trim().min(1)).min(1)
+const ReservedStringListSchema = z.array(z.string().trim().min(1))
+
+const VoiceRoutingCatalogSchema = z.strictObject(
+  Object.fromEntries(
+    ROUTING_KEYS.map((key) => [key, NonEmptyStringListSchema]),
+  ),
+) as unknown as z.ZodType<VoiceRoutingCatalog>
+
+const PartialVoiceRoutingCatalogSchema = z.strictObject(
+  Object.fromEntries(
+    ROUTING_KEYS.map((key) => [key, NonEmptyStringListSchema.optional()]),
+  ),
+) as unknown as z.ZodType<PartialVoiceRoutingCatalog>
+
+const VoiceInvocationCatalogSchema = z.strictObject({
+  reservedWords: ReservedStringListSchema,
+  articlesAndPrepositions: NonEmptyStringListSchema,
+}) as unknown as z.ZodType<VoiceInvocationCatalog>
+
+const PartialVoiceInvocationCatalogSchema = z.strictObject({
+  reservedWords: ReservedStringListSchema.optional(),
+  articlesAndPrepositions: NonEmptyStringListSchema.optional(),
+}) as unknown as z.ZodType<PartialVoiceInvocationCatalog>
+
 const PartialMessagesCatalogSchema = z.strictObject(
   partialShape(MESSAGE_KEYS),
 ) as unknown as z.ZodType<Partial<VoiceMessagesCatalog>>
 const PartialFormatterCatalogSchema = z.strictObject(
-  partialShape(FORMATTER_KEYS),
+  formatterPartialShape(),
 ) as unknown as z.ZodType<Partial<VoiceFormatterCatalog>>
 const PartialDialogCatalogSchema = z.strictObject(
   partialShape(DIALOG_KEYS),
@@ -74,11 +175,13 @@ export const VoiceLocaleCatalogSchema = z.strictObject({
     completeShape(MESSAGE_KEYS),
   ) as unknown as z.ZodType<VoiceMessagesCatalog>,
   formatter: z.strictObject(
-    completeShape(FORMATTER_KEYS),
+    formatterCompleteShape(),
   ) as unknown as z.ZodType<VoiceFormatterCatalog>,
   dialog: z.strictObject(
     completeShape(DIALOG_KEYS),
   ) as unknown as z.ZodType<VoiceDialogCatalog>,
+  routing: VoiceRoutingCatalogSchema,
+  invocation: VoiceInvocationCatalogSchema,
 }) as unknown as z.ZodType<VoiceLocaleCatalog>
 
 /**
@@ -92,9 +195,16 @@ const PartialVoiceLocaleCatalogSchema = z.strictObject({
   messages: PartialMessagesCatalogSchema.optional(),
   formatter: PartialFormatterCatalogSchema.optional(),
   dialog: PartialDialogCatalogSchema.optional(),
+  routing: PartialVoiceRoutingCatalogSchema.optional(),
+  invocation: PartialVoiceInvocationCatalogSchema.optional(),
 }) as unknown as z.ZodType<PartialVoiceLocaleCatalog>
 
 const catalogMap = new Map<string, VoiceLocaleCatalog>()
+let catalogRevision = 0
+
+export function voiceCatalogRevision(): number {
+  return catalogRevision
+}
 
 export function normalizeLocaleTag(locale: string): string {
   return locale.trim().replaceAll('_', '-').toLowerCase()
@@ -139,6 +249,10 @@ export function getRegisteredLocales(): string[] {
   return [...catalogMap.keys()]
 }
 
+export function getRegisteredVoiceCatalogs(): VoiceLocaleCatalog[] {
+  return [...catalogMap.values()]
+}
+
 /**
  * Removes a registered locale. The reference locale `"en"` can never be
  * removed because every unresolved lookup depends on it.
@@ -150,7 +264,11 @@ export function unregisterVoiceLocale(locale: string): boolean {
       `The reference voice locale "${DEFAULT_FALLBACK_LOCALE}" cannot be unregistered.`,
     )
   }
-  return catalogMap.delete(tag)
+  const deleted = catalogMap.delete(tag)
+  if (deleted) {
+    catalogRevision += 1
+  }
+  return deleted
 }
 
 function assertValidLocaleTag(tag: string): void {
@@ -174,11 +292,11 @@ function mergeBaseCatalog(tag: string): VoiceLocaleCatalog {
  * Copies only defined entries from a partial namespace over a complete one so
  * that an explicit `{ key: undefined }` never erases a base translation.
  */
-function mergeDefined<K extends string>(
-  base: Record<K, string>,
-  override: Partial<Record<K, string>> | undefined,
-): Record<K, string> {
-  const merged: Record<K, string> = { ...base }
+function mergeDefined<K extends string, V>(
+  base: Record<K, V>,
+  override: Partial<Record<K, V>> | undefined,
+): Record<K, V> {
+  const merged: Record<K, V> = { ...base }
   if (override === undefined) {
     return merged
   }
@@ -189,6 +307,71 @@ function mergeDefined<K extends string>(
     }
   }
   return merged
+}
+
+function mergeFormatter(
+  base: VoiceFormatterCatalog,
+  override: Partial<VoiceFormatterCatalog> | undefined,
+): VoiceFormatterCatalog {
+  const merged: Record<string, string | boolean> = { ...base }
+  if (override !== undefined) {
+    for (const key of Object.keys(override) as FormatterKey[]) {
+      const value = override[key]
+      if (value !== undefined) {
+        merged[key] = value
+      }
+    }
+  }
+  return merged as unknown as VoiceFormatterCatalog
+}
+
+function mergeRouting(
+  base: VoiceRoutingCatalog,
+  override: PartialVoiceRoutingCatalog | undefined,
+): VoiceRoutingCatalog {
+  return Object.fromEntries(
+    ROUTING_KEYS.map((key) => [
+      key,
+      override?.[key] !== undefined ? [...override[key]] : [...base[key]],
+    ]),
+  ) as unknown as VoiceRoutingCatalog
+}
+
+function mergeInvocation(
+  base: VoiceInvocationCatalog,
+  override: PartialVoiceInvocationCatalog | undefined,
+): VoiceInvocationCatalog {
+  return {
+    reservedWords:
+      override?.reservedWords !== undefined
+        ? [...override.reservedWords]
+        : [...base.reservedWords],
+    articlesAndPrepositions:
+      override?.articlesAndPrepositions !== undefined
+        ? [...override.articlesAndPrepositions]
+        : [...base.articlesAndPrepositions],
+  }
+}
+
+function freezeRouting(routing: VoiceRoutingCatalog): VoiceRoutingCatalog {
+  const frozen = { ...routing }
+  for (const key of ROUTING_KEYS) {
+    ;(frozen as unknown as Record<string, string[]>)[key] = Object.freeze([
+      ...routing[key],
+    ]) as unknown as string[]
+  }
+  return Object.freeze(frozen)
+}
+
+function freezeInvocation(
+  invocation: VoiceInvocationCatalog,
+): VoiceInvocationCatalog {
+  return Object.freeze({
+    reservedWords: Object.freeze([...invocation.reservedWords]),
+    articlesAndPrepositions: Object.freeze([
+      ...invocation.articlesAndPrepositions,
+    ]),
+  }) as unknown as VoiceInvocationCatalog
 }
 
 /**
@@ -209,17 +392,34 @@ export function registerVoiceLocale(
 
   const merged: VoiceLocaleCatalog = {
     messages: mergeDefined(base.messages, partial.messages),
-    formatter: mergeDefined(base.formatter, partial.formatter),
+    formatter: mergeFormatter(base.formatter, partial.formatter),
     dialog: mergeDefined(base.dialog, partial.dialog),
+    routing: mergeRouting(base.routing, partial.routing),
+    invocation: mergeInvocation(base.invocation, partial.invocation),
   }
   const complete = VoiceLocaleCatalogSchema.parse(merged)
-  const frozen: VoiceLocaleCatalog = Object.freeze({
+  const frozen = Object.freeze({
     messages: Object.freeze({ ...complete.messages }),
     formatter: Object.freeze({ ...complete.formatter }),
     dialog: Object.freeze({ ...complete.dialog }),
+    routing: freezeRouting(complete.routing),
+    invocation: freezeInvocation(complete.invocation),
   })
   catalogMap.set(tag, frozen)
+  catalogRevision += 1
   return frozen
+}
+
+export function routingCacheRevision(): number {
+  return catalogRevision
+}
+
+export function routingForLocale(locale: string): VoiceRoutingCatalog {
+  return resolveVoiceCatalog(locale).routing
+}
+
+export function invocationForLocale(locale: string): VoiceInvocationCatalog {
+  return resolveVoiceCatalog(locale).invocation
 }
 
 const BUILTIN_LOCALES: ReadonlyArray<readonly [string, VoiceLocaleCatalog]> = [

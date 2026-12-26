@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { LOCALE_MANIFEST } from '@any-agent-alexa/core'
 import {
   buildSkillPackageFiles,
   validateSkillPackageFiles,
@@ -201,6 +202,8 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
         'ResultIntent',
         'CancelIntent',
         'ConfirmPinIntent',
+        'AMAZON.YesIntent',
+        'AMAZON.NoIntent',
         'AMAZON.HelpIntent',
         'AMAZON.StopIntent',
         'AMAZON.CancelIntent',
@@ -326,5 +329,106 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       expect(intent?.slots).toBeUndefined()
       expect(intent?.samples).toHaveLength(4)
     })
+
+    it('declares Yes/No built-in intents and non-empty custom samples', () => {
+      const builtIn = new Set([
+        'AMAZON.HelpIntent',
+        'AMAZON.StopIntent',
+        'AMAZON.CancelIntent',
+        'AMAZON.FallbackIntent',
+        'AMAZON.YesIntent',
+        'AMAZON.NoIntent',
+      ])
+      for (const name of ['AMAZON.YesIntent', 'AMAZON.NoIntent']) {
+        const intent = model.intents.find((entry) => entry.name === name)
+        expect(intent?.samples).toEqual([])
+      }
+      for (const intent of model.intents) {
+        if (builtIn.has(intent.name)) {
+          continue
+        }
+        expect(
+          intent.samples?.length ?? 0,
+          `${intent.name} must have samples`,
+        ).toBeGreaterThan(0)
+      }
+    })
+
+    it('never duplicates an exact sample across intents', () => {
+      const seen = new Map<string, string>()
+      for (const intent of model.intents) {
+        for (const sample of intent.samples ?? []) {
+          expect(
+            seen.get(sample),
+            `duplicate sample "${sample}" in ${intent.name} and ${seen.get(sample) ?? ''}`,
+          ).toBeUndefined()
+          seen.set(sample, intent.name)
+        }
+      }
+    })
+
+    it('includes the Phase 2 one-shot carriers and keep-waiting phrases', () => {
+      const ask = model.intents.find((entry) => entry.name === 'AskAgentIntent')
+      const status = model.intents.find(
+        (entry) => entry.name === 'StatusIntent',
+      )
+      if (locale === 'en-US') {
+        expect(ask?.samples).toEqual(
+          expect.arrayContaining([
+            'ask {query}',
+            'tell it to {query}',
+            'can you {query}',
+            'continue {query}',
+            'run {query}',
+          ]),
+        )
+        expect(status?.samples).toEqual(
+          expect.arrayContaining([
+            'keep waiting',
+            'wait a bit',
+            'wait',
+            'check if it is done',
+          ]),
+        )
+      } else {
+        expect(ask?.samples).toEqual(
+          expect.arrayContaining([
+            'dile a {query}',
+            'pregúntale a {query}',
+            'pregunta {query}',
+            'revisa {query}',
+            'qué {query}',
+            'cómo {query}',
+            'sigue {query}',
+            'continúa {query}',
+          ]),
+        )
+        expect(status?.samples).toEqual(
+          expect.arrayContaining([
+            'sigue esperando',
+            'espera un poco más',
+            'espera',
+            'revisa si ya terminó',
+          ]),
+        )
+      }
+    })
   },
 )
+
+describe('LOCALE_MANIFEST interaction models', () => {
+  it.each(LOCALE_MANIFEST.map((entry) => entry.locale))(
+    'ships an interaction model for manifest locale %s',
+    (locale) => {
+      const raw = readJson<InteractionModel>(
+        `interactionModels/custom/${locale}.json`,
+      )
+      const names = new Set(
+        raw.interactionModel.languageModel.intents.map((intent) => intent.name),
+      )
+      expect(names.has('AskAgentIntent')).toBe(true)
+      expect(names.has('AMAZON.YesIntent')).toBe(true)
+      expect(names.has('AMAZON.NoIntent')).toBe(true)
+    },
+  )
+})

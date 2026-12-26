@@ -21,6 +21,21 @@ const ES: SpeechStrings = {
   welcome:
     'Hola, soy tu puente de agentes. Puedes decir: dile a Claude que revise los tests, o pregunta cuál es el estado.',
   welcomeReprompt: 'Di: dile a Claude que revise los tests.',
+  welcomeLiveAgent: '{agent} en línea. Te escucho.',
+  welcomeLiveNoAgent: '¿Con qué agente quieres hablar?',
+  welcomeLiveNoAgentReprompt: 'Dime con qué agente quieres hablar.',
+  liveReprompt: 'Te escucho.',
+  waitingReprompt: 'Puedes decir sigue esperando, o cancela la tarea.',
+  confirmNewSessionReprompt:
+    'Di sí para empezar una sesión nueva, o no para mantener la anterior.',
+  pendingContinuePrompt: '¿Seguimos esperando?',
+  newAgentSessionStarted: 'Listo, sesión nueva con {agent}. Te escucho.',
+  existingAgentSessionKept:
+    'Perfecto, seguimos con la sesión anterior de {agent}. Te escucho.',
+  stopWaiting:
+    'Vale, dejo la tarea en segundo plano. Pregúntame cuando quieras.',
+  yesUtterance: 'Sí',
+  noUtterance: 'No',
   askEmpty:
     'No he entendido la petición. Dime qué quieres preguntarle al agente.',
   askEmptyReprompt:
@@ -48,6 +63,21 @@ const EN: SpeechStrings = {
   welcome:
     'Hi, I am your agent bridge. You can say: tell Claude to check the tests, or ask what the status is.',
   welcomeReprompt: 'Say: tell Claude to check the tests.',
+  welcomeLiveAgent: '{agent} is on the line. Go ahead.',
+  welcomeLiveNoAgent: 'Which agent would you like to talk to?',
+  welcomeLiveNoAgentReprompt: 'Tell me which agent you would like to talk to.',
+  liveReprompt: 'Go ahead.',
+  waitingReprompt: 'You can say keep waiting, or cancel the task.',
+  confirmNewSessionReprompt:
+    'Say yes to start a new session, or no to keep the previous one.',
+  pendingContinuePrompt: 'Should I keep waiting?',
+  newAgentSessionStarted: 'Okay, new session with {agent}. Go ahead.',
+  existingAgentSessionKept:
+    'Okay, we will keep the previous {agent} session. Go ahead.',
+  stopWaiting:
+    'Okay, I will leave the task in the background. Ask me whenever you like.',
+  yesUtterance: 'Yes',
+  noUtterance: 'No',
   askEmpty: 'I did not catch the request. Tell me what to ask the agent.',
   askEmptyReprompt: 'For example: ask Claude to list the open pull requests.',
   switchEmpty: 'Tell me which agent or project to switch to.',

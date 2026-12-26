@@ -260,6 +260,34 @@ lines.on('line', async (line) => {
       finishPrompt('Resumed session')
       return
     }
+    if (text.includes('target file')) {
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-target-file',
+          title: 'Read file',
+          kind: 'read',
+          locations: [{ path: '/repo/src/app.ts' }],
+        },
+      })
+      finishPrompt('Read target file')
+      return
+    }
+    if (text.includes('target command')) {
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-target-command',
+          title: 'Run command',
+          kind: 'execute',
+          rawInput: { command: 'pnpm test --token=secret' },
+        },
+      })
+      finishPrompt('Ran target command')
+      return
+    }
 
     if (text.includes('traversal progress')) {
       notification('session/update', {

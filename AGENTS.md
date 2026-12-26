@@ -22,11 +22,16 @@ pending acknowledgement that can be followed up with status and result intents.
 
 Current scope includes the bridge daemon, eight drivers, the Alexa skill package,
 automated development-stage Alexa skill deployment through the official ASK CLI
-v2 (`aata skill`), the `aata-agents` CLI, four Alexa locales, a four-digit verbal
-PIN gate for `confirm-write`, live progress narration, Echo-first outbound
-notifications through `alexacli`, generic signed webhooks, and reverse
-`Agent → Alexa` control through `aata echo` plus the shipped `skills/aata-echo`
-Agent Skill.
+v2 (`aata skill`), the `aata-agents` CLI, four Alexa locales driven by a single
+declarative manifest and JSON voice catalogs, a live-call conversational flow
+(one-shot asks, live/guided greetings, sticky active agent, `AMAZON.YesIntent` /
+`AMAZON.NoIntent` state machine, always-on reprompt), Wait-on-Check and
+multi-step progressive responses, sanitized smart progress targets, an opt-in
+ACP keep-alive process pool, the four-digit verbal PIN gate for
+`confirm-write`, Echo-first outbound notifications (including opt-in throttled
+`job.progress`) through `alexacli`, generic signed webhooks, and reverse
+`Agent → Alexa` control through `aata echo` plus the shipped
+`skills/aata-echo` Agent Skill.
 
 Remaining later phases:
 
@@ -63,6 +68,13 @@ Do not revisit or contradict these decisions without explicit user confirmation.
    calls SMAPI unless `--deploy-skill` is explicitly passed. The manual console
    workflow remains supported as a fallback. Only the `development` stage is
    managed: no skill deletion, Store submission, or `live`-stage changes.
+7. **Locale and live-call defaults:** locale metadata lives in
+   `packages/core/src/voice/locales-manifest.json`; localized rules live in
+   `locales/*.json` literal string arrays escaped before regex compilation.
+   `voice.dialogStyle` defaults to `live`, `voice.progressDetail` defaults to
+   `smart`, and `keepAliveMs` defaults to `120000` (`0` disables pooling). All
+   new config fields are optional with safe defaults, preserving existing
+   `config.json` files.
 
 ---
 
@@ -93,26 +105,38 @@ cli ──▶ bridge-server ──▶ alexa-skill ──▶ core
 
 Layer responsibilities:
 
-- **`core`:** `AgentDriver` / `BridgeGateway` contracts, strict Zod config loading
-  (including `alexa.sslCertificateType` and optional `alexa.publishing` for the
-  ASK CLI provider), the agent workspace router with aliases and fuzzy matching,
-  Wait-with-Budget job orchestration, SQLite persistence (`jobs`, `sessions`,
-  `user_context`, `pending_approvals`, audit logs), the policy engine with the
-  4-digit PIN gate, the Level-0 / Level-1 `VoiceFormatter`, and the outbound
-  contracts, `AlexacliOutboundProvider`, Echo/webhook notification channels, and
-  `NotificationDispatcher`.
+- **`core`:** `AgentDriver` / `BridgeGateway` / `DriverRegistryPort` contracts,
+  strict Zod config loading (including `alexa.sslCertificateType`, optional
+  `alexa.publishing` for the ASK CLI provider, `voice.dialogStyle`,
+  `voice.progressDetail`, and `notifications.progress`), the locale manifest and
+  voice catalog registry (routing/invocation/formatter/messages/dialog), the
+  agent workspace router with aliases and fuzzy matching, Wait-with-Budget and
+  Wait-on-Check job orchestration, sticky active context and targeted session
+  clearing, SQLite persistence (`jobs` with `SCHEMA_V4` progress-target columns,
+  `sessions`, `user_context`, `pending_approvals`, audit logs), the policy engine
+  with the 4-digit PIN gate, progress target sanitization and smart progress
+  formatting, the Level-0 / Level-1 `VoiceFormatter`, and the outbound contracts,
+  `AlexacliOutboundProvider`, Echo/webhook notification channels, and
+  `NotificationDispatcher` (terminal events plus opt-in throttled
+  `job.progress`).
 - **`drivers`:** protocol-specific `AgentDriver` implementations that normalize
-  output into `session_bound`, `progress`, `needs_approval`, `completed`, and
-  `error` events.
-- **`alexa-skill`:** signature/timestamp verification, ASK intent handlers,
-  localized speech, Alexa Progressive Response delivery, ASK `deviceId`
-  extraction, `sslCertificateType` skill-package projection, and the
-  `AlexaSkillPublisher` contract with the `AskCliSkillPublisher` subprocess
-  provider plus deploy/status orchestrators.
+  output into `session_bound`, `progress` (with optional sanitized `target` and
+  `targetKind`), `needs_approval`, `completed`, and `error` events, extract safe
+  progress targets in `claude-code`, `codex`, `acp`, and `opencode` 1.x, and own
+  the ACP keep-alive pool and lifecycle hooks.
+- **`alexa-skill`:** signature/timestamp verification, ASK intent handlers with
+  the live-call `sessionAttributes` state machine (`confirm_new_session`,
+  `waiting_for_job`, `agent_followup`), `AMAZON.YesIntent` /
+  `AMAZON.NoIntent`, Wait-on-Check, multi-step Progressive Response delivery,
+  always-on reprompts, localized speech, ASK `deviceId` extraction,
+  `sslCertificateType` skill-package projection, and the `AlexaSkillPublisher`
+  contract with the `AskCliSkillPublisher` subprocess provider plus deploy/status
+  orchestrators.
 - **`bridge-server`:** the public `POST /alexa` and `GET /healthz` listener plus a
   separate loopback-only `/api/*` listener for status, cancellation, approvals,
-  and the last observed ASK device. The bridge runtime wires the outbound
-  provider and notification dispatcher into `JobManager`.
+  and the last observed ASK device. The bridge runtime wires `dialogStyle`, the
+  outbound provider, and the notification dispatcher into `JobManager`, and
+  invokes driver shutdown hooks on close.
 - **`cli`:** reviewed, re-runnable setup; typed config management; `start`;
   `doctor`; `aata echo`; `aata skill auth|deploy|status`; read-only Tailscale and
   Cloudflare tunnel hints; safety checks, backups, and skill-package projection.
@@ -144,9 +168,17 @@ export interface RunInput {
   timeoutMs?: number;
 }
 
+export type ProgressTargetKind = "file" | "command" | "host";
+
 export type NormalizedEvent =
   | { type: "session_bound"; externalSessionId: string }
-  | { type: "progress"; summary: string; toolName?: string }
+  | {
+      type: "progress";
+      summary: string;
+      toolName?: string;
+      target?: string;
+      targetKind?: ProgressTargetKind;
+    }
   | { type: "needs_approval"; approvalId: string; summary: string }
   | { type: "completed"; rawText: string; spokenSummary?: string }
   | { type: "error"; code: string; message: string; recoverable: boolean };
@@ -165,32 +197,67 @@ export interface AgentDriver {
     config: Record<string, unknown>,
     emit: (event: NormalizedEvent) => void
   ): Promise<RunHandle>;
+  disposeSession?(externalSessionId: string): Promise<void>;
+  shutdown?(): Promise<void>;
 }
 ```
 
 Implemented drivers:
 
-- **`acp`:** spawns any ACP-compatible binary over stdio JSON-RPC, performs
-  `initialize` + `session/new` (or `session/load`), maps updates to progress and
-  completion events, and bridges permission requests to `needs_approval`.
+- **`acp`:** spawns or reuses any ACP-compatible binary over stdio JSON-RPC,
+  performs `initialize` + `session/new` (or `session/load`) on a cold process,
+  maps updates to progress (with sanitized targets) and completion events,
+  bridges permission requests to `needs_approval`, and owns the keep-alive pool
+  (`disposeSession` / `shutdown`).
 - **`antigravity`:** delegates to the ACP driver via `agy acp` (version-gated
   >= 1.5.5), validates the ACP handshake and resume support, uses plan session
-  mode for `read-only`, and maps auth, quota, verification, model, and provider
-  errors; supports optional model, effort, sandbox, agent, and add-dir settings.
+  mode for `read-only`, forwards `keepAliveMs`, and maps auth, quota,
+  verification, model, and provider errors; supports optional model, effort,
+  sandbox, agent, and add-dir settings.
 - **`claude-code`:** uses `claude -p --output-format stream-json --verbose`, with
   `--resume` for continuations and `--permission-mode plan` for `read-only`.
 - **`codex`:** uses `codex exec --json` / `codex exec resume`, with
   `--sandbox read-only` or `workspace-write` according to policy.
 - **`hermes`:** spawns `hermes acp` (version-gated), searches common install
-  locations, normalizes tool titles, and maps unconfigured-provider errors; can
-  delegate to HTTP.
+  locations, normalizes tool titles, extracts safe command targets from
+  `<tool>: <preview>` titles, forwards `keepAliveMs`, and maps
+  unconfigured-provider errors; can delegate to HTTP.
 - **`opencode`:** detects 1.x versus 2.x. 1.x connects to `opencode serve` over
-  HTTP + SSE; 2.x delegates to the ACP driver via `opencode acp`.
+  HTTP + SSE and extracts safe targets from tool part input; 2.x delegates to the
+  ACP driver via `opencode acp` and forwards `keepAliveMs`.
 - **`http-agent`:** universal remote client supporting `webhook`, asynchronous
   `runs` (`/v1/runs` polling and cancel), and OpenAI-compatible
   `openai-chat` (`/v1/chat/completions`) modes with bearer or custom header auth.
 - **`generic-cli`:** declarative executable + argument template for arbitrary
   CLIs. It never enforces read-only by itself and must be configured accordingly.
+
+### ACP keep-alive pool invariants
+
+`packages/drivers/src/acp/pool.ts` (`AcpProcessPool`) is owned by `AcpDriver`:
+
+- A warm process is keyed by a deterministic SHA-256 fingerprint of command +
+  args, normalized `cwd`, `securityMode`, `sessionMode` / `model` / `effort` /
+  `requireMidRunPin` / `antigravityDialect`, sorted env pairs, `mcpServers`, and
+  bound `sessionId`. Different security modes or workspaces can never share a
+  process.
+- `acquire` is single-flight (atomically removes the idle entry and cancels its
+  timer). Reuse skips spawn, `initialize`, and `session/load`, sending
+  `session/prompt` directly on the existing connection.
+- Release back to the idle pool requires `keepAliveMs > 0`, clean completion
+  (`completed` emitted, no error/cancel), a non-empty session id, a live child
+  with writable stdin, and no pending RPCs or approvals. Otherwise the child is
+  terminated immediately.
+- Idle capacity defaults to 4 with LRU eviction, per-entry TTL timers
+  (`timer.unref?.()`), and idle `exit`/`error` cleanup. `disposeSession` removes
+  matching pooled processes and bumps a per-session invalidation generation so
+  an in-flight turn started beforehand terminates on completion instead of
+  re-pooling; `shutdown` marks the pool closed, terminates all idle children,
+  and forces any late release to terminate immediately.
+- `JobManager` calls `registry.disposeSession(...)` on `newConversation`,
+  `clearAgentSession`, `startConversation` resets, and lazy session TTL expiry,
+  and calls `registry.shutdown?.()` from `JobManager.shutdown()`; the bridge
+  server close path also invokes shutdown hooks. `keepAliveMs: 0` disables
+  pooling entirely.
 
 Outbound delivery uses a separate, equally strict pair of contracts in
 `packages/core/src/outbound/`:
@@ -213,9 +280,14 @@ export interface NotificationChannel {
 ```
 
 `AlexacliOutboundProvider` is the only bundled provider and always spawns
-`alexacli` with an explicit argument array and `shell: false`. Notifications
-fire only for asynchronous jobs that exceeded `syncBudgetMs`, are delivered
-fire-and-forget, and are audited with the `notification.dispatch` action.
+`alexacli` with an explicit argument array and `shell: false`. Terminal
+notifications fire only for asynchronous jobs that exceeded `syncBudgetMs` and
+are delivered fire-and-forget, audited with the `notification.dispatch` action.
+`job.progress` is not in the default `notifications.events`; when explicitly
+opted in via `notifications.progress.enabled` and event subscription it is
+throttled by `minIntervalMs`, `onlyOnPhaseChange`, and `maxUpdatesPerJob`, and
+suppressed while the user is actively polling by voice (unless detached with
+`No`).
 
 Skill publishing uses a separate subprocess-provider contract in
 `packages/alexa-skill/src/publisher/`. `AskCliSkillPublisher` invokes
@@ -243,6 +315,23 @@ them to make an integration work.
 - **Execution policy:** enforce `read-only`, `confirm-write`, and `auto` per
   `(agent, workspace)`. `confirm-write` uses a strict 4-digit verbal PIN, stored
   only as a salted `scrypt` hash, with approval TTL and per-user lockout.
+  `AMAZON.YesIntent` / `AMAZON.NoIntent` during `agent_followup` forward the
+  utterance through `gateway.ask()` and the normal policy pipeline; they must
+  never resolve a `needs_approval` record or bypass pre-flight/mid-run PIN gates.
+- **Progress target sanitization:** `sanitizeProgressTarget` is fail-closed for
+  `file`, `command`, and `host` targets. Never speak or persist full paths, CLI
+  flags, arguments, env vars, credentials, URL queries, or sensitive filenames
+  (`.env*`, keys, `id_rsa*`/`id_ed25519*`, tokens, secrets, credentials,
+  passwords); job progress columns store only sanitized targets.
+- **Locale catalogs stay literal and platform words immutable:** locale JSON
+  contains plain literal string arrays only; router matchers escape literals
+  before regex compilation and cache safely. `PLATFORM_RESERVED_WORDS`
+  (`alexa`, `amazon`, `echo`, `skill`, `app`) stays hardcoded and fail-closed so a
+  locale catalog cannot weaken Amazon compliance checks.
+- **ACP pool isolation and cleanup:** pooled ACP children are security-isolated
+  by the composite key above and must terminate on TTL expiry, errors,
+  cancellation, session disposal, LRU eviction, and shutdown with no leaked
+  processes or timers.
 - **Read-only is per driver:** `claude-code` uses its plan permission mode, `acp`
   fails closed on write/execute tool calls, `antigravity` inherits the ACP guard
   with plan session mode, `opencode` 1.x rejects permission requests and 2.x

@@ -161,6 +161,8 @@ describe('CodexDriver', () => {
       type: 'progress',
       toolName: 'bash',
       summary: 'Running npm test',
+      target: 'npm test',
+      targetKind: 'command',
     })
     expect(
       events
@@ -169,6 +171,11 @@ describe('CodexDriver', () => {
           event.type === 'progress' ? event.toolName : undefined,
         ),
     ).toContain('edit')
+    expect(
+      events.find(
+        (event) => event.type === 'progress' && event.toolName === 'edit',
+      ),
+    ).toMatchObject({ target: 'app.ts', targetKind: 'file' })
     expect(events.find((event) => event.type === 'completed')).toEqual({
       type: 'completed',
       rawText: '**All tests pass.**',

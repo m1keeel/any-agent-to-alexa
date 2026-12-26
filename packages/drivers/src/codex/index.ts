@@ -3,10 +3,12 @@ import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import {
   DriverError,
+  sanitizeProgressTarget,
   type AgentCapabilities,
   type AgentDriver,
   type HealthcheckResult,
   type NormalizedEvent,
+  type ProgressTargetKind,
   type RunHandle,
   type RunInput,
 } from '@any-agent-alexa/core'
@@ -43,6 +45,52 @@ function asRecord(value: unknown): JsonRecord | null {
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+function sanitizedTarget(
+  kind: ProgressTargetKind,
+  value: unknown,
+): { target?: string; targetKind?: ProgressTargetKind } {
+  if (typeof value !== 'string' || value.trim() === '') {
+    return {}
+  }
+  const target = sanitizeProgressTarget(kind, value)
+  return target === undefined ? {} : { target, targetKind: kind }
+}
+
+function firstFileChangeTarget(item: JsonRecord): {
+  target?: string
+  targetKind?: ProgressTargetKind
+} {
+  const direct = item['path'] ?? item['file_path'] ?? item['filePath']
+  const directTarget = sanitizedTarget('file', direct)
+  if (directTarget.target !== undefined) {
+    return directTarget
+  }
+  if (Array.isArray(item['paths'])) {
+    for (const candidate of item['paths']) {
+      const result = sanitizedTarget('file', candidate)
+      if (result.target !== undefined) {
+        return result
+      }
+    }
+  }
+  if (Array.isArray(item['changes'])) {
+    for (const change of item['changes']) {
+      const record = asRecord(change)
+      if (record === null) {
+        continue
+      }
+      const result = sanitizedTarget(
+        'file',
+        record['path'] ?? record['file_path'] ?? record['file'],
+      )
+      if (result.target !== undefined) {
+        return result
+      }
+    }
+  }
+  return {}
 }
 
 function textFromContent(content: unknown): string {
@@ -256,6 +304,7 @@ export class CodexDriver implements AgentDriver {
       const itemType = asString(item['type'])
       if (itemType === 'command_execution') {
         if (eventType === 'item.started') {
+          const progressTarget = sanitizedTarget('command', item['command'])
           emitOnce({
             type: 'progress',
             toolName: 'bash',
@@ -263,6 +312,7 @@ export class CodexDriver implements AgentDriver {
               typeof item['command'] === 'string'
                 ? `Running ${item['command']}`
                 : 'Running command',
+            ...progressTarget,
           })
         }
         return
@@ -291,10 +341,12 @@ export class CodexDriver implements AgentDriver {
           eventType === 'item.updated' ||
           eventType === 'item.completed'
         ) {
+          const progressTarget = firstFileChangeTarget(item)
           emitOnce({
             type: 'progress',
             toolName: 'edit',
             summary: 'Editing files',
+            ...progressTarget,
           })
         }
         return

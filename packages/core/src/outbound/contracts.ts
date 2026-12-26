@@ -37,7 +37,7 @@ export interface AlexaOutboundProvider {
 }
 
 export type NotificationEventType =
-  'job.completed' | 'job.failed' | 'job.needs_approval'
+  'job.completed' | 'job.failed' | 'job.needs_approval' | 'job.progress'
 
 export interface NotificationEvent {
   event: NotificationEventType
@@ -85,5 +85,7 @@ export interface NotificationDeliveryResult {
 export interface NotificationChannel {
   readonly id: string
   readonly type: 'alexa-echo' | 'webhook'
+  /** Effective event subscription list, when the channel has one. */
+  readonly events?: readonly NotificationEventType[]
   send(event: NotificationEvent): Promise<NotificationDeliveryResult>
 }

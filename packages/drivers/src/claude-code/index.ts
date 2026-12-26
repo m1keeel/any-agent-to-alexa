@@ -3,10 +3,12 @@ import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import {
   DriverError,
+  sanitizeProgressTarget,
   type AgentCapabilities,
   type AgentDriver,
   type HealthcheckResult,
   type NormalizedEvent,
+  type ProgressTargetKind,
   type RunHandle,
   type RunInput,
 } from '@any-agent-alexa/core'
@@ -28,6 +30,36 @@ export const ClaudeCodeConfigSchema = z.object({
 })
 
 export type ClaudeCodeConfig = z.infer<typeof ClaudeCodeConfigSchema>
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function extractProgressTarget(input: unknown): {
+  target?: string
+  targetKind?: ProgressTargetKind
+} {
+  const record = asRecord(input)
+  if (record === null) {
+    return {}
+  }
+  const candidates: Array<[ProgressTargetKind, unknown]> = [
+    ['file', record['file_path'] ?? record['path']],
+    ['command', record['command']],
+    ['host', record['url']],
+  ]
+  for (const [targetKind, raw] of candidates) {
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      const target = sanitizeProgressTarget(targetKind, raw)
+      if (target !== undefined) {
+        return { target, targetKind }
+      }
+    }
+  }
+  return {}
+}
 
 interface ClaudeStreamEvent {
   type?: unknown
@@ -224,10 +256,12 @@ export class ClaudeCodeDriver implements AgentDriver {
               if (block['type'] === 'tool_use') {
                 const name =
                   typeof block['name'] === 'string' ? block['name'] : 'tool'
+                const progressTarget = extractProgressTarget(block['input'])
                 emitOnce({
                   type: 'progress',
                   toolName: name,
                   summary: `Using ${name}`,
+                  ...progressTarget,
                 })
               } else if (
                 block['type'] === 'text' &&

@@ -283,7 +283,23 @@ async function createOpenCodeServer(
             type: 'message.part.updated',
             properties: {
               sessionID: sessionId,
-              part: { id: 't1', type: 'tool', tool: 'bash' },
+              part: text.includes('sensitive target')
+                ? {
+                    id: 't1',
+                    type: 'tool',
+                    tool: 'read',
+                    state: { input: { file_path: '/repo/.env' } },
+                  }
+                : text.includes('command target')
+                  ? {
+                      id: 't1',
+                      type: 'tool',
+                      tool: 'bash',
+                      state: {
+                        input: { command: 'pnpm test --token=secret' },
+                      },
+                    }
+                  : { id: 't1', type: 'tool', tool: 'bash' },
             },
           })
         }, 10)
@@ -399,6 +415,48 @@ describe('OpenCodeDriver', () => {
     expect(prompt?.sessionId).toBe('oc-session')
     expect(prompt?.authorization).toBe('Bearer secret-token')
     expect(prompt?.body['parts']).toEqual([{ type: 'text', text: 'hello' }])
+  })
+
+  it('extracts sanitized SSE tool progress targets and redacts sensitive files', async () => {
+    const commandServer = await createOpenCodeServer()
+    servers.push(commandServer)
+    const commandDriver = httpDriver()
+    const command = await collect(
+      commandDriver,
+      commandServer.baseUrl,
+      input({ prompt: 'command target' }),
+    )
+    await waitFor(() => command.events.some(settled))
+    const commandProgress = command.events.find(
+      (event) => event.type === 'progress',
+    )
+    expect(commandProgress).toMatchObject({
+      type: 'progress',
+      toolName: 'bash',
+      target: 'pnpm test',
+      targetKind: 'command',
+    })
+    expect(JSON.stringify(command.events)).not.toContain('secret')
+
+    const sensitiveServer = await createOpenCodeServer()
+    servers.push(sensitiveServer)
+    const sensitiveDriver = httpDriver()
+    const sensitive = await collect(
+      sensitiveDriver,
+      sensitiveServer.baseUrl,
+      input({ prompt: 'sensitive target' }),
+    )
+    await waitFor(() => sensitive.events.some(settled))
+    const sensitiveProgress = sensitive.events.find(
+      (event) => event.type === 'progress',
+    )
+    expect(sensitiveProgress).toMatchObject({
+      type: 'progress',
+      toolName: 'read',
+    })
+    expect(sensitiveProgress).not.toHaveProperty('target')
+    expect(sensitiveProgress).not.toHaveProperty('targetKind')
+    expect(JSON.stringify(sensitive.events)).not.toContain('.env')
   })
 
   it('rejects write permissions and emits needs_approval in read-only mode', async () => {

@@ -21,6 +21,7 @@ export {
 export {
   createSkillErrorHandler,
   createSkillHandlers,
+  type PendingSessionAction,
   type SkillHandlerOptions,
   type SkillProgressConfig,
 } from './handlers/index.js'

@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import {
   DriverError,
+  sanitizeProgressTarget,
   type AgentCapabilities,
   type AgentDriver,
   type HealthcheckResult,
   type NormalizedEvent,
+  type ProgressTargetKind,
   type RunHandle,
   type RunInput,
 } from '@any-agent-alexa/core'
@@ -54,6 +56,7 @@ export const OpenCodeConfigSchema = rejectLegacyPauseOnWriteKey(
      * there (and `doctor` warns when it is set).
      */
     requireMidRunPin: z.boolean().default(false),
+    keepAliveMs: z.number().int().min(0).max(600000).default(120000),
   }),
 )
 
@@ -78,6 +81,32 @@ function asString(value: unknown): string | undefined {
 
 function truncate(input: string, max = 500): string {
   return input.length <= max ? input : input.slice(input.length - max)
+}
+
+function extractToolProgressTarget(part: JsonRecord): {
+  target?: string
+  targetKind?: ProgressTargetKind
+} {
+  const state = asRecord(part['state'])
+  const input =
+    asRecord(state?.['input']) ?? asRecord(part['input']) ?? undefined
+  if (input === undefined) {
+    return {}
+  }
+  const candidates: Array<[ProgressTargetKind, unknown]> = [
+    ['file', input['file_path'] ?? input['filePath'] ?? input['path']],
+    ['command', input['command']],
+    ['host', input['url']],
+  ]
+  for (const [targetKind, raw] of candidates) {
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      const target = sanitizeProgressTarget(targetKind, raw)
+      if (target !== undefined) {
+        return { target, targetKind }
+      }
+    }
+  }
+  return {}
 }
 
 const MAX_SSE_BUFFER_CHARS = 2 * 1024 * 1024
@@ -157,6 +186,7 @@ export class OpenCodeDriver implements AgentDriver {
       env: this.acpEnv(config),
       initTimeoutMs: config.acpInitTimeoutMs,
       requireMidRunPin: config.requireMidRunPin,
+      keepAliveMs: config.keepAliveMs,
     }
   }
 
@@ -509,10 +539,12 @@ export class OpenCodeDriver implements AgentDriver {
         }
         if (partType === 'tool') {
           const toolName = asString(part['tool']) ?? 'tool'
+          const progressTarget = extractToolProgressTarget(part)
           emitOnce({
             type: 'progress',
             toolName,
             summary: `Tool: ${toolName}`,
+            ...progressTarget,
           })
         }
         return
@@ -700,6 +732,14 @@ export class OpenCodeDriver implements AgentDriver {
     }
 
     return handle
+  }
+
+  async disposeSession(externalSessionId: string): Promise<void> {
+    await this.acpDriver.disposeSession(externalSessionId)
+  }
+
+  async shutdown(): Promise<void> {
+    await this.acpDriver.shutdown()
   }
 }
 

@@ -34,6 +34,9 @@ interface GatewaySpies {
   switchContext: ReturnType<typeof vi.fn>
   getStatus: ReturnType<typeof vi.fn>
   getResult: ReturnType<typeof vi.fn>
+  waitForStatus: ReturnType<typeof vi.fn>
+  getActiveContext: ReturnType<typeof vi.fn>
+  clearAgentSession: ReturnType<typeof vi.fn>
   cancel: ReturnType<typeof vi.fn>
   confirmPin: ReturnType<typeof vi.fn>
   parseAgentPrompt: ReturnType<typeof vi.fn>
@@ -87,6 +90,19 @@ function createGateway(locale: string): GatewaySpies {
     status: 'completed',
     speechText: spanish ? 'El resultado.' : 'The result.',
   }))
+  const waitForStatus = vi.fn(async (): Promise<JobStatusResult> => ({
+    found: true,
+    jobId: 'job-1',
+    status: 'running',
+    speechText: spanish
+      ? 'Sigue trabajando. ¿Seguimos esperando?'
+      : 'Still working. Should I keep waiting?',
+  }))
+  const getActiveContext = vi.fn(async () => ({
+    agentId: 'claude',
+    agentDisplayName: 'Claude Code',
+  }))
+  const clearAgentSession = vi.fn(async () => ({ cleared: true }))
   const cancel = vi.fn(async (): Promise<JobCancelResult> => ({
     cancelled: true,
     jobId: 'job-1',
@@ -135,6 +151,9 @@ function createGateway(locale: string): GatewaySpies {
       switchContext,
       getStatus,
       getResult,
+      waitForStatus,
+      getActiveContext,
+      clearAgentSession,
       cancel,
       parseAgentPrompt,
       startConversation,
@@ -145,6 +164,9 @@ function createGateway(locale: string): GatewaySpies {
     switchContext,
     getStatus,
     getResult,
+    waitForStatus,
+    getActiveContext,
+    clearAgentSession,
     cancel,
     parseAgentPrompt,
     startConversation,
@@ -235,7 +257,7 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
 
       await skill.invoke(envelope)
 
-      expect(spies.parseAgentPrompt).toHaveBeenCalledWith(rawQuery)
+      expect(spies.parseAgentPrompt).toHaveBeenCalledWith(rawQuery, locale)
       expect(spies.ask).toHaveBeenCalledWith(
         expect.objectContaining({
           query: locale.startsWith('es')
@@ -380,6 +402,7 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
         } as JobStatusResult)
         const skill = createBridgeSkill(spies.gateway, {
           defaultLocale: locale,
+          dialogStyle: 'guided',
         })
 
         const response = await skill.invoke(fixtures['launch']!)

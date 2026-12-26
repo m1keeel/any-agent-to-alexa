@@ -4,49 +4,12 @@ import {
   normalizeSpokenTerm,
   type MatchableEntity,
 } from './matching.js'
+import {
+  routingWordSetsForLocale,
+  type RoutingWordSets,
+} from './locale-routing.js'
 
 export type { AgentHintParseResult }
-
-/** Words that may precede the agent name without being part of the prompt. */
-const LEADING_NOISE = new Set([
-  'a',
-  'al',
-  'con',
-  'para',
-  'que',
-  'to',
-  'for',
-  'the',
-])
-
-/** Linking words that may sit between the agent name and the actual request. */
-const POST_AGENT_CONNECTORS = new Set(['que', 'to', 'for'])
-
-/**
- * Common words that must never be treated as an agent through fuzzy matching.
- * An exact configured alias/displayName still wins, so a user may deliberately
- * name an agent "the" if their config says so.
- */
-const COMMON_WORDS = new Set([
-  'about',
-  'que',
-  'the',
-  'esto',
-  'eso',
-  'this',
-  'that',
-  'what',
-  'how',
-  'why',
-  'when',
-  'where',
-  'who',
-  'is',
-  'are',
-  'was',
-  'were',
-  'please',
-])
 
 const MAX_ENTITY_TOKENS = 8
 
@@ -119,15 +82,15 @@ function isExactEntityName(entities: MatchableEntity[], text: string): boolean {
   return exactOrCompactMatch(entities, text) !== null
 }
 
-function isLeadingNoise(token: string): boolean {
-  return LEADING_NOISE.has(normalized(token))
+function isLeadingNoise(token: string, sets: RoutingWordSets): boolean {
+  return sets.leadingNoise.has(normalized(token))
 }
 
 function stripLeadingSeparators(text: string): string {
   return text.replace(/^[\s,;:.!?"'“”‘’«»()[\],\-–—]+/u, '')
 }
 
-function stripPostAgentConnectors(text: string): string {
+function stripPostAgentConnectors(text: string, sets: RoutingWordSets): string {
   let rest = stripLeadingSeparators(text)
   for (;;) {
     const match = /^([\p{L}\p{N}]+)/u.exec(rest)
@@ -135,7 +98,7 @@ function stripPostAgentConnectors(text: string): string {
       break
     }
     const word = match[1]!
-    if (!POST_AGENT_CONNECTORS.has(word.toLowerCase())) {
+    if (!sets.postAgentConnectors.has(word.toLowerCase())) {
       break
     }
     rest = stripLeadingSeparators(rest.slice(word.length))
@@ -148,6 +111,7 @@ function matchAt(
   start: number,
   entities: MatchableEntity[],
   spanCounts: number[],
+  sets: RoutingWordSets,
 ): { id: string; end: number } | null {
   const available = tokens.length - start
   for (const span of spanCounts) {
@@ -172,7 +136,7 @@ function matchAt(
     // allow an exact configured alias such as an agent literally named
     // "about".
     if (
-      COMMON_WORDS.has(normalized(candidate)) &&
+      sets.commonWords.has(normalized(candidate)) &&
       !isExactEntityName(entities, candidate)
     ) {
       continue
@@ -199,25 +163,27 @@ function matchAt(
 export function extractAgentHint(
   transcript: string,
   entities: MatchableEntity[],
+  locale?: string,
 ): AgentHintParseResult {
   const original = typeof transcript === 'string' ? transcript : ''
   if (original.trim() === '' || entities.length === 0) {
     return { prompt: original }
   }
 
+  const sets = routingWordSetsForLocale(locale)
   const tokens = tokenize(original)
   const spanCounts = candidateSpanCounts(entities)
 
   let start = 0
   while (start < tokens.length) {
-    const match = matchAt(tokens, start, entities, spanCounts)
+    const match = matchAt(tokens, start, entities, spanCounts, sets)
     if (match !== null) {
       return {
         agentHint: match.id,
-        prompt: stripPostAgentConnectors(original.slice(match.end)),
+        prompt: stripPostAgentConnectors(original.slice(match.end), sets),
       }
     }
-    if (!isLeadingNoise(tokens[start]!.raw)) {
+    if (!isLeadingNoise(tokens[start]!.raw, sets)) {
       break
     }
     start += 1

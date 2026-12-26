@@ -10,9 +10,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NormalizedEvent, RunInput } from '@any-agent-alexa/core'
 import {
+  AcpDriver,
   ANTIGRAVITY_MINIMUM_VERSION,
   AntigravityConfigSchema,
   AntigravityDriver,
@@ -356,6 +357,7 @@ describe('Antigravity config and argument construction', () => {
       addDirs: [],
       acpInitTimeoutMs: 15000,
       requireMidRunPin: false,
+      keepAliveMs: 120000,
       mcpServers: [],
     })
     expect(
@@ -598,6 +600,27 @@ describe('AntigravityDriver inspect and healthcheck', () => {
     expect(events.find((event) => event.type === 'completed')).toMatchObject({
       rawText: 'Antigravity answer',
     })
+  })
+
+  it('forwards keepAliveMs to the ACP driver', async () => {
+    const spy = vi
+      .spyOn(AcpDriver.prototype, 'startRun')
+      .mockResolvedValue({ cancel: async () => undefined })
+    try {
+      const driver = new AntigravityDriver()
+      await driver.startRun(
+        input({ securityMode: 'auto' }),
+        { agyBinary: fixture, keepAliveMs: 4321 },
+        () => undefined,
+      )
+      expect(spy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ keepAliveMs: 4321 }),
+        expect.any(Function),
+      )
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('refuses to start below the version floor', async () => {
