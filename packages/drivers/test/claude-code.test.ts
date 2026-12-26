@@ -85,7 +85,12 @@ describe('ClaudeCodeDriver', () => {
       externalSessionId: 'mock-session',
     })
     const progress = events.find((event) => event.type === 'progress')
-    expect(progress).toMatchObject({ type: 'progress', toolName: 'Bash' })
+    expect(progress).toMatchObject({
+      type: 'progress',
+      toolName: 'Bash',
+      target: 'npm test',
+      targetKind: 'command',
+    })
     const completed = events.find((event) => event.type === 'completed')
     expect(completed).toEqual({ type: 'completed', rawText: 'All good.' })
   })

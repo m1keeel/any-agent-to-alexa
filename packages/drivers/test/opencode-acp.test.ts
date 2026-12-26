@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
   JobManager,
@@ -10,6 +10,7 @@ import {
   type RunInput,
 } from '@any-agent-alexa/core'
 import {
+  AcpDriver,
   OpenCodeDriver,
   parseOpenCodeVersion,
   type VersionDetectionResult,
@@ -345,6 +346,31 @@ describe('OpenCode 2.x over ACP', () => {
     expect(events.find((event) => event.type === 'completed')).toMatchObject({
       rawText: 'OpenCode 2 answer',
     })
+  })
+
+  it('forwards keepAliveMs to the ACP driver', async () => {
+    const spy = vi
+      .spyOn(AcpDriver.prototype, 'startRun')
+      .mockResolvedValue({ cancel: async () => undefined })
+    try {
+      const driver = driverFor('2.0.14')
+      await driver.startRun(
+        input(),
+        {
+          opencodeBinary: fixture,
+          acpInitTimeoutMs: 3000,
+          keepAliveMs: 4321,
+        },
+        () => undefined,
+      )
+      expect(spy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ keepAliveMs: 4321 }),
+        expect.any(Function),
+      )
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('healthchecks 2.x with an ACP initialize handshake', async () => {

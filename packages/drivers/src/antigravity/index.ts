@@ -44,6 +44,7 @@ export const AntigravityConfigSchema = rejectLegacyPauseOnWriteKey(
     env: z.record(z.string(), z.string()).optional(),
     acpInitTimeoutMs: z.number().int().positive().default(15000),
     requireMidRunPin: z.boolean().default(false),
+    keepAliveMs: z.number().int().min(0).max(600000).default(120000),
     mcpServers: z.array(AcpMcpServerSchema).default([]),
   }),
 )
@@ -280,6 +281,7 @@ export class AntigravityDriver implements AgentDriver {
         env: this.buildEnv(config),
         initTimeoutMs: config.acpInitTimeoutMs,
         requireMidRunPin: config.requireMidRunPin,
+        keepAliveMs: config.keepAliveMs,
         mcpServers: config.mcpServers,
         sessionMode: input.securityMode === 'read-only' ? 'plan' : 'default',
         antigravityDialect: true,
@@ -288,6 +290,13 @@ export class AntigravityDriver implements AgentDriver {
       },
       emit,
     )
+  }
+  async disposeSession(externalSessionId: string): Promise<void> {
+    await this.acpDriver.disposeSession(externalSessionId)
+  }
+
+  async shutdown(): Promise<void> {
+    await this.acpDriver.shutdown()
   }
 }
 

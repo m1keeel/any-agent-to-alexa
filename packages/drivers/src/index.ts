@@ -3,7 +3,19 @@ export {
   ClaudeCodeDriver,
   type ClaudeCodeConfig,
 } from './claude-code/index.js'
-export { AcpConfigSchema, AcpDriver, type AcpConfig } from './acp/index.js'
+export {
+  AcpConfigSchema,
+  AcpDriver,
+  type AcpConfig,
+  type AcpDriverOptions,
+} from './acp/index.js'
+export {
+  AcpProcessPool,
+  buildAcpPoolKey,
+  type AcpPoolKeyInput,
+  type AcpProcessPoolOptions,
+  type PoolableAcpConnection,
+} from './acp/pool.js'
 export {
   initializeAcp,
   type AcpHandshakeOptions,

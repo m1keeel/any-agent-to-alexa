@@ -81,6 +81,18 @@ export class DriverRegistry implements DriverRegistryPort {
     return [...this.drivers.keys()]
   }
 
+  async disposeSession(externalSessionId: string): Promise<void> {
+    for (const driver of this.drivers.values()) {
+      await driver.disposeSession?.(externalSessionId).catch(() => undefined)
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    for (const driver of this.drivers.values()) {
+      await driver.shutdown?.().catch(() => undefined)
+    }
+  }
+
   /**
    * Validates a driver config with its driver-specific Zod schema and returns
    * the normalized config (defaults applied). Throws `DRIVER_CONFIG_INVALID`.

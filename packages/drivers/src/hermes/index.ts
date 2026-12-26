@@ -26,6 +26,7 @@ export const HermesConfigSchema = z.object({
   env: z.record(z.string(), z.string()).optional(),
   acpInitTimeoutMs: z.number().int().positive().default(15000),
   requireMidRunPin: z.boolean().default(false),
+  keepAliveMs: z.number().int().min(0).max(600000).default(120000),
   http: z.record(z.string(), z.unknown()).optional(),
 })
 
@@ -207,9 +208,18 @@ export class HermesDriver implements AgentDriver {
         ...(config.env !== undefined ? { env: config.env } : {}),
         initTimeoutMs: config.acpInitTimeoutMs,
         requireMidRunPin: config.requireMidRunPin,
+        keepAliveMs: config.keepAliveMs,
       },
       emit,
     )
+  }
+
+  async disposeSession(externalSessionId: string): Promise<void> {
+    await this.acpDriver.disposeSession(externalSessionId)
+  }
+
+  async shutdown(): Promise<void> {
+    await this.acpDriver.shutdown()
   }
 }
 

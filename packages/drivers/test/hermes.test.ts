@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NormalizedEvent, RunInput } from '@any-agent-alexa/core'
 import {
+  AcpDriver,
   HERMES_MINIMUM_VERSION,
   HermesDriver,
   compareHermesVersions,
@@ -177,6 +178,8 @@ describe('HermesDriver ACP transport', () => {
       type: 'progress',
       toolName: 'terminal',
       summary: 'terminal: pytest -q',
+      target: 'pytest',
+      targetKind: 'command',
     })
     expect(events.find((event) => event.type === 'completed')).toEqual({
       type: 'completed',
@@ -218,6 +221,32 @@ describe('HermesDriver ACP transport', () => {
       code: 'HERMES_NO_PROVIDER',
       recoverable: true,
     })
+  })
+
+  it('forwards keepAliveMs to the ACP driver', async () => {
+    const spy = vi
+      .spyOn(AcpDriver.prototype, 'startRun')
+      .mockResolvedValue({ cancel: async () => undefined })
+    try {
+      const driver = new HermesDriver()
+      await driver.startRun(
+        input({ securityMode: 'auto' }),
+        {
+          hermesBinary: fixture,
+          transport: 'acp',
+          acpInitTimeoutMs: 3000,
+          keepAliveMs: 4321,
+        },
+        () => undefined,
+      )
+      expect(spy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ keepAliveMs: 4321 }),
+        expect.any(Function),
+      )
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('refuses to start below the version floor', async () => {
