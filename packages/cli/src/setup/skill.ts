@@ -174,6 +174,7 @@ export interface EnsureAskReadyOptions {
   runCommand?: SkillCommandRunner
   publisherFactory?: SkillPublisherFactory
   ui?: SkillUi
+  healthcheckFirst?: boolean
 }
 
 export type EnsureAskReadyResult =
@@ -346,6 +347,17 @@ export async function ensureAskReady(
     profile: options.profile,
     env,
   })
+  if (options.healthcheckFirst === true) {
+    const health = await publisher.healthcheck()
+    if (!health.ok) {
+      const detail = health.detail?.trim()
+      return {
+        ok: false,
+        code: 'ASK_NOT_INSTALLED',
+        message: `${options.binary} is not ready${detail !== undefined && detail !== '' ? `: ${detail}` : ''}. ${ASK_INSTALL_INSTRUCTIONS}`,
+      }
+    }
+  }
   return await readVendors(publisher, options)
 }
 

@@ -9,6 +9,7 @@ export {
   type InspectSkillInput,
   type RemoteInteractionModelState,
   type RemoteSkillManifestSummary,
+  type RemoteSkillSummary,
   type SkillDriftItem,
   type SkillDriftKind,
   type SkillPublisherErrorCode,

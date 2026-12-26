@@ -66,6 +66,11 @@ export async function runPairingFlow(
         candidate = received
         pending?.resolve(received)
       },
+      onRejected: (reason) => {
+        options.prompt.log.warn(
+          `Ignored an incoming POST /alexa request: ${reason}.`,
+        )
+      },
       ...(options.signatureVerifier !== undefined
         ? { signatureVerifier: options.signatureVerifier }
         : {}),

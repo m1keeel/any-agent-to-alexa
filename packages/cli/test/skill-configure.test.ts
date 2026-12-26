@@ -58,8 +58,12 @@ describe('aata skill configure', () => {
     }
     expect(payload.status).toBe('updated')
     expect(payload.changed).toBe(true)
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup pair')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} skill deploy`,
+    )
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} setup pair`,
+    )
 
     const state = loadSetupState(join(dir, 'setup.json'))
     expect(state?.stage).toBe('console_ready')
@@ -107,8 +111,12 @@ describe('aata skill configure', () => {
       mode: 'config',
       applicationId: 'amzn1.ask.skill.newid',
     })
-    expect(payload.nextSteps.join('\n')).toContain('aata skill deploy')
-    expect(payload.nextSteps.join('\n')).toContain("Restart 'aata start'")
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${configPath} skill deploy`,
+    )
+    expect(payload.nextSteps.join('\n')).toContain(
+      `Restart "aata --config ${configPath} start"`,
+    )
 
     const config = readConfig(configPath) as {
       alexa: {
@@ -196,6 +204,37 @@ describe('aata skill configure', () => {
     expect(readFileSync(join(dir, 'skill-package', 'skill.json'), 'utf8')).toBe(
       beforePackage,
     )
+  })
+
+  it('quotes custom --config paths in nextSteps without nested single quotes', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'my config', 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const capture = captureIo()
+    const code = await runSkillConfigure({
+      configPath,
+      skillId: 'amzn1.ask.skill.custompath',
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const next = payload.nextSteps.join('\n')
+    expect(next).toContain(`"aata --config '${configPath}' skill deploy"`)
+    expect(next).toContain(`"aata --config '${configPath}' setup pair"`)
+    expect(next).not.toContain("'aata --config")
   })
 
   it('supports --regenerate-package without changing configuration', async () => {

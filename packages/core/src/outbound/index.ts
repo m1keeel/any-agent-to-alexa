@@ -1,6 +1,7 @@
 export {
   AlexacliOutboundProvider,
   AlexacliProviderError,
+  sanitizeTextForAlexacli,
   type AlexacliErrorCode,
   type AlexacliProviderOptions,
 } from './alexacli-provider.js'

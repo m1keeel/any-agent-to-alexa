@@ -21,6 +21,7 @@ import {
 import {
   createCommandContext,
   emitResult,
+  formatAataCommand,
   type CommandContext,
   type CommandOptions,
 } from './common.js'
@@ -204,52 +205,63 @@ function summaryFor(
   }
 }
 
+function exposeNextStep(publicPort: number, tunnel: TunnelSuggestion): string {
+  if (tunnel.kind === 'tailscale' && tunnel.funnelActive === true) {
+    return `Tailscale Funnel is already active for port ${String(publicPort)} (${tunnel.suggestedEndpointUrl}).`
+  }
+  if (tunnel.kind === 'none' && tunnel.tailscaleInstalled === true) {
+    return `Tailscale is installed (${tunnel.tailscaleState ?? 'not running'}). Start Tailscale and run 'tailscale funnel ${String(publicPort)}', or use '${tunnel.cloudflareFallbackCommand}'.`
+  }
+  return `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`
+}
+
 function nextStepsForState(
   state: SetupOnboardingState,
   publicPort: number,
   configPath: string,
   setupStatePath: string,
   invalidPath: string | undefined,
+  tunnel: TunnelSuggestion,
 ): string[] {
   switch (state) {
     case 'unconfigured':
       return [
-        "Run 'aata setup init --agent <driver> --locale <locale> --yes --json' to create a setup draft.",
+        `Run "${formatAataCommand('setup init --agent <driver> --locale <locale> --yes --json', configPath)}" to create a setup draft.`,
       ]
     case 'local_ready':
       return [
-        "Deploy the Alexa skill with 'aata skill deploy' or configure the Skill ID with 'aata skill configure --skill-id <id>'.",
-        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
-        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
+        `Deploy the Alexa skill with "${formatAataCommand('skill deploy', configPath)}" or configure the Skill ID with "${formatAataCommand('skill configure --skill-id <id>', configPath)}".`,
+        exposeNextStep(publicPort, tunnel),
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
       ]
     case 'console_ready':
       return [
-        `Expose only port ${String(publicPort)} with 'tailscale funnel ${String(publicPort)}' or 'cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}'.`,
-        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
-        "After confirming the captured user, run 'aata setup --resume --user-id <id> --yes --json'.",
+        exposeNextStep(publicPort, tunnel),
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
+        `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}".`,
       ]
     case 'pairing':
       return [
-        "Run 'aata setup pair --timeout 180 --json' while triggering the skill from Alexa.",
-        "After confirming the captured user, run 'aata setup --resume --user-id <id> --yes --json'.",
+        `Run "${formatAataCommand('setup pair --timeout 180 --json', configPath)}" while triggering the skill from Alexa.`,
+        `After confirming the captured user, run "${formatAataCommand('setup --resume --user-id <id> --yes --json', configPath)}".`,
       ]
     case 'ready':
       return [
-        "Run 'aata doctor --json' to verify the installation.",
-        "Start the bridge with 'aata start'.",
+        `Run "${formatAataCommand('doctor --json', configPath)}" to verify the installation.`,
+        `Start the bridge with "${formatAataCommand('start', configPath)}".`,
       ]
     case 'invalid_config': {
       const target = invalidPath ?? configPath
       if (target === setupStatePath) {
         return [
           `Fix the invalid setup draft at ${target}.`,
-          "Or reset it with 'aata setup init --force --agent <driver> --locale <locale> --yes --json'.",
-          "Then re-run 'aata setup status --json' to verify the next onboarding step.",
+          `Or reset it with "${formatAataCommand('setup init --force --agent <driver> --locale <locale> --yes --json', configPath)}".`,
+          `Then re-run "${formatAataCommand('setup status --json', configPath)}" to verify the next onboarding step.`,
         ]
       }
       return [
         `Fix the invalid configuration at ${target}.`,
-        "Then re-run 'aata setup status --json' to verify the next onboarding step.",
+        `Then re-run "${formatAataCommand('setup status --json', configPath)}" to verify the next onboarding step.`,
       ]
     }
   }
@@ -285,6 +297,7 @@ export async function runSetupStatus(
       suggestedSslCertificateType: 'Wildcard',
       cloudflareFallbackCommand: `cloudflared tunnel --url http://127.0.0.1:${String(publicPort)}`,
       tailscaleFallbackCommand: `tailscale funnel ${String(publicPort)}`,
+      tailscaleInstalled: false,
     }
   }
 
@@ -324,6 +337,7 @@ export async function runSetupStatus(
     context.paths.configPath,
     context.paths.setupStatePath,
     resolved.invalidPath,
+    tunnel,
   )
   return emitResult(
     context.io,

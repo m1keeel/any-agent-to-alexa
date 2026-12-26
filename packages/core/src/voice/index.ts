@@ -6,6 +6,7 @@ export {
 export {
   classifyToolCategory,
   formatToolProgressSpeech,
+  sanitizeProgressSummary,
   sanitizeProgressTarget,
   type ProgressDetailMode,
   type ToolCategory,

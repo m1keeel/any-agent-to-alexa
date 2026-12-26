@@ -4,6 +4,7 @@ import {
   DriverError,
   JobManager,
   SqliteStore,
+  hashPin,
   message,
   type AgentDriver,
   type BridgeConfig,
@@ -227,6 +228,123 @@ describe('JobManager', () => {
     expect(second.jobId).toBe(first.jobId)
     expect(startCalls).toBe(1)
     expect(store.listJobs()).toHaveLength(1)
+  })
+
+  it('sanitizes traversal paths before storing progress and approval summaries', async () => {
+    const workspace = '/tmp/aata-onboarding-test/workspace'
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary:
+            'File ../../../../tmp/aata-onboarding-test/workspace/src/app.ts',
+          toolName: 'edit',
+        })
+        emit({
+          type: 'needs_approval',
+          approvalId: 'approval-path',
+          summary:
+            'Write ../../../../tmp/aata-onboarding-test/workspace/notas.txt.',
+        })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        input['workspaces'] = {
+          dev: {
+            path: workspace,
+            displayName: 'Dev',
+            aliases: ['dev'],
+          },
+        }
+      },
+    })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+      workspaceHint: 'dev',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+    expect(result.outcome).toBe('error')
+    expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.progressSummary).toBe('File src/app.ts')
+    expect(job?.errorMessage).toBe('Write approval denied: Write notas.txt.')
+    expect(job?.errorMessage).not.toContain('../')
+  })
+
+  it('persists sanitized approval summaries in confirm-write mode', async () => {
+    const workspace = '/tmp/aata-onboarding-test/workspace'
+    const driver: AgentDriver = {
+      ...fakeDriver(async (_input, emit) => {
+        setTimeout(() => {
+          emit({
+            type: 'needs_approval',
+            approvalId: 'approval-path',
+            summary:
+              'Write ../../../../tmp/aata-onboarding-test/workspace/notas.txt.',
+          })
+        }, 20)
+        return {
+          cancel: async () => undefined,
+          respondApproval: async () => undefined,
+        }
+      }),
+      capabilities: {
+        streaming: true,
+        resumeSession: false,
+        cancel: true,
+        readOnlyFlag: false,
+        approvalGate: true,
+      },
+    }
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+        const agents = input['agents'] as Record<
+          string,
+          Record<string, unknown>
+        >
+        agents['claude']!['securityMode'] = 'confirm-write'
+        input['workspaces'] = {
+          dev: {
+            path: workspace,
+            displayName: 'Dev',
+            aliases: ['dev'],
+          },
+        }
+      },
+    })
+
+    const ask = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+      workspaceHint: 'dev',
+    })
+    expect(ask.outcome).toBe('needs_approval')
+    expect(ask.approvalId).toBeDefined()
+
+    const confirmPromise = manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    await vi.advanceTimersByTimeAsync(20)
+    const confirmed = await confirmPromise
+    expect(confirmed.outcome).toBe('needs_approval')
+    const job = store.getJob(ask.jobId ?? '')
+    expect(job?.status).toBe('needs_approval')
+    expect(job?.progressSummary).toBe('Write notas.txt.')
+    const pending = store.listPendingApprovals({ status: 'pending' })
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.summary).toBe('Write notas.txt.')
   })
 
   it('fails closed when a read-only driver requests approval', async () => {

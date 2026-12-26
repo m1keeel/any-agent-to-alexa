@@ -1,15 +1,32 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { resolveConfigPath } from '@any-agent-alexa/core'
 import { main } from '../src/index.js'
 import { runSetupStatus } from '../src/commands/setup-status.js'
 import { runSetupInit } from '../src/commands/setup-init.js'
 import { runSetupPair } from '../src/commands/setup-pair.js'
+import { runLocalesEnable } from '../src/commands/locales.js'
+import { runInvocationSet } from '../src/commands/invocation.js'
 import { runSkillConfigure } from '../src/commands/skill.js'
 import { runSecurityUsersAdd } from '../src/commands/security.js'
 import { runSetup } from '../src/commands/setup.js'
+import {
+  formatAataCommand,
+  isDefaultConfigPath,
+  shellQuoteIfNeeded,
+} from '../src/commands/common.js'
+import { finalStartInstructions } from '../src/setup/next-steps.js'
 import type { TunnelSuggestion } from '../src/setup/tunnel.js'
 import {
   loadSetupState,
@@ -90,6 +107,23 @@ async function runMainJson(args: string[]): Promise<{
     errSpy.mockRestore()
   }
 }
+
+describe('onboarding command formatting', () => {
+  it('omits --config for the default path and quotes custom paths', () => {
+    expect(isDefaultConfigPath(resolveConfigPath())).toBe(true)
+    expect(formatAataCommand('start')).toBe('aata start')
+    expect(formatAataCommand('start', resolveConfigPath())).toBe('aata start')
+    expect(
+      formatAataCommand('setup status --json', '/tmp/custom/config.json'),
+    ).toBe('aata --config /tmp/custom/config.json setup status --json')
+    expect(formatAataCommand('start', '/tmp/custom dir/config.json')).toBe(
+      "aata --config '/tmp/custom dir/config.json' start",
+    )
+    expect(shellQuoteIfNeeded("/tmp/it's/config.json")).toBe(
+      "'/tmp/it'\\''s/config.json'",
+    )
+  })
+})
 
 describe('aata setup status', () => {
   it('reports unconfigured state with detected agents, tunnel, and tools', async () => {
@@ -181,7 +215,9 @@ describe('aata setup status', () => {
       echoEnabled: false,
       skillPackageExists: false,
     })
-    expect(readyPayload.nextSteps.join('\n')).toContain('aata doctor')
+    const readyNext = readyPayload.nextSteps.join('\n')
+    expect(readyNext).toContain(`aata --config ${readyConfig} doctor --json`)
+    expect(readyNext).toContain(`aata --config ${readyConfig} start`)
 
     const draftDir = tempDir()
     const draftConfig = join(draftDir, 'config.json')
@@ -217,7 +253,14 @@ describe('aata setup status', () => {
       allowedUserCount: 0,
       skillPackageExists: true,
     })
-    expect(localPayload.nextSteps.join('\n')).toContain('skill deploy')
+    const localNext = localPayload.nextSteps.join('\n')
+    expect(localNext).toContain(`aata --config ${draftConfig} skill deploy`)
+    expect(localNext).toContain(
+      `aata --config ${draftConfig} skill configure --skill-id <id>`,
+    )
+    expect(localNext).toContain(
+      `aata --config ${draftConfig} setup pair --timeout 180 --json`,
+    )
 
     expect(
       await runSkillConfigure({
@@ -242,7 +285,109 @@ describe('aata setup status', () => {
     }
     expect(consolePayload.data.state).toBe('console_ready')
     expect(consolePayload.data.summary.hasApplicationId).toBe(true)
-    expect(consolePayload.nextSteps.join('\n')).toContain('aata setup pair')
+    const consoleNext = consolePayload.nextSteps.join('\n')
+    expect(consoleNext).toContain(
+      `aata --config ${draftConfig} setup pair --timeout 180 --json`,
+    )
+    expect(consoleNext).toContain(
+      `aata --config ${draftConfig} setup --resume --user-id <id> --yes --json`,
+    )
+  })
+
+  it('suppresses the expose hint when Funnel is active and explains stopped Tailscale', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const activeCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, activeCapture.io, {
+          detectTunnel: async () => ({
+            ...tunnelSuggestion,
+            suggestedEndpointUrl: 'https://host.ts.net/alexa',
+            funnelActive: true,
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const activePayload = parseJson(activeCapture.out) as {
+      data: { state: string }
+      nextSteps: string[]
+    }
+    expect(activePayload.data.state).toBe('local_ready')
+    const activeNext = activePayload.nextSteps.join('\n')
+    expect(activeNext).toContain('Tailscale Funnel is already active')
+    expect(activeNext).not.toContain('tailscale funnel')
+    expect(activeNext).not.toContain('cloudflared')
+
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.console',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const consoleCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, consoleCapture.io, {
+          detectTunnel: async () => ({
+            ...tunnelSuggestion,
+            suggestedEndpointUrl: 'https://host.ts.net/alexa',
+            funnelActive: true,
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const consolePayload = parseJson(consoleCapture.out) as {
+      data: { state: string }
+      nextSteps: string[]
+    }
+    expect(consolePayload.data.state).toBe('console_ready')
+    const consoleNext = consolePayload.nextSteps.join('\n')
+    expect(consoleNext).toContain('Tailscale Funnel is already active')
+    expect(consoleNext).not.toContain('tailscale funnel')
+    expect(consoleNext).not.toContain('cloudflared')
+
+    const stoppedCapture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(configPath, stoppedCapture.io, {
+          detectTunnel: async () => ({
+            kind: 'none',
+            suggestedSslCertificateType: 'Wildcard',
+            cloudflareFallbackCommand:
+              'cloudflared tunnel --url http://127.0.0.1:3456',
+            tailscaleFallbackCommand: 'tailscale funnel 3456',
+            tailscaleInstalled: true,
+            tailscaleState: 'Stopped',
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const stoppedPayload = parseJson(stoppedCapture.out) as {
+      nextSteps: string[]
+    }
+    const stoppedNext = stoppedPayload.nextSteps.join('\n')
+    expect(stoppedNext).toContain('Tailscale is installed (Stopped)')
+    expect(stoppedNext).toContain('tailscale funnel 3456')
+    expect(stoppedNext).toContain(
+      'cloudflared tunnel --url http://127.0.0.1:3456',
+    )
   })
 
   it('reports invalid_config with exit code 0 and an error summary', async () => {
@@ -304,8 +449,13 @@ describe('aata setup status', () => {
       nextSteps: string[]
     }
     expect(payload.data.state).toBe('pairing')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup pair')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    const pairingNext = payload.nextSteps.join('\n')
+    expect(pairingNext).toContain(
+      `aata --config ${configPath} setup pair --timeout 180 --json`,
+    )
+    expect(pairingNext).toContain(
+      `aata --config ${configPath} setup --resume --user-id <id> --yes --json`,
+    )
   })
 
   it('points invalid setup.json guidance at setup.json and suggests --force', async () => {
@@ -325,9 +475,15 @@ describe('aata setup status', () => {
     expect(malformed.data.state).toBe('invalid_config')
     expect(malformed.data.error.code).toBe('SETUP_STATE_INVALID')
     const malformedNext = malformed.nextSteps.join('\n')
-    expect(malformedNext).toContain(setupPath)
-    expect(malformedNext).not.toContain(configPath)
-    expect(malformedNext).toContain('aata setup init --force')
+    expect(malformedNext).toContain(
+      `Fix the invalid setup draft at ${setupPath}.`,
+    )
+    expect(malformedNext).not.toContain(
+      `Fix the invalid configuration at ${configPath}.`,
+    )
+    expect(malformedNext).toContain(
+      `aata --config ${configPath} setup init --force --agent <driver> --locale <locale> --yes --json`,
+    )
 
     writeFileSync(
       setupPath,
@@ -359,8 +515,13 @@ describe('aata setup status', () => {
     }
     expect(invalid.data.state).toBe('invalid_config')
     expect(invalid.data.error.code).toBe('CONFIG_VALIDATION_FAILED')
-    expect(invalid.nextSteps.join('\n')).toContain(setupPath)
-    expect(invalid.nextSteps.join('\n')).toContain('aata setup init --force')
+    const invalidNext = invalid.nextSteps.join('\n')
+    expect(invalidNext).toContain(
+      `Fix the invalid setup draft at ${setupPath}.`,
+    )
+    expect(invalidNext).toContain(
+      `aata --config ${configPath} setup init --force --agent <driver> --locale <locale> --yes --json`,
+    )
   })
 })
 
@@ -508,6 +669,84 @@ describe('aata setup init', () => {
     expect(existsSync(join(dir, 'skill-package', 'skill.json'))).toBe(true)
   })
 
+  it('propagates quoted --config paths in onboarding nextSteps', async () => {
+    const parent = tempDir()
+    const configPath = join(parent, 'my config', 'config.json')
+    const capture = captureIo()
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).toContain(`aata --config '${configPath}' skill deploy`)
+    expect(nextSteps).toContain(`"aata --config '${configPath}' skill deploy"`)
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' skill configure --endpoint-url <url> --ssl-cert <type>`,
+    )
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' setup pair --timeout 180 --json`,
+    )
+    expect(nextSteps).toContain(
+      `aata --config '${configPath}' setup --resume --user-id <id> --yes --json`,
+    )
+    expect(nextSteps).not.toContain("'aata --config")
+  })
+
+  it('propagates custom config paths with double-quoted hints into locale and invocation reminders', async () => {
+    const dir = tempDir()
+    const spacedDir = join(dir, 'my config')
+    mkdirSync(spacedDir, { recursive: true })
+    const configPath = writeCliConfig(spacedDir)
+    const localeCapture = captureIo()
+    expect(
+      await runLocalesEnable('es-ES', {
+        configPath,
+        yes: true,
+        json: true,
+        io: localeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const localeNext = (
+      parseJson(localeCapture.out) as { nextSteps: string[] }
+    ).nextSteps.join('\n')
+    expect(localeNext).toContain(`"aata --config '${configPath}' skill deploy"`)
+    expect(localeNext).toContain(
+      `Restart "aata --config '${configPath}' start"`,
+    )
+    expect(localeNext).not.toContain("'aata --config")
+
+    const invocationCapture = captureIo()
+    expect(
+      await runInvocationSet(['mi', 'agente'], {
+        configPath,
+        locale: 'es-ES',
+        yes: true,
+        json: true,
+        io: invocationCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const invocationNext = (
+      parseJson(invocationCapture.out) as { nextSteps: string[] }
+    ).nextSteps.join('\n')
+    expect(invocationNext).toContain(
+      `"aata --config '${configPath}' skill deploy"`,
+    )
+    expect(invocationNext).toContain(
+      `Restart "aata --config '${configPath}' start"`,
+    )
+    expect(invocationNext).not.toContain("'aata --config")
+  })
+
   it('supports --dry-run and non-interactive confirmation', async () => {
     const dryDir = tempDir()
     const dryConfig = join(dryDir, 'config.json')
@@ -653,8 +892,12 @@ describe('aata setup pair', () => {
       userId: 'amzn1.ask.account.paired',
       deviceId: 'amzn1.ask.device.paired',
     })
-    expect(payload.nextSteps.join('\n')).toContain(
-      'aata setup --resume --user-id amzn1.ask.account.paired --yes',
+    const pairedNext = payload.nextSteps.join('\n')
+    expect(pairedNext).toContain(
+      `aata --config ${configPath} setup --resume --user-id amzn1.ask.account.paired --yes --json`,
+    )
+    expect(pairedNext).toContain(
+      `aata --config ${configPath} echo bind --ask-device-id amzn1.ask.device.paired --device "<name>" --yes --json`,
     )
     expect(capture.err.join('\n')).toContain(
       `Pairing listener ready on http://127.0.0.1:${String(port)}/alexa`,
@@ -663,6 +906,100 @@ describe('aata setup pair', () => {
     expect(capture.out.join('\n')).not.toContain('Pairing listener ready')
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
     expect(existsSync(configPath)).toBe(false)
+  })
+
+  it('logs sanitized rejection diagnostics to stderr while keeping stdout JSON clean', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const port = await freePort()
+    const capture = captureIo()
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const runPromise = runSetupPair({
+      configPath,
+      applicationId: 'amzn1.ask.skill.test',
+      port,
+      timeoutMs: 5000,
+      onListening: listening,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      signatureVerifier: {
+        verify: async (_body, headers) => {
+          if (headers['signature'] === 'secret-bad-signature') {
+            throw new Error('bad signature secret-bad-signature')
+          }
+        },
+      },
+      timestampVerifier: { verify: async () => undefined },
+    })
+    await ready
+    const badSignature = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://secret.example/cert.pem',
+        signature: 'secret-bad-signature',
+      },
+      body: JSON.stringify({ secret: 'top-secret-body' }),
+    })
+    expect(badSignature.status).toBe(403)
+    expect(await badSignature.json()).toEqual({ error: 'pairing_required' })
+
+    const mismatch = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify({
+        ...envelopeFor(
+          'amzn1.ask.account.secret-other',
+          'amzn1.ask.device.secret-other',
+          'amzn1.ask.skill.secret-other',
+        ),
+        secret: 'top-secret-body',
+      }),
+    })
+    expect(mismatch.status).toBe(403)
+    expect(await mismatch.json()).toEqual({ error: 'pairing_required' })
+
+    const paired = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify(
+        envelopeFor('amzn1.ask.account.paired', 'amzn1.ask.device.paired'),
+      ),
+    })
+    expect(paired.status).toBe(403)
+    expect(await runPromise).toBe(0)
+
+    const err = capture.err.join('\n')
+    expect(err).toContain(
+      'Pairing listener ignored a POST /alexa request: Invalid Alexa request signature.',
+    )
+    expect(err).toContain(
+      'Pairing listener ignored a POST /alexa request: applicationId mismatch.',
+    )
+    expect(err).not.toContain('secret-bad-signature')
+    expect(err).not.toContain('secret.example')
+    expect(err).not.toContain('secret-other')
+    expect(err).not.toContain('top-secret-body')
+    expect(capture.out.join('\n')).not.toContain('Pairing listener ignored')
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'ready',
+      data: {
+        applicationId: 'amzn1.ask.skill.test',
+        userId: 'amzn1.ask.account.paired',
+      },
+    })
   })
 
   it('uses setup.json applicationId and suggests security users add for config.json', async () => {
@@ -727,7 +1064,9 @@ describe('aata setup pair', () => {
       data: { applicationId: string }
     }
     expect(payload.data.applicationId).toBe('amzn1.ask.skill.frommstate')
-    expect(payload.nextSteps.join('\n')).toContain('aata setup --resume')
+    expect(payload.nextSteps.join('\n')).toContain(
+      `aata --config ${draftConfig} setup --resume --user-id amzn1.ask.account.frommstate --yes --json`,
+    )
 
     const configDir = tempDir()
     const configPath = writeCliConfig(configDir)
@@ -763,8 +1102,12 @@ describe('aata setup pair', () => {
     const configPayload = parseJson(configCapture.out) as {
       nextSteps: string[]
     }
-    expect(configPayload.nextSteps.join('\n')).toContain(
-      'aata security users add amzn1.ask.account.config --yes',
+    const configNext = configPayload.nextSteps.join('\n')
+    expect(configNext).toContain(
+      `aata --config ${configPath} security users add amzn1.ask.account.config --yes`,
+    )
+    expect(configNext).toContain(
+      `aata --config ${configPath} echo bind --ask-device-id amzn1.ask.device.config --device "<name>" --yes --json`,
     )
   })
 
@@ -853,8 +1196,12 @@ describe('aata setup pair', () => {
         nextSteps?: string[]
       }
       expect(payload.error.code).toBe('PAIRING_PORT_IN_USE')
-      expect(payload.error.message).toContain('aata start')
-      expect(payload.nextSteps?.join('\n')).toContain('aata start')
+      expect(payload.error.message).toContain(
+        `aata --config ${configPath} start`,
+      )
+      const busyNext = payload.nextSteps?.join('\n') ?? ''
+      expect(busyNext).toContain(`aata --config ${configPath} start`)
+      expect(busyNext).toContain(`aata --config ${configPath} setup pair`)
     } finally {
       await new Promise<void>((resolve) => blocking.close(() => resolve()))
     }
@@ -1207,5 +1554,284 @@ describe('setup --resume non-interactive handoff', () => {
     expect(config.alexa.applicationId).toBe('amzn1.ask.skill.both')
     expect(config.alexa.allowedUserIds).toEqual(['amzn1.ask.account.both'])
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+  })
+})
+
+describe('finalStartInstructions amazonMode', () => {
+  const settings = {
+    enabledLocales: ['en-US' as const],
+    defaultLocale: 'en-US' as const,
+    invocationNames: { 'en-US': 'my agent' },
+    endpointUrl: 'https://voice.example.test/alexa',
+  }
+
+  it('defaults to the manual console instructions', () => {
+    const lines = finalStartInstructions(settings, 3456).join('\n')
+    expect(lines).toContain(
+      '4. In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(lines).toContain(
+      '5. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(lines).toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
+    expect(lines).not.toContain('aata skill deploy')
+  })
+
+  it('omits manual console steps in deploy mode and formats the config path', () => {
+    const lines = finalStartInstructions(settings, 3456, {
+      amazonMode: 'deploy',
+      configPath: '/tmp/custom dir/config.json',
+    }).join('\n')
+    expect(lines).not.toContain('In Alexa Developer Console, open Test')
+    expect(lines).toContain(
+      '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(lines).not.toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
+    expect(lines).toContain(
+      `If the model or endpoint changes later, run "aata --config '/tmp/custom dir/config.json' skill deploy" before testing.`,
+    )
+  })
+
+  it('omits --config for the deploy skill command at the default path', () => {
+    const lines = finalStartInstructions(settings, 3456, {
+      amazonMode: 'deploy',
+      configPath: resolveConfigPath(),
+    }).join('\n')
+    expect(lines).toContain('run "aata skill deploy" before testing.')
+  })
+})
+
+describe('setup --resume amazonMode', () => {
+  it('uses deploy nextSteps when the draft has ask-cli publishing configured', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.deployed-draft',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state).not.toBeNull()
+    const alexa = state!.draft['alexa'] as Record<string, unknown>
+    alexa['publishing'] = { profile: 'default' }
+    writeFileSync(join(dir, 'setup.json'), serializeSetupState(state!))
+
+    const capture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        userId: ['amzn1.ask.account.deployed-draft'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).not.toContain(
+      'In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(nextSteps).toContain(
+      '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+    )
+    expect(nextSteps).toContain(
+      `run "aata --config ${configPath} skill deploy" before testing.`,
+    )
+  })
+
+  it('keeps manual console steps when no publishing config exists', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(
+      await runSkillConfigure({
+        configPath,
+        skillId: 'amzn1.ask.skill.manual-draft',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const capture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        userId: ['amzn1.ask.account.manual-draft'],
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    const nextSteps = payload.nextSteps.join('\n')
+    expect(nextSteps).toContain(
+      '4. In Alexa Developer Console, open Test and select Development.',
+    )
+    expect(nextSteps).toContain(
+      'If the model or endpoint changed, save/build the model again before testing.',
+    )
+  })
+})
+
+describe('draft skill-package backup cleanup', () => {
+  function packageBackupDirectories(dir: string): string[] {
+    return readdirSync(dir).filter((entry) => {
+      if (!entry.startsWith('skill-package.backup-')) {
+        return false
+      }
+      return lstatSync(join(dir, entry)).isDirectory()
+    })
+  }
+
+  it('leaves no draft skill-package backups through composable onboarding', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+
+    expect(
+      await runLocalesEnable('es-ES', {
+        configPath,
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+
+    expect(
+      await runInvocationSet(['mi', 'agente'], {
+        configPath,
+        locale: 'es-ES',
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    expect(
+      readdirSync(dir).some((entry) => entry.startsWith('setup.json.backup-')),
+    ).toBe(true)
+
+    const resumeCapture = captureIo()
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        applicationId: 'amzn1.ask.skill.composable',
+        userId: ['amzn1.ask.account.composable'],
+        yes: true,
+        json: true,
+        io: resumeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(resumeCapture.out)).toMatchObject({ status: 'ready' })
+    expect(existsSync(configPath)).toBe(true)
+    expect(existsSync(join(dir, 'setup.json'))).toBe(false)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    expect(
+      readdirSync(dir).filter((entry) =>
+        entry.startsWith('setup.json.backup-'),
+      ),
+    ).toEqual([])
+  })
+
+  it('cleans leftover package backups on initial finalization without following symlinks', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const staleBackup = join(dir, 'skill-package.backup-stale')
+    mkdirSync(staleBackup, { recursive: true })
+    writeFileSync(join(staleBackup, 'skill.json'), '{}')
+    const externalDir = tempDir()
+    const externalMarker = join(externalDir, 'keep.txt')
+    writeFileSync(externalMarker, 'keep')
+    let linked = false
+    try {
+      symlinkSync(externalDir, join(dir, 'skill-package.backup-link'))
+      linked = true
+    } catch {
+      // Symlink creation may not be permitted on every platform.
+    }
+
+    expect(
+      await runSetup({
+        configPath,
+        resume: true,
+        applicationId: 'amzn1.ask.skill.cleanup',
+        userId: ['amzn1.ask.account.cleanup'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(existsSync(staleBackup)).toBe(false)
+    expect(packageBackupDirectories(dir)).toEqual([])
+    if (linked) {
+      expect(existsSync(externalMarker)).toBe(true)
+      expect(
+        lstatSync(join(dir, 'skill-package.backup-link')).isSymbolicLink(),
+      ).toBe(true)
+    }
   })
 })

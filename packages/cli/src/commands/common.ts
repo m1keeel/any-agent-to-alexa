@@ -83,6 +83,24 @@ export function resolveCliPaths(configPath?: string): CliPaths {
   }
 }
 
+export function isDefaultConfigPath(configPath: string): boolean {
+  return resolve(configPath) === resolve(resolveConfigPath())
+}
+
+export function shellQuoteIfNeeded(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
+    return value
+  }
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+export function formatAataCommand(args: string, configPath?: string): string {
+  if (configPath === undefined || isDefaultConfigPath(configPath)) {
+    return `aata ${args}`
+  }
+  return `aata --config ${shellQuoteIfNeeded(configPath)} ${args}`
+}
+
 export function createCommandContext(options: CommandOptions): CommandContext {
   const paths = resolveCliPaths(options.config ?? options.configPath)
   const interactive =
@@ -237,9 +255,7 @@ function setupNextStepsFor(
   }
   const cleaned = options.nextSteps
     .map((line) =>
-      line
-        .replace(" Restart 'aata start' for the changes to take effect.", '')
-        .trim(),
+      line.replace(/ Restart .* for the changes to take effect\.$/, '').trim(),
     )
     .filter((line) => line !== '' && line !== RESTART_REMINDER)
   return [...new Set([...cleaned, SETUP_DRAFT_UPDATED_NOTE])]

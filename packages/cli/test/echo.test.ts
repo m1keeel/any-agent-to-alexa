@@ -102,6 +102,74 @@ describe('aata echo devices', () => {
     ])
   })
 
+  it('lists devices in an unconfigured state before setup init', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
+    expect(
+      await runEchoDevices({
+        configPath,
+        binary: fixture,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const result = parseJson(capture.out) as {
+      status: string
+      configPath: string
+      data: { devices: Array<Record<string, unknown>> }
+    }
+    expect(result.status).toBe('ready')
+    expect(result.configPath).toBe(configPath)
+    expect(result.data.devices).toEqual([
+      expect.objectContaining({
+        name: 'Office',
+        isDefault: false,
+        boundAskDeviceIds: [],
+      }),
+      expect.objectContaining({
+        name: 'Kitchen',
+        isDefault: false,
+        boundAskDeviceIds: [],
+      }),
+    ])
+  })
+
+  it('fails closed on invalid config without listing devices', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    writeFileSync(configPath, '{ invalid json\n')
+    let listCalls = 0
+    const capture = captureIo()
+    expect(
+      await runEchoDevices({
+        configPath,
+        json: true,
+        io: capture.io,
+        interactive: false,
+        provider: {
+          kind: 'fake',
+          healthcheck: async () => ({ ok: true }),
+          listDevices: async () => {
+            listCalls += 1
+            return []
+          },
+          speak: async () => undefined,
+          command: async () => undefined,
+          ask: async () => ({ responseText: '' }),
+        },
+      }),
+    ).toBe(1)
+    expect(listCalls).toBe(0)
+    const result = parseJson(capture.out) as {
+      status: string
+      error: { code: string }
+    }
+    expect(result.status).toBe('error')
+    expect(result.error.code).toBe('CONFIG_INVALID_JSON')
+  })
+
   it('fails actionably when the alexacli binary is missing', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir, {

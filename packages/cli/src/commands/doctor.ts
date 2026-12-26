@@ -18,6 +18,12 @@ import {
   inspectHermesConfig,
   inspectOpenCodeConfig,
 } from '@any-agent-alexa/drivers'
+import {
+  defaultCliIo,
+  writeJsonResult,
+  type CliIo,
+  type CommandResult,
+} from '../ui/output.js'
 
 export type DoctorStatus = 'pass' | 'warn' | 'fail'
 
@@ -34,8 +40,10 @@ export interface DoctorReport {
 
 export interface DoctorOptions {
   configPath?: string
+  config?: string
   json?: boolean
   log?: (line: string) => void
+  io?: CliIo
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
@@ -492,7 +500,7 @@ export async function diagnose(
   const checks: DoctorCheck[] = []
   checks.push(await checkNodeRuntime())
 
-  const configPath = resolveConfigPath(options.configPath)
+  const configPath = resolveConfigPath(options.config ?? options.configPath)
   let config: BridgeConfig | undefined
   if (!existsSync(configPath)) {
     checks.push({
@@ -502,9 +510,7 @@ export async function diagnose(
     })
   } else {
     try {
-      const loaded = loadConfig(
-        options.configPath !== undefined ? { path: options.configPath } : {},
-      )
+      const loaded = loadConfig({ path: configPath })
       const validated = BridgeConfigSchema.parse(loaded)
       config = validated
       checks.push({
@@ -553,16 +559,46 @@ export async function diagnose(
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
-  const log = options.log ?? ((line: string) => console.log(line))
+  const configPath = resolveConfigPath(options.config ?? options.configPath)
+  const io: CliIo =
+    options.io ??
+    (options.log !== undefined
+      ? { out: options.log, err: options.log }
+      : defaultCliIo)
   const report = await diagnose(options)
 
   if (options.json === true) {
-    log(JSON.stringify(report, null, 2))
+    let result: CommandResult
+    if (report.ok) {
+      result = {
+        status: 'ready',
+        actions: [],
+        changed: false,
+        configPath,
+        data: { ok: true, checks: report.checks },
+      }
+    } else {
+      const failing = report.checks.filter((check) => check.status === 'fail')
+      result = {
+        status: 'error',
+        actions: [],
+        changed: false,
+        configPath,
+        error: {
+          code: 'DOCTOR_FAILED',
+          message: `Doctor found ${String(failing.length)} failing check(s): ${failing
+            .map((check) => check.name)
+            .join(', ')}.`,
+        },
+        data: { ok: false, checks: report.checks },
+      }
+    }
+    writeJsonResult(io, result)
   } else {
     for (const check of report.checks) {
-      log(`[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`)
+      io.out(`[${check.status.toUpperCase()}] ${check.name}: ${check.detail}`)
     }
-    log(report.ok ? 'Doctor: OK' : 'Doctor: FAILED')
+    io.out(report.ok ? 'Doctor: OK' : 'Doctor: FAILED')
   }
 
   return report.ok ? 0 : 1

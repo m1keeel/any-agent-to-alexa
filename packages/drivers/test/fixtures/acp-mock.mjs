@@ -289,6 +289,31 @@ lines.on('line', async (line) => {
       return
     }
 
+    if (text.includes('traversal progress')) {
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'traversal-1',
+          title:
+            process.env.ACP_MOCK_TRAVERSAL_SUMMARY ??
+            'File ../../../../tmp/aata-onboarding-test/workspace/notas.txt',
+          kind: 'edit',
+        },
+      })
+      finishPrompt('Traversal handled')
+      return
+    }
+    if (text.includes('traversal permission')) {
+      const decision = await requestPermission(
+        'edit',
+        process.env.ACP_MOCK_TRAVERSAL_SUMMARY ??
+          'File ../../../../tmp/aata-onboarding-test/workspace/notas.txt',
+      )
+      finishPrompt(`Decision ${decision}`)
+      return
+    }
+
     notification('session/update', {
       sessionId: activeSessionId,
       update: {

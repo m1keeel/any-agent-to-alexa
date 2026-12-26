@@ -38,6 +38,7 @@ import { VoiceFormatter } from '../voice/index.js'
 import {
   classifyToolCategory,
   formatToolProgressSpeech,
+  sanitizeProgressSummary,
   sanitizeProgressTarget,
   type ToolCategory,
 } from '../voice/tool-progress.js'
@@ -1177,6 +1178,10 @@ export class JobManager implements BridgeGateway {
     let progressNotifyCount = 0
     let lastProgressNotifyAt: number | null = null
     let lastNotifiedCategory: ToolCategory | null = null
+    const workspacePath =
+      job.workspaceId !== null
+        ? this.config.workspaces[job.workspaceId]?.path
+        : undefined
 
     const finalize = (): void => {
       if (finalized) {
@@ -1309,6 +1314,7 @@ export class JobManager implements BridgeGateway {
           break
         }
         case 'progress': {
+          const summary = sanitizeProgressSummary(event.summary, workspacePath)
           const rawKind = event.targetKind
           const targetKind: ProgressTargetKind | undefined =
             rawKind === 'file' || rawKind === 'command' || rawKind === 'host'
@@ -1320,18 +1326,18 @@ export class JobManager implements BridgeGateway {
               : sanitizeProgressTarget(targetKind, event.target)
           const count = this.store.incrementJobToolProgress(
             jobId,
-            event.summary,
+            summary,
             event.toolName,
             safeTarget,
             safeTarget === undefined ? undefined : targetKind,
           )
-          const category = classifyToolCategory(event.toolName, event.summary)
+          const category = classifyToolCategory(event.toolName, summary)
           const detail = this.config.voice.progressDetail
           const speech = formatToolProgressSpeech({
             locale,
             agentDisplayName,
             toolName: event.toolName,
-            progressSummary: event.summary,
+            progressSummary: summary,
             progressDetail: detail,
             target: safeTarget,
             targetKind: safeTarget === undefined ? undefined : targetKind,
@@ -1344,7 +1350,7 @@ export class JobManager implements BridgeGateway {
                 ? category
                 : `${category}|${targetKind ?? ''}|${safeTarget ?? ''}|${
                     category === 'other'
-                      ? (event.toolName ?? event.summary ?? '')
+                      ? (event.toolName ?? summary ?? '')
                       : ''
                   }`
           if (
@@ -1400,6 +1406,7 @@ export class JobManager implements BridgeGateway {
           break
         }
         case 'needs_approval': {
+          const summary = sanitizeProgressSummary(event.summary, workspacePath)
           // Fail closed whenever the approval cannot be safely delegated.
           if (
             securityMode === 'read-only' ||
@@ -1413,7 +1420,7 @@ export class JobManager implements BridgeGateway {
             }
             failJob(
               'READ_ONLY_WRITE_DENIED',
-              `Write approval denied: ${event.summary}`,
+              `Write approval denied: ${summary}`,
             )
             break
           }
@@ -1422,16 +1429,13 @@ export class JobManager implements BridgeGateway {
             void entry.handle
               .respondApproval(event.approvalId, false)
               .catch(() => undefined)
-            failJob(
-              'PIN_NOT_CONFIGURED',
-              `Approval requested: ${event.summary}`,
-            )
+            failJob('PIN_NOT_CONFIGURED', `Approval requested: ${summary}`)
             break
           }
 
           this.store.updateJob(jobId, {
             status: 'needs_approval',
-            progressSummary: event.summary,
+            progressSummary: summary,
           })
           const approval: PendingApprovalRecord = {
             id: randomUUID(),
@@ -1441,7 +1445,7 @@ export class JobManager implements BridgeGateway {
             workspaceId: job.workspaceId,
             kind: 'midrun',
             driverApprovalId: event.approvalId,
-            summary: event.summary,
+            summary,
             status: 'pending',
             expiresAt: new Date(
               Date.now() + this.config.security.approvalTtlMs,
@@ -1459,7 +1463,7 @@ export class JobManager implements BridgeGateway {
             action: 'midrun_approval_requested',
             securityMode,
             outcome: 'needs_approval',
-            detail: event.summary.slice(0, 500),
+            detail: summary.slice(0, 500),
           })
           if (entry.notifyOnTerminal) {
             this.notifyTerminal(jobId, 'job.needs_approval', {
@@ -1500,10 +1504,6 @@ export class JobManager implements BridgeGateway {
     }
     this.activeRuns.set(jobId, entry)
 
-    const workspacePath =
-      job.workspaceId !== null
-        ? this.config.workspaces[job.workspaceId]?.path
-        : undefined
     const runInput: RunInput = {
       runId: jobId,
       prompt: job.prompt,

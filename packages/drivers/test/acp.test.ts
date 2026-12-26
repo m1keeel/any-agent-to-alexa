@@ -258,6 +258,56 @@ describe('AcpDriver', () => {
     })
   })
 
+  it('sanitizes traversal paths in ACP progress and permission summaries using the run cwd', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-progress-'))
+    const traversal = `File ../../../../${workspace.replace(/^\/+/, '')}/src/app.ts`
+    try {
+      const driver = new AcpDriver()
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('traversal progress', {
+          cwd: workspace,
+          securityMode: 'auto',
+        }),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          env: { ACP_MOCK_TRAVERSAL_SUMMARY: traversal },
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() => events.some(settled))
+      expect(events.find((event) => event.type === 'progress')).toMatchObject({
+        toolName: 'edit',
+        summary: 'File src/app.ts',
+      })
+
+      const permissionEvents: NormalizedEvent[] = []
+      await driver.startRun(
+        input('traversal permission', { cwd: workspace }),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          env: { ACP_MOCK_TRAVERSAL_SUMMARY: traversal },
+        },
+        (event) => permissionEvents.push(event),
+      )
+      await waitFor(() =>
+        permissionEvents.some((event) => event.type === 'needs_approval'),
+      )
+      expect(
+        permissionEvents.find((event) => event.type === 'needs_approval'),
+      ).toEqual({
+        type: 'needs_approval',
+        approvalId: '900',
+        summary: 'File src/app.ts',
+      })
+      await waitFor(() => permissionEvents.some(settled))
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('ignores session/load history replay received before the new prompt', async () => {
     const driver = new AcpDriver()
     const events: NormalizedEvent[] = []

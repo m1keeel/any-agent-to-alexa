@@ -4,6 +4,7 @@ import {
   type SupportedLocale,
 } from '@any-agent-alexa/core'
 import type { SkillPackageSettings } from '@any-agent-alexa/alexa-skill'
+import { formatAataCommand } from '../commands/common.js'
 
 function invocation(
   settings: SkillPackageSettings,
@@ -21,6 +22,7 @@ function phraseFor(locale: SupportedLocale, invocationName: string): string {
 export function initialConsoleInstructions(
   settings: SkillPackageSettings,
   skillPackagePath: string,
+  configPath?: string,
 ): string[] {
   const lines = [
     'NEXT STEPS — MANUAL ALEXA SKILL SETUP',
@@ -69,27 +71,34 @@ export function initialConsoleInstructions(
     `   ${skillPackagePath}`,
     '',
     '6. When these steps are complete, run:',
-    '   aata setup --resume',
+    `   ${formatAataCommand('setup --resume', configPath)}`,
   )
   return lines
+}
+
+export interface FinalStartInstructionsOptions {
+  amazonMode?: 'deploy' | 'manual'
+  configPath?: string
 }
 
 export function finalStartInstructions(
   settings: SkillPackageSettings,
   publicPort: number,
+  options: FinalStartInstructionsOptions = {},
 ): string[] {
+  const amazonMode = options.amazonMode ?? 'manual'
   const lines = [
     ...(settings.endpointUrl === undefined
       ? [
           'Endpoint: no public HTTPS /alexa endpoint is configured yet.',
-          "Run 'aata setup' and set the Endpoint section before testing the Echo.",
+          `Run "${formatAataCommand('setup', options.configPath)}" and set the Endpoint section before testing the Echo.`,
           '',
         ]
       : []),
     'AATA is configured locally.',
     '',
     '1. Start the bridge:',
-    '   aata start',
+    `   ${formatAataCommand('start', options.configPath)}`,
     '',
     '2. In a separate terminal, expose only the webhook. For example:',
     `   tailscale funnel ${String(publicPort)}`,
@@ -99,28 +108,37 @@ export function finalStartInstructions(
     '',
     '3. Keep the local admin API private; do not expose port 3457.',
     '',
-    '4. In Alexa Developer Console, open Test and select Development.',
-    '',
-    '5. Test in the simulator or on an Echo registered to the same Amazon developer',
-    '   account:',
+    ...(amazonMode === 'deploy'
+      ? [
+          '4. Test in the simulator or on an Echo registered to the same Amazon developer',
+          '   account:',
+        ]
+      : [
+          '4. In Alexa Developer Console, open Test and select Development.',
+          '',
+          '5. Test in the simulator or on an Echo registered to the same Amazon developer',
+          '   account:',
+        ]),
   ]
   for (const locale of settings.enabledLocales) {
     lines.push(`   ${phraseFor(locale, invocation(settings, locale))}`)
   }
   lines.push(
     '',
-    'If the model or endpoint changed, save/build the model again before testing.',
-    "If the bridge is already running, restart 'aata start' for the changes to take effect.",
+    amazonMode === 'deploy'
+      ? `If the model or endpoint changes later, run "${formatAataCommand('skill deploy', options.configPath)}" before testing.`
+      : 'If the model or endpoint changed, save/build the model again before testing.',
+    `If the bridge is already running, restart "${formatAataCommand('start', options.configPath)}" for the changes to take effect.`,
   )
   return lines
 }
 
-export function manualAlexaUpdateReminder(): string[] {
+export function manualAlexaUpdateReminder(configPath?: string): string[] {
   return [
     'The local skill package was updated.',
-    "Run 'aata skill deploy' to sync Amazon automatically via ask-cli.",
+    `Run "${formatAataCommand('skill deploy', configPath)}" to sync Amazon automatically via ask-cli.`,
     'Manual fallback: in Alexa Developer Console, open the affected locale(s), paste',
     'the updated JSON in CUSTOM → Interaction Model → JSON Editor, then choose Save',
-    "Model and Build Model. Restart 'aata start' for the changes to take effect.",
+    `Model and Build Model. Restart "${formatAataCommand('start', configPath)}" for the changes to take effect.`,
   ]
 }

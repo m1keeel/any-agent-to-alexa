@@ -3,6 +3,7 @@ import {
   VoiceFormatter,
   classifyToolCategory,
   formatToolProgressSpeech,
+  sanitizeProgressSummary,
   type LlmSummarizerConfig,
 } from '../src/index.js'
 
@@ -118,6 +119,115 @@ describe('formatToolProgressSpeech', () => {
         toolCallCount: 3,
       }),
     ).toBe('Claude is searching the project (3 steps so far).')
+  })
+})
+
+describe('sanitizeProgressSummary', () => {
+  const workspace = '/tmp/aata-onboarding-test/workspace'
+
+  it('shortens traversal paths inside the workspace to workspace-relative paths', () => {
+    expect(
+      sanitizeProgressSummary(
+        'File ../../../../tmp/aata-onboarding-test/workspace/notas.txt',
+        workspace,
+      ),
+    ).toBe('File notas.txt')
+    expect(
+      sanitizeProgressSummary(
+        'File ../../../../tmp/aata-onboarding-test/workspace/src/app.ts',
+        workspace,
+      ),
+    ).toBe('File src/app.ts')
+    expect(
+      sanitizeProgressSummary(
+        'File ../../../../tmp/aata-onboarding-test/workspace/src/app.ts.',
+        workspace,
+      ),
+    ).toBe('File src/app.ts.')
+  })
+
+  it('falls back to the basename when the workspace is unknown or outside', () => {
+    expect(
+      sanitizeProgressSummary(
+        'File ../../../../tmp/aata-onboarding-test/workspace/notas.txt',
+      ),
+    ).toBe('File notas.txt')
+    expect(
+      sanitizeProgressSummary(
+        'File ../../../../tmp/aata-onboarding-test/workspace/notas.txt',
+        '/Users/me/other-workspace',
+      ),
+    ).toBe('File notas.txt')
+  })
+
+  it('preserves trailing punctuation, prefixes and non-path text', () => {
+    expect(
+      sanitizeProgressSummary(
+        'edit: ../../../../tmp/aata-onboarding-test/workspace/notas.txt, done.',
+        workspace,
+      ),
+    ).toBe('edit: notas.txt, done.')
+    expect(
+      sanitizeProgressSummary('File ../../a/x.ts) and ../../b/y.ts; finished.'),
+    ).toBe('File x.ts) and y.ts; finished.')
+    expect(sanitizeProgressSummary('Running tests')).toBe('Running tests')
+  })
+
+  it('handles Windows-style traversal paths', () => {
+    expect(sanitizeProgressSummary('File ..\\..\\src\\app.ts')).toBe(
+      'File app.ts',
+    )
+    expect(
+      sanitizeProgressSummary(
+        'File ..\\..\\Users\\me\\workspace\\src\\app.ts',
+        'C:\\Users\\me\\workspace',
+      ),
+    ).toBe('File src\\app.ts')
+    expect(
+      sanitizeProgressSummary(
+        'File ..\\..\\other\\notes.txt',
+        'C:\\Users\\me\\workspace',
+      ),
+    ).toBe('File notes.txt')
+  })
+
+  it('matches Windows drive letters case-insensitively and rejects mismatched or missing drives', () => {
+    expect(
+      sanitizeProgressSummary(
+        'Edit D:\\workspace\\src\\app.ts',
+        'd:\\workspace',
+      ),
+    ).toBe('Edit src\\app.ts')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\file.txt', 'D:\\workspace'),
+    ).toBe('Edit file.txt')
+    expect(
+      sanitizeProgressSummary(
+        'Edit D:\\workspace\\src\\app.ts',
+        'C:\\workspace',
+      ),
+    ).toBe('Edit D:\\workspace\\src\\app.ts')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\file.txt', 'C:\\workspace'),
+    ).toBe('Edit D:\\workspace\\file.txt')
+    expect(
+      sanitizeProgressSummary('Edit D:\\workspace\\src\\app.ts', '/workspace'),
+    ).toBe('Edit D:\\workspace\\src\\app.ts')
+  })
+
+  it('shortens absolute paths inside the workspace and preserves other absolute paths', () => {
+    expect(
+      sanitizeProgressSummary(
+        'Edit /tmp/aata-onboarding-test/workspace/src/app.ts',
+        workspace,
+      ),
+    ).toBe('Edit src/app.ts')
+    expect(sanitizeProgressSummary('read: /repo/src/index.ts', workspace)).toBe(
+      'read: /repo/src/index.ts',
+    )
+    expect(sanitizeProgressSummary('Edit /etc/nginx/nginx.conf')).toBe(
+      'Edit /etc/nginx/nginx.conf',
+    )
   })
 })
 
