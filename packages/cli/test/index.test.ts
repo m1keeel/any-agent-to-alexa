@@ -235,6 +235,60 @@ describe('AATA CLI program', () => {
     }
   })
 
+  it('shows only root global options in setup pair and status help', () => {
+    const program = buildProgram()
+    const pairHelp = commandAt(program, ['setup', 'pair']).helpInformation()
+    for (const flag of [
+      '--application-id',
+      '--port',
+      '--timeout',
+      '--config',
+      '--json',
+      '--dry-run',
+      '--yes',
+      '--accessible',
+    ]) {
+      expect(pairHelp).toContain(flag)
+    }
+    for (const flag of [
+      '--agent',
+      '--locale',
+      '--workspace',
+      '--pin',
+      '--deploy-skill',
+      '--invocation',
+      '--create-directory',
+      '--resume',
+      '--user-id',
+      '--mode',
+      '--endpoint-url',
+      '--ssl-cert',
+      '--default-locale',
+      '--default-agent',
+      '--default-workspace',
+    ]) {
+      expect(pairHelp, flag).not.toContain(flag)
+    }
+    expect(pairHelp).toContain('Options:')
+    expect(pairHelp).toContain('Global Options:')
+    const globalSection = pairHelp.split('Global Options:')[1] ?? ''
+    expect(globalSection).toContain('--config')
+    expect(globalSection).toContain('--dry-run')
+    expect(globalSection).toContain('--json')
+    expect(globalSection).toContain('--yes')
+    expect(globalSection).toContain('--accessible')
+
+    const statusHelp = commandAt(program, ['setup', 'status']).helpInformation()
+    expect(statusHelp).toContain('Global Options:')
+    expect(statusHelp).toContain('--config')
+    expect(statusHelp).not.toContain('--agent')
+
+    const setupHelp = commandAt(program, ['setup']).helpInformation()
+    expect(setupHelp).toContain('--agent')
+    const initHelp = commandAt(program, ['setup', 'init']).helpInformation()
+    expect(initHelp).toContain('--agent')
+  })
+
   it('parses --json before and after subcommands', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

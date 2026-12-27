@@ -1237,6 +1237,37 @@ describe('aata setup pair', () => {
 })
 
 describe('Commander routing for setup root and subcommands', () => {
+  it('accepts --application-id before and after the setup pair subcommand', async () => {
+    const invalidTimeout = async (args: string[]) => {
+      const dir = tempDir()
+      const configPath = join(dir, 'config.json')
+      const result = await runMainJson([
+        ...args,
+        '--timeout',
+        '1',
+        '--config',
+        configPath,
+        '--json',
+      ])
+      expect(result.code).toBe(1)
+      expect(result.payload).toMatchObject({
+        error: { code: 'PAIRING_INVALID_TIMEOUT' },
+      })
+    }
+    await invalidTimeout([
+      'setup',
+      'pair',
+      '--application-id',
+      'amzn1.ask.skill.main',
+    ])
+    await invalidTimeout([
+      'setup',
+      '--application-id',
+      'amzn1.ask.skill.main',
+      'pair',
+    ])
+  })
+
   it('keeps setup --resume, setup --dry-run, and setup subcommands routable', async () => {
     const statusDir = tempDir()
     const statusConfig = join(statusDir, 'config.json')

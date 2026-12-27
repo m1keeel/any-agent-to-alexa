@@ -237,6 +237,68 @@ describe('aata skill configure', () => {
     expect(next).not.toContain("'aata --config")
   })
 
+  it('warns and recommends re-pairing when --skill-id changes', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.old',
+      allowedUserIds: ['amzn1.ask.account.existing'],
+    })
+    const capture = captureIo()
+    const code = await runSkillConfigure({
+      configPath,
+      skillId: 'amzn1.ask.skill.new',
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: Record<string, unknown>
+      nextSteps: string[]
+    }
+    expect(payload.data.rePairRecommended).toBe(true)
+    expect(payload.nextSteps[0]).toBe(
+      `Re-pair your Alexa userId for the new skill: run "aata --config ${configPath} setup pair --timeout 180" and add it with "aata --config ${configPath} security users add <userId>".`,
+    )
+
+    const unchanged = captureIo()
+    const unchangedCode = await runSkillConfigure({
+      configPath,
+      skillId: 'amzn1.ask.skill.new',
+      yes: true,
+      json: true,
+      io: unchanged.io,
+      interactive: false,
+    })
+    expect(unchangedCode).toBe(0)
+    const unchangedPayload = parseJson(unchanged.out) as {
+      data: Record<string, unknown>
+      nextSteps: string[]
+    }
+    expect(unchangedPayload.data.rePairRecommended).toBeUndefined()
+    expect(unchangedPayload.nextSteps.join('\n')).not.toContain('Re-pair')
+
+    const humanDir = tempDir()
+    const humanConfig = writeCliConfig(humanDir, {
+      applicationId: 'amzn1.ask.skill.old',
+      allowedUserIds: ['amzn1.ask.account.existing'],
+    })
+    const human = captureIo()
+    expect(
+      await runSkillConfigure({
+        configPath: humanConfig,
+        skillId: 'amzn1.ask.skill.new',
+        yes: true,
+        io: human.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(human.out.join('\n')).toContain(
+      'Warning: Alexa userIds are unique per skill. Your existing allowedUserIds were paired with a different skill and will be rejected (HTTP 403) until you re-pair.',
+    )
+  })
+
   it('supports --regenerate-package without changing configuration', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir)

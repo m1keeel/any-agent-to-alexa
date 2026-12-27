@@ -711,7 +711,6 @@ describe('AntigravityDriver security modes and ACP dialect', () => {
   it.each([
     ['unprompted write_file', 'guard-write', 'Write file'],
     ['unprompted replace', 'guard-replace', 'Replace file'],
-    ['unprompted run', 'guard-run', 'git status --short'],
     ['unprompted raw name', 'call-guard', 'step: rm -rf build'],
   ])(
     'fails closed on %s tool calls in read-only mode',
@@ -729,6 +728,79 @@ describe('AntigravityDriver security modes and ACP dialect', () => {
       expect(events.some(settled)).toBe(false)
     },
   )
+
+  it('allows safe read-only shell commands and permissions in plan mode', async () => {
+    const update = await collect('unprompted run', {
+      securityMode: 'read-only',
+    })
+    await waitFor(() => update.events.some(settled))
+    expect(update.events.some((event) => event.type === 'needs_approval')).toBe(
+      false,
+    )
+    expect(update.events.find((event) => event.type === 'completed')).toEqual({
+      type: 'completed',
+      rawText: 'Safe command completed',
+    })
+    expect(
+      update.events.find((event) => event.type === 'progress'),
+    ).toMatchObject({
+      toolName: 'execute',
+      target: 'git status',
+      targetKind: 'command',
+    })
+
+    const permission = await collect('permission safe command', {
+      securityMode: 'read-only',
+    })
+    await waitFor(() => permission.events.some(settled))
+    expect(
+      permission.events.some((event) => event.type === 'needs_approval'),
+    ).toBe(false)
+    expect(
+      permission.events.find((event) => event.type === 'completed'),
+    ).toEqual({
+      type: 'completed',
+      rawText: 'Safe command decision allow-once',
+    })
+  })
+
+  it('fails closed on unsafe shell commands and permissions in read-only mode', async () => {
+    const update = await collect('unprompted unsafe run', {
+      securityMode: 'read-only',
+    })
+    await waitFor(() =>
+      update.events.some((event) => event.type === 'needs_approval'),
+    )
+    expect(
+      update.events.find((event) => event.type === 'needs_approval'),
+    ).toEqual({
+      type: 'needs_approval',
+      approvalId: 'guard-unsafe-run',
+      summary: 'run_command',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(update.events.some(settled)).toBe(false)
+
+    const permission = await collect('permission unsafe command', {
+      securityMode: 'read-only',
+    })
+    await waitFor(() =>
+      permission.events.some((event) => event.type === 'needs_approval'),
+    )
+    expect(
+      permission.events.find((event) => event.type === 'needs_approval'),
+    ).toEqual({
+      type: 'needs_approval',
+      approvalId: '900',
+      summary: 'run_command',
+    })
+    await waitFor(() => permission.events.some(settled))
+    expect(
+      permission.events.find((event) => event.type === 'completed'),
+    ).toMatchObject({
+      rawText: 'Unsafe command decision reject-once',
+    })
+  })
 
   it('confirm-write requests default mode and auto-allows after pre-flight PIN', async () => {
     const { events, logPath } = await collect(

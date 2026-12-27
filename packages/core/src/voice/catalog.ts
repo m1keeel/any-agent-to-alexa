@@ -34,6 +34,7 @@ export interface VoiceRoutingCatalog {
   agentKeywords: string[]
   workspaceKeywords: string[]
   compoundSeparators: string[]
+  reverseCompoundSeparators: string[]
 }
 
 export interface VoiceInvocationCatalog {
@@ -58,6 +59,7 @@ export interface PartialVoiceRoutingCatalog {
   agentKeywords?: string[]
   workspaceKeywords?: string[]
   compoundSeparators?: string[]
+  reverseCompoundSeparators?: string[]
 }
 
 export interface PartialVoiceInvocationCatalog {
@@ -132,16 +134,32 @@ function formatterPartialShape(): Record<
 
 const NonEmptyStringListSchema = z.array(z.string().trim().min(1)).min(1)
 const ReservedStringListSchema = z.array(z.string().trim().min(1))
+const ReverseCompoundSeparatorsSchema = z
+  .array(z.string().trim().min(1))
+  .default([])
+const PartialReverseCompoundSeparatorsSchema = z
+  .array(z.string().trim().min(1))
+  .optional()
 
 const VoiceRoutingCatalogSchema = z.strictObject(
   Object.fromEntries(
-    ROUTING_KEYS.map((key) => [key, NonEmptyStringListSchema]),
+    ROUTING_KEYS.map((key) => [
+      key,
+      key === 'reverseCompoundSeparators'
+        ? ReverseCompoundSeparatorsSchema
+        : NonEmptyStringListSchema,
+    ]),
   ),
 ) as unknown as z.ZodType<VoiceRoutingCatalog>
 
 const PartialVoiceRoutingCatalogSchema = z.strictObject(
   Object.fromEntries(
-    ROUTING_KEYS.map((key) => [key, NonEmptyStringListSchema.optional()]),
+    ROUTING_KEYS.map((key) => [
+      key,
+      key === 'reverseCompoundSeparators'
+        ? PartialReverseCompoundSeparatorsSchema
+        : NonEmptyStringListSchema.optional(),
+    ]),
   ),
 ) as unknown as z.ZodType<PartialVoiceRoutingCatalog>
 

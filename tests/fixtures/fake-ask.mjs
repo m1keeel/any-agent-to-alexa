@@ -23,6 +23,7 @@ const defaultState = {
   ],
   locales: ['en-US'],
   invocationNames: { 'en-US': 'my agent' },
+  interactionModels: {},
   endpointUrl: 'https://voice.example.test/alexa',
   sslCertificateType: 'Wildcard',
   enabled: true,
@@ -197,13 +198,36 @@ switch (command) {
     print({ skillId: state.skillId })
     break
   }
-  case 'update-skill-manifest':
+  case 'update-skill-manifest': {
+    print({})
+    break
+  }
   case 'set-interaction-model': {
-    if (
-      scenario === 'interaction-model-unknown-option' &&
-      command === 'set-interaction-model'
-    ) {
+    if (scenario === 'interaction-model-unknown-option') {
       fail("error: unknown option '--foo'")
+    }
+    const locale = flag('--locale')
+    const modelArg = flag('--interaction-model')
+    if (
+      locale !== undefined &&
+      typeof modelArg === 'string' &&
+      modelArg.startsWith('file:')
+    ) {
+      try {
+        const parsed = JSON.parse(
+          readFileSync(modelArg.slice('file:'.length), 'utf8'),
+        )
+        const languageModel = parsed?.interactionModel?.languageModel
+        if (languageModel !== undefined) {
+          state.interactionModels = {
+            ...(state.interactionModels ?? {}),
+            [locale]: languageModel,
+          }
+          saveState()
+        }
+      } catch {
+        // Ignore malformed model payloads; error-path tests cover validation.
+      }
     }
     print({})
     break
@@ -326,16 +350,38 @@ switch (command) {
       fail('404 Not Found')
     }
     const locale = flag('--locale') ?? state.locales[0]
+    const stored = state.interactionModels?.[locale]
+    if (stored !== undefined && stored !== null) {
+      print({ interactionModel: { languageModel: stored } })
+      break
+    }
+    const templatePath = new URL(
+      `../../packages/alexa-skill/skill-package/interactionModels/custom/${locale}.json`,
+      import.meta.url,
+    )
+    if (existsSync(templatePath)) {
+      const template = JSON.parse(readFileSync(templatePath, 'utf8'))
+      const languageModel = template.interactionModel.languageModel
+      languageModel.invocationName =
+        state.invocationNames[locale] ?? languageModel.invocationName
+      print({ interactionModel: { languageModel } })
+      break
+    }
     print({
       interactionModel: {
         languageModel: {
           invocationName: state.invocationNames[locale] ?? 'my agent',
+          intents: [],
+          types: [],
         },
       },
     })
     break
   }
   case 'list-skills-for-vendor': {
+    if (args.includes('--vendor-id')) {
+      fail("error: unknown option '--vendor-id'")
+    }
     if (scenario === 'skills-fail') {
       fail('SMAPI list-skills-for-vendor failed')
     }

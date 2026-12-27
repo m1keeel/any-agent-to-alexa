@@ -165,7 +165,15 @@ export function createBridgeServers(
       })
       if (!verification.ok) {
         request.log.warn(
-          { reason: verification.reason, statusCode: verification.statusCode },
+          {
+            reason: verification.reason,
+            statusCode: verification.statusCode,
+            ...(verification.reason === 'userId is not allowed'
+              ? {
+                  hint: 'Alexa userIds are per-skill. Run "aata setup pair" to capture the userId for the active skill and add it to alexa.allowedUserIds.',
+                }
+              : {}),
+          },
           'Alexa request verification failed',
         )
         return reply

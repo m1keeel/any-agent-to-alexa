@@ -360,6 +360,86 @@ describe('NotificationDispatcher', () => {
     store.close()
   })
 
+  it('filters channels per dispatch and reports active voice conflicts', async () => {
+    const config = notificationConfig()
+    const conflicting = filteringChannel('echo-office', ['job.completed'])
+    conflicting.channel.targetsActiveVoiceDevice = () => true
+    const otherDevice = filteringChannel('echo-kitchen', ['job.completed'])
+    otherDevice.channel.targetsActiveVoiceDevice = () => false
+    const webhook = filteringChannel('webhook', ['job.completed'])
+    const store = new SqliteStore(':memory:')
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [webhook.channel, conflicting.channel, otherDevice.channel],
+      store,
+    })
+    expect(dispatcher.hasActiveVoiceConflict('device-office')).toBe(true)
+
+    dispatcher.notify(
+      {
+        event: 'job.completed',
+        job: makeJob(),
+        locale: 'en-US',
+        agentDisplayName: 'Claude',
+        workspaceDisplayName: null,
+        resultText: 'Done.',
+      },
+      {
+        filterChannel: (channel) =>
+          channel.targetsActiveVoiceDevice?.('device-office') !== true,
+      },
+    )
+    await dispatcher.flush()
+    expect(webhook.delivered).toHaveLength(1)
+    expect(otherDevice.delivered).toHaveLength(1)
+    expect(conflicting.delivered).toHaveLength(0)
+
+    const noopDispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [webhook.channel],
+    })
+    expect(noopDispatcher.hasActiveVoiceConflict('device-office')).toBe(false)
+    store.close()
+  })
+
+  it('dispatches a prebuilt event through selected channels', async () => {
+    const config = notificationConfig()
+    const conflicting = filteringChannel('echo-office', ['job.completed'])
+    const webhook = filteringChannel('webhook', ['job.completed'])
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [webhook.channel, conflicting.channel],
+    })
+    const event = dispatcher.buildEvent({
+      event: 'job.completed',
+      job: makeJob(),
+      locale: 'en-US',
+      agentDisplayName: 'Claude',
+      workspaceDisplayName: null,
+      resultText: 'Done.',
+    })
+    dispatcher.notifyEvent(event, {
+      filterChannel: (channel) => channel.id === 'echo-office',
+    })
+    await dispatcher.flush()
+    expect(webhook.delivered).toHaveLength(0)
+    expect(conflicting.delivered).toHaveLength(1)
+    expect(conflicting.delivered[0]?.deliveryId).toBe(event.deliveryId)
+  })
+
+  it('does not report a voice conflict when notifications are disabled', () => {
+    const config = notificationConfig((input) => {
+      input['notifications'] = { enabled: false }
+    })
+    const echo = filteringChannel('echo-office', ['job.completed'])
+    echo.channel.targetsActiveVoiceDevice = () => true
+    const dispatcher = new NotificationDispatcher({
+      notifications: config.notifications,
+      channels: [echo.channel],
+    })
+    expect(dispatcher.hasActiveVoiceConflict('device-office')).toBe(false)
+  })
+
   it('continues dispatching and logging when audit writes fail', async () => {
     const config = notificationConfig()
     const logs: string[] = []

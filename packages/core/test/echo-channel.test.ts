@@ -319,6 +319,63 @@ describe('EchoNotificationChannel', () => {
       reason: 'event_not_enabled',
     })
   })
+
+  it('identifies when an Echo channel targets the active voice device', () => {
+    const announceConfig = outboundConfig((outbound) => {
+      outbound['mode'] = 'announce'
+      delete outbound['defaultDevice']
+    })
+    const announce = new EchoNotificationChannel({
+      provider: fakeProvider(),
+      outbound: announceConfig.outbound.alexa,
+      notifications: announceConfig.notifications,
+    })
+    expect(announce.targetsActiveVoiceDevice('device-office')).toBe(true)
+    expect(announce.targetsActiveVoiceDevice(null)).toBe(true)
+
+    const mappedConfig = outboundConfig((outbound) => {
+      outbound['defaultDevice'] = 'Office'
+      outbound['deviceMap'] = {
+        'device-living': 'Living Room',
+      }
+    })
+    const mapped = new EchoNotificationChannel({
+      provider: fakeProvider(),
+      outbound: mappedConfig.outbound.alexa,
+      notifications: mappedConfig.notifications,
+    })
+    expect(mapped.targetsActiveVoiceDevice('device-living')).toBe(true)
+    expect(mapped.targetsActiveVoiceDevice('device-unknown')).toBe(true)
+    expect(mapped.targetsActiveVoiceDevice(null)).toBe(true)
+
+    const otherDevice = new EchoNotificationChannel({
+      provider: fakeProvider(),
+      outbound: mappedConfig.outbound.alexa,
+      notifications: mappedConfig.notifications,
+      channel: {
+        id: 'echo-kitchen',
+        type: 'alexa-echo',
+        enabled: true,
+        defaultDevice: 'Kitchen',
+      },
+    })
+    expect(otherDevice.targetsActiveVoiceDevice('device-unknown')).toBe(false)
+    expect(otherDevice.targetsActiveVoiceDevice(null)).toBe(false)
+    expect(otherDevice.targetsActiveVoiceDevice('device-living')).toBe(true)
+
+    const noTarget = outboundConfig((outbound) => {
+      outbound['enabled'] = false
+      delete outbound['defaultDevice']
+    })
+    const noTargetChannel = new EchoNotificationChannel({
+      provider: fakeProvider(),
+      outbound: noTarget.outbound.alexa,
+      notifications: noTarget.notifications,
+    })
+    expect(noTargetChannel.targetsActiveVoiceDevice('device-office')).toBe(
+      false,
+    )
+  })
 })
 
 describe('EchoNotificationChannel message rendering', () => {

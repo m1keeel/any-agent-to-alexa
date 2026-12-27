@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
   DriverError,
   JobManager,
   SqliteStore,
+  formatSwitchFailureDetail,
   hashPin,
   message,
   type AgentDriver,
@@ -17,6 +21,7 @@ import { makeConfig } from './helpers.js'
 
 const managers: JobManager[] = []
 const stores: SqliteStore[] = []
+const tempDirs: string[] = []
 
 function setup(options: {
   driver: AgentDriver
@@ -126,6 +131,9 @@ afterEach(async () => {
       store.close()
     }
   } finally {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true })
+    }
     vi.useRealTimers()
   }
 })
@@ -276,6 +284,82 @@ describe('JobManager', () => {
     expect(job?.progressSummary).toBe('File src/app.ts')
     expect(job?.errorMessage).toBe('Write approval denied: Write notas.txt.')
     expect(job?.errorMessage).not.toContain('../')
+  })
+
+  it('applies progress updates without incrementing the tool counter', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+        })
+        emit({
+          type: 'progress',
+          summary: 'write: notas.txt',
+          toolName: 'write',
+          target: 'notas.txt',
+          targetKind: 'file',
+          isUpdate: true,
+        })
+        emit({ type: 'completed', rawText: 'done' })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+
+    expect(result.outcome).toBe('completed')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.toolCallCount).toBe(1)
+    expect(job?.progressSummary).toBe('write: notas.txt')
+    expect(job?.lastToolName).toBe('write')
+    expect(job?.lastProgressTarget).toBe('notas.txt')
+    expect(job?.lastProgressTargetKind).toBe('file')
+  })
+
+  it('keeps sensitive progress update targets null', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+        })
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+          target: '/repo/.env',
+          targetKind: 'file',
+          isUpdate: true,
+        })
+        emit({ type: 'completed', rawText: 'done' })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+
+    expect(result.outcome).toBe('completed')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.toolCallCount).toBe(1)
+    expect(job?.lastProgressTarget).toBeNull()
+    expect(job?.lastProgressTargetKind).toBeNull()
   })
 
   it('persists sanitized approval summaries in confirm-write mode', async () => {
@@ -924,5 +1008,349 @@ describe('JobManager', () => {
     expect(result.errorCode).toBe('JOB_CANCELLED')
     expect(cancelCalls).toBe(1)
     expect(store.countActiveJobs()).toBe(0)
+  })
+
+  it('audits failed context switches with a sanitized single-line detail', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        input['agents'] = {
+          claude: {
+            driver: 'claude-code',
+            displayName: 'Claude Code',
+            aliases: ['claude'],
+            enabled: true,
+            driverConfig: {},
+          },
+        }
+      },
+    })
+    const result = await manager.switchContext({
+      userId: 'u1',
+      locale: 'en-US',
+      targetHint: 'agente\n   spotify',
+    })
+    expect(result.ok).toBe(false)
+    expect(result.errorCode).toBe('AGENT_NOT_FOUND')
+    const rejected = store
+      .listAuditLogs(20)
+      .find(
+        (log) =>
+          log['action'] === 'switch_context' && log['outcome'] === 'rejected',
+      )
+    expect(rejected).toMatchObject({
+      user_id: 'u1',
+      intent_name: 'SwitchContextIntent',
+      action: 'switch_context',
+      outcome: 'rejected',
+      detail: 'AGENT_NOT_FOUND: agente spotify',
+    })
+  })
+})
+
+describe('formatSwitchFailureDetail', () => {
+  it('collapses whitespace, omits empty hints and caps at 200 characters', () => {
+    expect(
+      formatSwitchFailureDetail('AGENT_NOT_FOUND', {
+        targetHint: '  agente\n\tspotify  ',
+      }),
+    ).toBe('AGENT_NOT_FOUND: agente spotify')
+    expect(formatSwitchFailureDetail('WORKSPACE_NOT_FOUND', {})).toBe(
+      'WORKSPACE_NOT_FOUND',
+    )
+    expect(
+      formatSwitchFailureDetail('WORKSPACE_NOT_FOUND', {
+        workspaceHint: '   ',
+        agentHint: '',
+      }),
+    ).toBe('WORKSPACE_NOT_FOUND')
+    const capped = formatSwitchFailureDetail('AGENT_NOT_FOUND', {
+      targetHint: 'x'.repeat(300),
+    })
+    expect(capped).toHaveLength(200)
+    expect(capped.startsWith('AGENT_NOT_FOUND: ')).toBe(true)
+  })
+})
+
+describe('workspace default agent adoption and sticky restart', () => {
+  function workspaceDefaultConfig(): BridgeConfig {
+    return makeConfig((input) => {
+      ;(input['alexa'] as Record<string, unknown>)['syncBudgetMs'] = 1000
+      input['defaults'] = {
+        agentId: 'agy',
+        securityMode: 'read-only',
+        jobTimeoutMs: 5000,
+      }
+      input['agents'] = {
+        agy: {
+          driver: 'antigravity',
+          displayName: 'Antigravity',
+          aliases: ['agy', 'antigravity'],
+          enabled: true,
+          driverConfig: {},
+        },
+        opencode: {
+          driver: 'opencode',
+          displayName: 'OpenCode',
+          aliases: ['open code'],
+          enabled: true,
+          driverConfig: {},
+        },
+      }
+      input['workspaces'] = {
+        labpin: {
+          path: '/tmp/labpin',
+          displayName: 'Labpin',
+          aliases: ['labpin'],
+          defaultAgentId: 'opencode',
+          securityModeOverrides: {},
+        },
+        'sin-default': {
+          path: '/tmp/sin-default',
+          displayName: 'Sin Default',
+          aliases: ['sin-default'],
+          securityModeOverrides: {},
+        },
+      }
+    })
+  }
+
+  function restartableManager(
+    dbPath: string,
+    config: BridgeConfig,
+    driver: AgentDriver,
+  ): { manager: JobManager; store: SqliteStore } {
+    const store = new SqliteStore(dbPath)
+    const resolver = new AgentWorkspaceResolver(config, store)
+    const manager = new JobManager({
+      config,
+      store,
+      resolver,
+      registry: { getDriver: () => driver },
+    })
+    stores.push(store)
+    managers.push(manager)
+    return { manager, store }
+  }
+
+  it('preserves sticky agent across restart and adopts workspace default on explicit switch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aata-track2-'))
+    tempDirs.push(dir)
+    const dbPath = join(dir, 'aata.sqlite')
+    const config = workspaceDefaultConfig()
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({ type: 'completed', rawText: 'ok' })
+      }, 10)
+      return handle()
+    })
+
+    const firstStore = new SqliteStore(dbPath)
+    firstStore.upsertUserContext('u1', {
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+    firstStore.close()
+
+    const { manager, store } = restartableManager(dbPath, config, driver)
+    await manager.startConversation('u1')
+    expect(store.getUserContext('u1')).toMatchObject({
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'hello',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('completed')
+    expect(ask.agentId).toBe('agy')
+    expect(ask.workspaceId).toBe('labpin')
+    expect(store.getUserContext('u1')).toMatchObject({
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+
+    const switched = await manager.switchContext({
+      userId: 'u1',
+      locale: 'es-ES',
+      targetHint: 'proyecto labpin',
+    })
+    expect(switched.ok).toBe(true)
+    expect(switched.agentId).toBe('opencode')
+    expect(switched.workspaceId).toBe('labpin')
+    expect(switched.speechText).toBe(
+      message('es-ES', 'contextSwitchedWorkspaceDefaultLive', {
+        agent: 'OpenCode',
+        workspace: 'Labpin',
+      }),
+    )
+    expect(store.getUserContext('u1')).toMatchObject({
+      activeAgentId: 'opencode',
+      activeWorkspaceId: 'labpin',
+    })
+  })
+
+  it('keeps the sticky agent when the switched workspace has no default agent', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      configure: (input) => {
+        ;(input['alexa'] as Record<string, unknown>)['syncBudgetMs'] = 1000
+        input['defaults'] = {
+          agentId: 'agy',
+          securityMode: 'read-only',
+          jobTimeoutMs: 5000,
+        }
+        input['agents'] = {
+          agy: {
+            driver: 'antigravity',
+            displayName: 'Antigravity',
+            aliases: ['agy', 'antigravity'],
+            enabled: true,
+            driverConfig: {},
+          },
+          opencode: {
+            driver: 'opencode',
+            displayName: 'OpenCode',
+            aliases: ['open code'],
+            enabled: true,
+            driverConfig: {},
+          },
+        }
+        input['workspaces'] = {
+          labpin: {
+            path: '/tmp/labpin',
+            displayName: 'Labpin',
+            aliases: ['labpin'],
+            defaultAgentId: 'opencode',
+            securityModeOverrides: {},
+          },
+          'sin-default': {
+            path: '/tmp/sin-default',
+            displayName: 'Sin Default',
+            aliases: ['sin-default'],
+            securityModeOverrides: {},
+          },
+        }
+      },
+    })
+    store.upsertUserContext('u1', {
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+    const switched = await manager.switchContext({
+      userId: 'u1',
+      locale: 'en-US',
+      targetHint: 'project sin-default',
+    })
+    expect(switched.ok).toBe(true)
+    expect(switched.agentId).toBe('agy')
+    expect(switched.workspaceId).toBe('sin-default')
+    expect(switched.speechText).toBe(
+      message('en-US', 'contextSwitchedWorkspaceLive', {
+        agent: 'Antigravity',
+        workspace: 'Sin Default',
+      }),
+    )
+    expect(store.getUserContext('u1')).toMatchObject({
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'sin-default',
+    })
+  })
+
+  it('honors an explicit agent even when the workspace has a default agent', async () => {
+    const config = workspaceDefaultConfig()
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'aata-track2-'))
+    tempDirs.push(dir)
+    const { manager, store } = restartableManager(
+      join(dir, 'aata.sqlite'),
+      config,
+      driver,
+    )
+    store.upsertUserContext('u1', {
+      activeAgentId: 'opencode',
+      activeWorkspaceId: 'labpin',
+    })
+    const switched = await manager.switchContext({
+      userId: 'u1',
+      locale: 'en-US',
+      targetHint: 'agent agy in project labpin',
+    })
+    expect(switched.ok).toBe(true)
+    expect(switched.agentId).toBe('agy')
+    expect(switched.workspaceId).toBe('labpin')
+    expect(switched.speechText).toBe(
+      message('en-US', 'contextSwitchedWorkspaceLive', {
+        agent: 'Antigravity',
+        workspace: 'Labpin',
+      }),
+    )
+    expect(store.getUserContext('u1')).toMatchObject({
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+  })
+
+  it('uses the workspace-default ask-new-session message when a session exists', async () => {
+    const config = workspaceDefaultConfig()
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'aata-track2-'))
+    tempDirs.push(dir)
+    const { manager, store } = restartableManager(
+      join(dir, 'aata.sqlite'),
+      config,
+      driver,
+    )
+    store.upsertUserContext('u1', {
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+    store.upsertSession('u1', 'opencode', 'labpin', 'existing-session')
+    const switched = await manager.switchContext({
+      userId: 'u1',
+      locale: 'en-US',
+      targetHint: 'agent opencode in project labpin',
+    })
+    expect(switched.ok).toBe(true)
+    expect(switched.hasExistingSession).toBe(true)
+    expect(switched.speechText).toBe(
+      message('en-US', 'contextSwitchedAskNewSession', {
+        agent: 'OpenCode',
+      }),
+    )
+
+    store.upsertUserContext('u1', {
+      activeAgentId: 'agy',
+      activeWorkspaceId: 'labpin',
+    })
+    const workspaceDefaultSwitch = await manager.switchContext({
+      userId: 'u1',
+      locale: 'en-US',
+      targetHint: 'project labpin',
+    })
+    expect(workspaceDefaultSwitch.speechText).toBe(
+      message('en-US', 'contextSwitchedWorkspaceDefaultAskNewSession', {
+        agent: 'OpenCode',
+        workspace: 'Labpin',
+      }),
+    )
   })
 })

@@ -6,6 +6,9 @@ import type { SupportedLocale } from '@any-agent-alexa/core'
 import {
   SkillPublisherError,
   type AlexaSkillPublisher,
+  type RemoteLanguageModel,
+  type RemoteLanguageModelIntent,
+  type RemoteLanguageModelType,
   type RemoteSkillManifestSummary,
   type RemoteSkillSummary,
   type SkillStatusSnapshot,
@@ -137,6 +140,79 @@ function parseJsonOutput(stdout: string): unknown {
     return JSON.parse(trimmed.slice(start, end + 1)) as unknown
   } catch {
     return undefined
+  }
+}
+
+function parseLanguageModelSlots(
+  value: unknown,
+): RemoteLanguageModelIntent['slots'] {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  const slots: NonNullable<RemoteLanguageModelIntent['slots']> = []
+  for (const candidate of value) {
+    const item = record(candidate)
+    const name = stringField(item, ['name'])
+    const type = stringField(item, ['type'])
+    if (name !== undefined && type !== undefined) {
+      slots.push({ name, type })
+    }
+  }
+  return slots
+}
+
+function parseStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  const result: string[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string') {
+      result.push(entry)
+    }
+  }
+  return result
+}
+
+function parseRemoteLanguageModel(
+  languageModel: JsonRecord,
+): RemoteLanguageModel {
+  const invocationName = stringField(languageModel, ['invocationName'])
+  const intents: RemoteLanguageModelIntent[] = []
+  if (Array.isArray(languageModel['intents'])) {
+    for (const candidate of languageModel['intents']) {
+      const item = record(candidate)
+      const name = stringField(item, ['name'])
+      if (name === undefined) {
+        continue
+      }
+      const slots = parseLanguageModelSlots(item['slots'])
+      const samples = parseStringList(item['samples'])
+      intents.push({
+        name,
+        ...(slots !== undefined ? { slots } : {}),
+        ...(samples !== undefined ? { samples } : {}),
+      })
+    }
+  }
+  const types: RemoteLanguageModelType[] = []
+  if (Array.isArray(languageModel['types'])) {
+    for (const candidate of languageModel['types']) {
+      const item = record(candidate)
+      const name = stringField(item, ['name'])
+      if (name === undefined) {
+        continue
+      }
+      types.push({
+        name,
+        ...(Array.isArray(item['values']) ? { values: item['values'] } : {}),
+      })
+    }
+  }
+  return {
+    ...(invocationName !== undefined ? { invocationName } : {}),
+    intents,
+    types,
   }
 }
 
@@ -532,12 +608,12 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     return vendors
   }
 
-  async listSkills(vendorId: string): Promise<RemoteSkillSummary[]> {
+  async listSkills(_vendorId?: string): Promise<RemoteSkillSummary[]> {
     const skills: RemoteSkillSummary[] = []
     const seenTokens = new Set<string>()
     let nextToken: string | undefined
     for (let page = 0; page < MAX_LIST_SKILLS_PAGES; page += 1) {
-      const args = ['list-skills-for-vendor', '--vendor-id', vendorId]
+      const args = ['list-skills-for-vendor']
       if (nextToken !== undefined) {
         args.push('--next-token', nextToken)
       }
@@ -735,10 +811,10 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     }
   }
 
-  async getInteractionModelInvocationName(
+  async getInteractionModel(
     skillId: string,
     locale: SupportedLocale,
-  ): Promise<string | undefined> {
+  ): Promise<RemoteLanguageModel | undefined> {
     const result = await this.runSmapiCommand([
       'get-interaction-model',
       '--skill-id',
@@ -779,7 +855,14 @@ export class AskCliSkillPublisher implements AlexaSkillPublisher {
     if (languageModel === null) {
       return undefined
     }
-    return stringField(languageModel, ['invocationName'])
+    return parseRemoteLanguageModel(languageModel)
+  }
+
+  async getInteractionModelInvocationName(
+    skillId: string,
+    locale: SupportedLocale,
+  ): Promise<string | undefined> {
+    return (await this.getInteractionModel(skillId, locale))?.invocationName
   }
 
   private async withTempJsonFile<T>(

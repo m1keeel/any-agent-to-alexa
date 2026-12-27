@@ -34,23 +34,27 @@ const ES: SpeechStrings = {
     'Perfecto, seguimos con la sesión anterior de {agent}. Te escucho.',
   stopWaiting:
     'Vale, dejo la tarea en segundo plano. Pregúntame cuando quieras.',
+  followupDeclined:
+    'De acuerdo. Dime si necesitas algo más, o di salir para cerrar.',
   yesUtterance: 'Sí',
   noUtterance: 'No',
   askEmpty:
     'No he entendido la petición. Dime qué quieres preguntarle al agente.',
   askEmptyReprompt:
-    'Por ejemplo: dile a Claude que cuáles son las pull requests abiertas.',
+    'Por ejemplo: dile a Claude que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
   switchEmpty: 'Dime a qué agente o proyecto quieres cambiar.',
   switchEmptyReprompt:
     'Por ejemplo: cambia a Claude, o usa el proyecto backend.',
   newConversation:
     'He empezado una conversación nueva y he olvidado la tarea anterior. ¿Qué quieres preguntar?',
-  help: 'Puedes decir: dile a Claude que revise los tests, pregunta a OpenCode cómo van las tareas, cambia a Claude, nueva conversación, cómo va, léeme el resultado, o cancela la tarea.',
-  helpReprompt: 'Prueba con: dile a Claude que revise los tests.',
+  help: 'Puedes decir: dile a Claude que revise los tests, dime qué archivos hay, o ahora crea una lista de tareas. También puedes cambiar de agente, iniciar una conversación nueva, preguntar cómo va, pedir el resultado, cancelar la tarea, o di salir para cerrar.',
+  helpReprompt:
+    'Prueba con: dile a Claude que revise los tests, o dime qué archivos hay.',
   goodbye: 'Hasta luego.',
   fallback:
-    'No te he entendido. Empieza con frases como: dile a Claude que, o pregunta a OpenCode.',
-  fallbackReprompt: 'Por ejemplo: dile a Claude que revise los tests.',
+    'No te he entendido. Empieza con una frase como: dile a Claude que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
+  fallbackReprompt:
+    'Por ejemplo: dile a Claude que revise los tests, o dime qué archivos hay.',
   confirmPinEmpty:
     'No he entendido el PIN. Di: confirmo con pin, seguido de tu código de cuatro dígitos.',
   confirmPinReprompt: 'Por ejemplo: confirmo con pin uno dos tres cuatro.',
@@ -76,21 +80,26 @@ const EN: SpeechStrings = {
     'Okay, we will keep the previous {agent} session. Go ahead.',
   stopWaiting:
     'Okay, I will leave the task in the background. Ask me whenever you like.',
+  followupDeclined:
+    'Okay. Let me know if you need anything else, or say stop or close to end the call.',
   yesUtterance: 'Yes',
   noUtterance: 'No',
   askEmpty: 'I did not catch the request. Tell me what to ask the agent.',
-  askEmptyReprompt: 'For example: ask Claude to list the open pull requests.',
+  askEmptyReprompt:
+    'For example: tell Claude to check the tests, or tell me what files exist. Say stop or close to end the call.',
   switchEmpty: 'Tell me which agent or project to switch to.',
   switchEmptyReprompt:
     'For example: switch to Claude, or use the backend project.',
   newConversation:
     'I started a new conversation and forgot the previous task. What would you like to ask?',
-  help: 'You can say: tell Claude to check the tests, ask OpenCode how it is going, switch to Claude, start a new conversation, what is the status, read me the result, or cancel the task.',
-  helpReprompt: 'Try: tell Claude to check the tests.',
+  help: 'You can say: tell Claude to check the tests, tell me what files exist, or now create a task list. You can also switch agents, start a new conversation, ask how it is going, read the result, cancel the task, or say stop or close to end the call.',
+  helpReprompt:
+    'Try: tell Claude to check the tests, or tell me what files exist.',
   goodbye: 'Goodbye.',
   fallback:
-    'I did not understand. Start with phrases like: tell Claude to, or ask OpenCode.',
-  fallbackReprompt: 'For example: tell Claude to check the tests.',
+    'I did not understand. Start with a phrase like: tell Claude to check the tests, or tell me what files exist. Say stop or close to end the call.',
+  fallbackReprompt:
+    'For example: tell Claude to check the tests, or tell me what files exist.',
   confirmPinEmpty:
     'I did not catch the PIN. Say: confirm with pin, followed by your four digit code.',
   confirmPinReprompt: 'For example: confirm with pin one two three four.',

@@ -190,6 +190,13 @@ export function buildProgram(): Command {
     .option('--accessible', 'use accessible prompt rendering')
   program.configureHelp({ showGlobalOptions: true })
 
+  const setupLeafHelp = (command: Command): Command =>
+    command.configureHelp({
+      showGlobalOptions: true,
+      visibleGlobalOptions: () =>
+        program.options.filter((option) => !option.hidden),
+    })
+
   const setup = program
     .command('setup')
     .description('Guided first-run setup, reconciliation and resume')
@@ -232,12 +239,15 @@ export function buildProgram(): Command {
       })
     })
 
-  setup
-    .command('status')
-    .description('Read-only preflight of runtime, onboarding state and tools')
-    .action(async () => {
-      process.exitCode = await runSetupStatus(globalOptions(program))
-    })
+  setupLeafHelp(
+    setup
+      .command('status')
+      .description(
+        'Read-only preflight of runtime, onboarding state and tools',
+      ),
+  ).action(async () => {
+    process.exitCode = await runSetupStatus(globalOptions(program))
+  })
 
   setup
     .command('init')
@@ -307,30 +317,31 @@ export function buildProgram(): Command {
       process.exitCode = await runSetupInit(merged)
     })
 
-  setup
-    .command('pair')
-    .description('Capture a verified Alexa user ID without writing files')
-    .option('--application-id <id>', 'Alexa Skill ID')
-    .option('--port <n>', 'local port for the pairing listener')
-    .option('--timeout <seconds>', 'pairing timeout in seconds (5-600)')
-    .action(
-      async (options: {
-        applicationId?: string
-        port?: string
-        timeout?: string
-      }) => {
-        const port = parseStrictIntOption(options.port)
-        const timeout = parseStrictIntOption(options.timeout)
-        const parent = setup.opts<{ applicationId?: string }>()
-        const applicationId = options.applicationId ?? parent.applicationId
-        process.exitCode = await runSetupPair({
-          ...globalOptions(program),
-          ...(applicationId !== undefined ? { applicationId } : {}),
-          ...(port !== undefined ? { port } : {}),
-          ...(timeout !== undefined ? { timeout } : {}),
-        })
-      },
-    )
+  setupLeafHelp(
+    setup
+      .command('pair')
+      .description('Capture a verified Alexa user ID without writing files')
+      .option('--application-id <id>', 'Alexa Skill ID')
+      .option('--port <n>', 'local port for the pairing listener')
+      .option('--timeout <seconds>', 'pairing timeout in seconds (5-600)'),
+  ).action(
+    async (options: {
+      applicationId?: string
+      port?: string
+      timeout?: string
+    }) => {
+      const port = parseStrictIntOption(options.port)
+      const timeout = parseStrictIntOption(options.timeout)
+      const parent = setup.opts<{ applicationId?: string }>()
+      const applicationId = options.applicationId ?? parent.applicationId
+      process.exitCode = await runSetupPair({
+        ...globalOptions(program),
+        ...(applicationId !== undefined ? { applicationId } : {}),
+        ...(port !== undefined ? { port } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
+      })
+    },
+  )
 
   program
     .command('start')

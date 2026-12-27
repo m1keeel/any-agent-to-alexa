@@ -470,6 +470,25 @@ Progressive Responses send at most `alexa.progressiveResponse.maxDirectives`
 `needs_approval` job or bypasses the 4-digit PIN gate; `"Yes"`/`"Sí"` during
 `agent_followup` is forwarded through the normal policy pipeline.
 
+#### Speaking naturally with Alexa carriers
+
+Alexa requires a carrier phrase around every `AMAZON.SearchQuery` slot and
+strips that phrase before filling `intent.slots.query.value`. AATA therefore
+uses only non-semantic wrapper phrases in the interaction models; an action
+verb or question word placed in the carrier position would be silently
+dropped before it reaches the agent or the audit log. Keep the wrapper
+neutral and put the full request after it:
+
+- Spanish: _"dile a Claude que revise los tests"_ / _"dime qué archivos hay"_ /
+  _"ahora crea una lista de tareas"_.
+- English: _"tell Claude to check the tests"_ / _"tell me what files exist"_ /
+  _"now create a task list"_.
+
+When an agent ends with a follow-up question, say _"no"_ to decline it: AATA
+keeps the call open with a neutral acknowledgement and does not create a job
+or ask for a PIN. To end the call, say _"salir"_ or _"cerrar"_ (Spanish) or
+_"stop"_, _"close"_, or _"exit"_ (English).
+
 #### ACP keep-alive pool
 
 ACP-backed drivers (`acp`, `antigravity`, `hermes`, and OpenCode 2.x) keep idle

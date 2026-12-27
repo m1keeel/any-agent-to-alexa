@@ -160,7 +160,7 @@ function finishPrompt(text, stopReason = 'end_turn') {
   pendingPromptId = null
 }
 
-function requestPermission(kind, label) {
+function requestPermission(kind, label, toolCall = {}) {
   return new Promise((resolve) => {
     permissionResolver = resolve
     send({
@@ -169,7 +169,12 @@ function requestPermission(kind, label) {
       method: 'session/request_permission',
       params: {
         sessionId: activeSessionId,
-        toolCall: { toolCallId: 'agy-tool-1', kind, title: label },
+        toolCall: {
+          toolCallId: 'agy-tool-1',
+          kind,
+          title: label,
+          ...toolCall,
+        },
         options: [
           { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
@@ -421,7 +426,33 @@ lines.on('line', async (line) => {
         rawInput: { CommandLine: 'git status --short' },
         status: 'pending',
       })
+      finishPrompt('Safe command completed')
+      return
+    }
+    if (text.includes('unprompted unsafe run')) {
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'guard-unsafe-run',
+        title: 'run_command',
+        kind: 'execute',
+        rawInput: { CommandLine: 'rm -rf build' },
+        status: 'pending',
+      })
       finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('permission safe command')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      finishPrompt(`Safe command decision ${decision}`)
+      return
+    }
+    if (text.includes('permission unsafe command')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'rm -rf /' },
+      })
+      finishPrompt(`Unsafe command decision ${decision}`)
       return
     }
     if (text.includes('tool progress')) {

@@ -16,9 +16,9 @@ const managers: JobManager[] = []
 const stores: SqliteStore[] = []
 
 const GENERIC_ES =
-  'El agente intentó realizar una acción de escritura, lo cual está bloqueado en modo de solo lectura.'
+  'El agente intentó modificar archivos, lo cual está bloqueado en modo de solo lectura.'
 const GENERIC_EN =
-  'The agent tried to perform a write action, which is blocked in read-only mode.'
+  'The agent tried to modify files, which is blocked in read-only mode.'
 
 function workspace(
   path: string,
@@ -183,7 +183,7 @@ describe('read-only denial speech', () => {
     })
 
     const expected =
-      'El workspace Lab está configurado en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.'
+      'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.'
     expect(result.outcome).toBe('error')
     expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
     expect(result.speechText).toBe(expected)
@@ -214,7 +214,7 @@ describe('read-only denial speech', () => {
     })
 
     expect(result.speechText).toBe(
-      'The workspace Lab is configured as read-only. Say: use project dev, to work with write permissions.',
+      'The agent tried to modify files in Lab, which is read-only. Say: use project dev, to work with write permissions.',
     )
     expect(result.speechText).toContain('use project dev')
   })
@@ -234,7 +234,7 @@ describe('read-only denial speech', () => {
 
     expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
     expect(result.speechText).toBe(
-      'El workspace Lab está configurado en solo lectura.',
+      'El agente intentó modificar archivos en Lab, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.',
     )
     expect(result.speechText).not.toContain('usa el proyecto')
   })
@@ -275,7 +275,7 @@ describe('read-only denial speech', () => {
     })
 
     expect(result.speechText).toBe(
-      'The workspace Lab is configured as read-only.',
+      'The agent tried to modify files in Lab, which is read-only. Change the security mode of this project or use another project with write permissions.',
     )
     expect(result.speechText).not.toContain('use project')
     expect(result.speechText).not.toContain('Docs')
@@ -429,5 +429,223 @@ describe('read-only denial speech', () => {
 
     const status = await manager.getStatus('u1', 'es-ES', result.jobId)
     expect(status.speechText).toBe(result.speechText)
+  })
+
+  it('classifies blocked shell commands without leaking raw commands or paths', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'confirm-write',
+        }),
+      },
+    })
+    const job = insertFailedJob(store, {
+      errorMessage:
+        'Write approval denied: shell /private/secret/script.sh --token=abc',
+      lastToolName: 'shell',
+    })
+
+    const es = await manager.getStatus('u1', 'es-ES', job.id)
+    expect(es.speechText).toBe(
+      'El agente intentó ejecutar un comando en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+    )
+    expect(es.speechText).not.toContain('/private')
+    expect(es.speechText).not.toContain('script.sh')
+    expect(es.speechText).not.toContain('--token')
+    expect(es.speechText).not.toContain('shell')
+
+    const en = await manager.getStatus('u1', 'en-US', job.id)
+    expect(en.speechText).toBe(
+      'The agent tried to run a command in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+    )
+  })
+
+  it('uses the security-mode guidance when no writable workspace exists', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+      },
+    })
+    const job = insertFailedJob(store, {
+      errorMessage: 'Write approval denied: run command',
+      lastToolName: 'bash',
+    })
+
+    const es = await manager.getStatus('u1', 'es-ES', job.id)
+    expect(es.speechText).toBe(
+      'El agente intentó ejecutar un comando en Lab, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.',
+    )
+    const en = await manager.getStatus('u1', 'en-US', job.id)
+    expect(en.speechText).toBe(
+      'The agent tried to run a command in Lab, which is read-only. Change the security mode of this project or use another project with write permissions.',
+    )
+  })
+
+  it('classifies file edits without leaking filenames', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+      },
+    })
+    const job = insertFailedJob(store, {
+      errorMessage: 'Write approval denied: edit /srv/lab/secret-plan.txt',
+      lastToolName: 'edit',
+    })
+
+    const en = await manager.getStatus('u1', 'en-US', job.id)
+    expect(en.speechText).toBe(
+      'The agent tried to modify files in Lab, which is read-only. Change the security mode of this project or use another project with write permissions.',
+    )
+    expect(en.speechText).not.toContain('secret-plan')
+    expect(en.speechText).not.toContain('/srv/lab')
+  })
+
+  it('falls back to generic wording when the blocked action is unclear', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'auto',
+        }),
+      },
+    })
+    const job = insertFailedJob(store, {
+      errorMessage: 'Write approval denied: action',
+      lastToolName: null,
+    })
+
+    const es = await manager.getStatus('u1', 'es-ES', job.id)
+    expect(es.speechText).toBe(
+      'El agente intentó realizar una acción de escritura en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+    )
+    const en = await manager.getStatus('u1', 'en-US', job.id)
+    expect(en.speechText).toBe(
+      'The agent tried to perform a write action in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+    )
+  })
+
+  it('classifies file edits as file when paths contain command words', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'confirm-write',
+        }),
+      },
+    })
+
+    for (const [lastToolName, errorMessage, leaked] of [
+      ['edit', 'Write approval denied: edit src/process.ts', 'process'],
+      ['write', 'Write approval denied: write src/git.ts', 'git'],
+      ['edit', 'Write approval denied: edit src/node.ts', 'node'],
+      ['edit', 'Write approval denied: edit src/find.ts', 'find'],
+      ['edit', 'Write approval denied: edit src/shell.ts', 'shell'],
+      ['edit', 'Write approval denied: edit src/cat.ts', 'cat'],
+      ['edit', 'Write approval denied: edit src/head.ts', 'head'],
+      ['edit', 'Write approval denied: edit src/tail.ts', 'tail'],
+      ['edit', 'Write approval denied: edit src/command.ts', 'command'],
+      ['edit', 'Write approval denied: edit src/rm.ts', 'rm'],
+      ['edit', 'Write approval denied: edit src/mv.ts', 'mv'],
+      ['edit', 'Write approval denied: edit src/cp.ts', 'cp'],
+    ] as const) {
+      const job = insertFailedJob(store, { errorMessage, lastToolName })
+      const en = await manager.getStatus('u1', 'en-US', job.id)
+      expect(en.speechText).toContain('modify files')
+      expect(en.speechText).not.toContain('run a command')
+      expect(en.speechText).not.toContain('src/')
+      expect(en.speechText).not.toMatch(new RegExp(`\\b${leaked}\\b`, 'i'))
+
+      const es = await manager.getStatus('u1', 'es-ES', job.id)
+      expect(es.speechText).toContain('modificar archivos')
+      expect(es.speechText).not.toContain('ejecutar un comando')
+    }
+
+    const messageOnly = insertFailedJob(store, {
+      errorMessage: 'Write approval denied: edit src/process.ts',
+      lastToolName: null,
+    })
+    const messageOnlyStatus = await manager.getStatus(
+      'u1',
+      'en-US',
+      messageOnly.id,
+    )
+    expect(messageOnlyStatus.speechText).toContain('modify files')
+    expect(messageOnlyStatus.speechText).not.toContain('run a command')
+    expect(messageOnlyStatus.speechText).not.toContain('process')
+  })
+
+  it('prioritizes explicit file edits in errorMessage over a stale lastToolName', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'confirm-write',
+        }),
+      },
+    })
+
+    for (const [errorMessage, leaked] of [
+      ['Write approval denied: write_file', 'write_file'],
+      ['Write approval denied: edit src/process.ts', 'process.ts'],
+    ] as const) {
+      const job = insertFailedJob(store, {
+        lastToolName: 'execute',
+        errorMessage,
+      })
+
+      const en = await manager.getStatus('u1', 'en-US', job.id)
+      expect(en.speechText).toBe(
+        'The agent tried to modify files in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+      )
+      expect(en.speechText).not.toContain('run a command')
+      expect(en.speechText).not.toContain(leaked)
+
+      const es = await manager.getStatus('u1', 'es-ES', job.id)
+      expect(es.speechText).toBe(
+        'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+      )
+      expect(es.speechText).not.toContain('ejecutar un comando')
+    }
+  })
+
+  it('classifies blocked actions from lastToolName and inside and outside workspaces', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+      },
+    })
+    const shellJob = insertFailedJob(store, {
+      errorMessage: null,
+      lastToolName: 'shell',
+      workspaceId: null,
+    })
+    expect(
+      (await manager.getStatus('u1', 'en-US', shellJob.id)).speechText,
+    ).toBe(
+      'The agent tried to run a command, which is blocked in read-only mode.',
+    )
+
+    const fileJob = insertFailedJob(store, {
+      errorMessage: null,
+      lastToolName: 'write',
+      workspaceId: null,
+    })
+    expect(
+      (await manager.getStatus('u1', 'es-ES', fileJob.id)).speechText,
+    ).toBe(
+      'El agente intentó modificar archivos, lo cual está bloqueado en modo de solo lectura.',
+    )
+
+    const genericJob = insertFailedJob(store, {
+      errorMessage: null,
+      lastToolName: null,
+      workspaceId: null,
+    })
+    expect(
+      (await manager.getStatus('u1', 'en-US', genericJob.id)).speechText,
+    ).toBe(
+      'The agent tried to perform a write action, which is blocked in read-only mode.',
+    )
   })
 })

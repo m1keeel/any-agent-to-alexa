@@ -332,10 +332,13 @@ them to make an integration work.
   by the composite key above and must terminate on TTL expiry, errors,
   cancellation, session disposal, LRU eviction, and shutdown with no leaked
   processes or timers.
-- **Read-only is per driver:** `claude-code` uses its plan permission mode, `acp`
-  fails closed on write/execute tool calls, `antigravity` inherits the ACP guard
-  with plan session mode, `opencode` 1.x rejects permission requests and 2.x
-  inherits the ACP guard, and `generic-cli` relies on its configured command.
+- **Read-only is per driver:** `claude-code` uses its plan permission mode,
+  `acp` fails closed on write/execute tool calls except pre-execution shell
+  commands explicitly validated by the strict, shell-metacharacter-free allowlist
+  in `packages/drivers/src/acp/readonly-commands.ts`, `antigravity` inherits the
+  ACP guard with plan session mode, `opencode` 1.x rejects permission requests
+  while 2.x selects `sessionMode: 'plan'` and inherits the ACP guard, and
+  `generic-cli` relies on its configured command.
 - **Outbound isolation:** `alexacli` commands and webhook deliveries are
   asynchronous and audited. Never log webhook secrets, `Authorization` headers,
   or Amazon tokens. A failing Echo or webhook must never fail a job, delay

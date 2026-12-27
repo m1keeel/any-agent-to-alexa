@@ -367,21 +367,52 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       }
     })
 
-    it('includes the Phase 2 one-shot carriers and keep-waiting phrases', () => {
+    it('uses only non-semantic wrapper carriers for AskAgentIntent', () => {
       const ask = model.intents.find((entry) => entry.name === 'AskAgentIntent')
+      expect(ask?.samples).toEqual(
+        locale === 'en-US'
+          ? [
+              'ask {query}',
+              'tell it to {query}',
+              'tell me {query}',
+              'can you {query}',
+              'i want to {query}',
+              'i need to {query}',
+              'that {query}',
+              'to {query}',
+              'about {query}',
+              'now {query}',
+              'and {query}',
+              'but {query}',
+              'then {query}',
+              'also {query}',
+            ]
+          : [
+              'dile a {query}',
+              'pregúntale a {query}',
+              'pregunta {query}',
+              'dime {query}',
+              'consulta {query}',
+              'puedes {query}',
+              'quiero {query}',
+              'necesito {query}',
+              'que {query}',
+              'con {query}',
+              'sobre {query}',
+              'ahora {query}',
+              'y {query}',
+              'pero {query}',
+              'entonces {query}',
+              'también {query}',
+            ],
+      )
+    })
+
+    it('keeps one-shot keep-waiting phrases on StatusIntent', () => {
       const status = model.intents.find(
         (entry) => entry.name === 'StatusIntent',
       )
       if (locale === 'en-US') {
-        expect(ask?.samples).toEqual(
-          expect.arrayContaining([
-            'ask {query}',
-            'tell it to {query}',
-            'can you {query}',
-            'continue {query}',
-            'run {query}',
-          ]),
-        )
         expect(status?.samples).toEqual(
           expect.arrayContaining([
             'keep waiting',
@@ -391,18 +422,6 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
           ]),
         )
       } else {
-        expect(ask?.samples).toEqual(
-          expect.arrayContaining([
-            'dile a {query}',
-            'pregúntale a {query}',
-            'pregunta {query}',
-            'revisa {query}',
-            'qué {query}',
-            'cómo {query}',
-            'sigue {query}',
-            'continúa {query}',
-          ]),
-        )
         expect(status?.samples).toEqual(
           expect.arrayContaining([
             'sigue esperando',
@@ -413,8 +432,74 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
         )
       }
     })
+
+    it('declares explicit close samples on AMAZON.StopIntent', () => {
+      const stop = model.intents.find(
+        (entry) => entry.name === 'AMAZON.StopIntent',
+      )
+      expect(stop?.samples).toEqual(
+        locale === 'en-US' ? ['close', 'exit'] : ['salir', 'cerrar'],
+      )
+    })
   },
 )
+
+const FORBIDDEN_ASK_PREFIXES = [
+  'crea',
+  'arregla',
+  'busca',
+  'explica',
+  'explícame',
+  'revisa',
+  'haz',
+  'sigue',
+  'continúa',
+  'qué',
+  'cómo',
+  'por qué',
+  'cuál',
+  'create',
+  'fix',
+  'find',
+  'explain',
+  'check',
+  'do',
+  'run',
+  'continue',
+  'what',
+  'what is',
+  'how',
+  'why',
+  'which',
+] as const
+
+describe('AskAgentIntent carrier prefix regression', () => {
+  it.each(LOCALE_MANIFEST.map((entry) => entry.locale))(
+    'never uses a semantic verb or interrogative prefix in %s',
+    (locale) => {
+      const model = readJson<InteractionModel>(
+        `interactionModels/custom/${locale}.json`,
+      ).interactionModel.languageModel
+      const ask = model.intents.find((entry) => entry.name === 'AskAgentIntent')
+      expect(ask?.samples?.length).toBeGreaterThan(0)
+      for (const sample of ask?.samples ?? []) {
+        const prefix = (sample.split('{query}')[0] ?? '').trim().toLowerCase()
+        expect(
+          prefix.length,
+          `sample "${sample}" must have a carrier prefix`,
+        ).toBeGreaterThan(0)
+        for (const forbidden of FORBIDDEN_ASK_PREFIXES) {
+          const hasForbiddenPrefix =
+            prefix === forbidden || prefix.startsWith(`${forbidden} `)
+          expect(
+            hasForbiddenPrefix,
+            `sample "${sample}" in ${locale} starts with forbidden semantic prefix "${forbidden}"`,
+          ).toBe(false)
+        }
+      }
+    },
+  )
+})
 
 describe('LOCALE_MANIFEST interaction models', () => {
   it.each(LOCALE_MANIFEST.map((entry) => entry.locale))(

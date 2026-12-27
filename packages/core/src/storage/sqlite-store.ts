@@ -516,6 +516,37 @@ export class SqliteStore {
     return Number(row?.['tool_call_count'] ?? 0)
   }
 
+  updateJobToolProgress(
+    jobId: string,
+    summary: string,
+    toolName?: string,
+    target?: string,
+    targetKind?: ProgressTargetKind,
+  ): number {
+    this.db
+      .prepare(
+        `UPDATE jobs
+            SET progress_summary = ?,
+                last_tool_name = ?,
+                last_progress_target = ?,
+                last_progress_target_kind = ?,
+                updated_at = ?
+          WHERE id = ?`,
+      )
+      .run(
+        summary,
+        toolName ?? null,
+        target ?? null,
+        targetKind ?? null,
+        this.now(),
+        jobId,
+      )
+    const row = this.db
+      .prepare('SELECT tool_call_count FROM jobs WHERE id = ?')
+      .get(jobId)
+    return Number(row?.['tool_call_count'] ?? 0)
+  }
+
   updateJobSessionId(jobId: string, externalSessionId: string): void {
     this.db
       .prepare(

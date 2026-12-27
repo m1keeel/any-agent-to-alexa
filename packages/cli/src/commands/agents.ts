@@ -515,7 +515,7 @@ export async function runAgentsAdd(
         `Default agent: ${String(defaults['agentId'])}`,
       ],
       humanLines: [`Agent "${identity.id}" configured.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: context.interactive,
     })
   } catch (error) {
@@ -699,7 +699,7 @@ export async function runAgentsConfigure(
       candidateRaw: candidate,
       planLines: [`Configure agent "${agentId}" (${kind}).`],
       humanLines: [`Agent "${agentId}" updated.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: context.interactive,
     })
   } catch (error) {
@@ -775,7 +775,7 @@ export async function runAgentsRemove(
         `Remove agent "${agentId}" and its workspace security overrides.`,
       ],
       humanLines: [`Agent "${agentId}" removed.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: true,
     })
   } catch (error) {
@@ -822,7 +822,7 @@ export async function runAgentsDefault(
       candidateRaw: candidate,
       planLines: [`Set default agent to "${agentId}".`],
       humanLines: [`Default agent set to "${agentId}".`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: false,
     })
   } catch (error) {

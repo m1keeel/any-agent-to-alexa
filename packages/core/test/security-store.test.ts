@@ -194,6 +194,40 @@ describe('SqliteStore tool progress', () => {
       store.close()
     }
   })
+
+  it('updates target metadata without incrementing the tool counter', () => {
+    const store = new SqliteStore(':memory:')
+    try {
+      store.insertJob(makeJob({ id: 'job-a' }))
+      expect(store.incrementJobToolProgress('job-a', 'write', 'write')).toBe(1)
+      expect(
+        store.updateJobToolProgress(
+          'job-a',
+          'write: notas.txt',
+          'write',
+          'notas.txt',
+          'file',
+        ),
+      ).toBe(1)
+      const job = store.getJob('job-a')
+      expect(job?.toolCallCount).toBe(1)
+      expect(job?.progressSummary).toBe('write: notas.txt')
+      expect(job?.lastToolName).toBe('write')
+      expect(job?.lastProgressTarget).toBe('notas.txt')
+      expect(job?.lastProgressTargetKind).toBe('file')
+      expect(
+        store.incrementJobToolProgress(
+          'job-a',
+          'read: app.ts',
+          'read',
+          'app.ts',
+          'file',
+        ),
+      ).toBe(2)
+    } finally {
+      store.close()
+    }
+  })
 })
 
 describe('SqliteStore pending approvals', () => {

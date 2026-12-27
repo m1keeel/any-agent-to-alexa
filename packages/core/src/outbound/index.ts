@@ -1,6 +1,7 @@
 export {
   AlexacliOutboundProvider,
   AlexacliProviderError,
+  looksLikeNetworkFailure,
   sanitizeTextForAlexacli,
   type AlexacliErrorCode,
   type AlexacliProviderOptions,
@@ -27,6 +28,7 @@ export {
 export {
   NotificationDispatcher,
   type NotificationDispatchInput,
+  type NotificationDispatchOptions,
   type NotificationDispatcherOptions,
 } from './dispatcher.js'
 export {

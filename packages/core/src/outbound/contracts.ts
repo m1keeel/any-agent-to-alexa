@@ -87,5 +87,10 @@ export interface NotificationChannel {
   readonly type: 'alexa-echo' | 'webhook'
   /** Effective event subscription list, when the channel has one. */
   readonly events?: readonly NotificationEventType[]
+  /**
+   * True when this channel would speak on the same Echo device as the active
+   * voice session, so a terminal notification must wait for the session to end.
+   */
+  targetsActiveVoiceDevice?(deviceId: string | null): boolean
   send(event: NotificationEvent): Promise<NotificationDeliveryResult>
 }

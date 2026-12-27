@@ -205,6 +205,15 @@ If the user wants proactive announcements or `aata echo`:
 3. Give the tunnel command (`tailscale funnel 3456` or the `cloudflared` URL)
    and 2–3 sample voice phrases in the user's enabled locale(s).
 
+   > **Post-setup voice usage tip:** share with the user that Alexa strips
+   > the carrier phrase before the request reaches the bridge, so requests
+   > should start with a neutral wrapper such as _"dile a Claude que revise
+   > los tests"_, _"dime qué archivos hay"_, or _"ahora crea una lista de
+   > tareas"_ (English: _"tell Claude to check the tests"_, _"tell me what
+   > files exist"_, or _"now create a task list"_). Say _"no"_ to decline an
+   > agent's closing follow-up question without starting a job, or _"salir"_
+   > / _"cerrar"_ (English: _"stop"_ / _"close"_) to end the call.
+
 ## Day-2 Reconfiguration & Troubleshooting Cheatsheet
 
 Restart `npx aata-agents start` after configuration changes. Re-run

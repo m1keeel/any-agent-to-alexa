@@ -83,6 +83,13 @@ export function sanitizeTextForAlexacli(text: string): string {
     .trim()
 }
 
+const NETWORK_FAILURE_PATTERN =
+  /no such host|dial tcp|connection refused|network is unreachable|host is unreachable|no route to host|i\/o timeout|tls handshake timeout|econnrefused|enotfound|etimedout|eai_again|econnreset/i
+
+export function looksLikeNetworkFailure(value: string): boolean {
+  return NETWORK_FAILURE_PATTERN.test(value)
+}
+
 function looksLikeAuthFailure(value: string): boolean {
   return /\b(auth|authentication|authenticate|cookie|token|session|login|sign[- ]?in|2fa|otp)\b/i.test(
     value,
@@ -373,6 +380,12 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
     }
 
     const normalized = scrubSecrets(`${result.stderr}\n${result.stdout}`)
+    if (looksLikeNetworkFailure(normalized)) {
+      return {
+        ok: false,
+        detail: `alexacli network/DNS error: ${normalized}`,
+      }
+    }
     if (looksLikeAuthFailure(normalized)) {
       return {
         ok: false,
@@ -462,6 +475,12 @@ export class AlexacliOutboundProvider implements AlexaOutboundProvider {
       return result
     }
     const output = scrubSecrets(`${result.stderr}\n${result.stdout}`)
+    if (looksLikeNetworkFailure(output)) {
+      throw new AlexacliProviderError(
+        'ALEXACLI_FAILED',
+        `alexacli network/DNS error: ${output}`,
+      )
+    }
     if (looksLikeAuthFailure(output)) {
       throw new AlexacliProviderError(
         'ALEXACLI_AUTH_EXPIRED',

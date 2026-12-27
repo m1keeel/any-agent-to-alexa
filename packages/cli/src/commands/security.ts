@@ -329,7 +329,7 @@ export async function runSecurityMode(
           workspaceId !== undefined ? ` in ${workspaceId}` : ''
         }.`,
       ],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: false,
     })
   } catch (error) {
@@ -397,9 +397,12 @@ export async function runSecurityPin(
         candidateRaw: candidate,
         planLines: [`Remove pinHash and pinSalt from ${targetFile}.`],
         humanLines: ['Verbal PIN cleared.'],
-        nextSteps: restartNextSteps([
-          'confirm-write agents will fail closed until a new PIN is configured.',
-        ]),
+        nextSteps: restartNextSteps(
+          [
+            'confirm-write agents will fail closed until a new PIN is configured.',
+          ],
+          context.paths.configPath,
+        ),
         requireConfirmation: false,
       })
     }
@@ -447,7 +450,7 @@ export async function runSecurityPin(
         `Store only the salted scrypt PIN hash and salt in ${targetFile}.`,
       ],
       humanLines: ['Verbal PIN saved.'],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: false,
     })
   } catch (error) {
@@ -549,7 +552,7 @@ export async function runSecurityUsersAdd(
         candidateRaw: candidate,
         planLines: [`Add allowed Alexa user ${trimmed}.`],
         humanLines: [`Allowed Alexa user ${trimmed} added.`],
-        nextSteps: restartNextSteps(),
+        nextSteps: restartNextSteps([], context.paths.configPath),
         requireConfirmation: true,
         data: { mode: loaded.mode, allowedUserIds: next },
       })
@@ -561,7 +564,7 @@ export async function runSecurityUsersAdd(
       identity: { allowedUserIds: next },
       planLines: [`Add allowed Alexa user ${trimmed} to the setup draft.`],
       humanLines: [`Allowed Alexa user ${trimmed} added to setup.json.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: true,
       data: { mode: loaded.mode, allowedUserIds: next },
     })
@@ -618,7 +621,7 @@ export async function runSecurityUsersRemove(
         candidateRaw: candidate,
         planLines: [`Remove allowed Alexa user ${trimmed}.`],
         humanLines: [`Allowed Alexa user ${trimmed} removed.`],
-        nextSteps: restartNextSteps(),
+        nextSteps: restartNextSteps([], context.paths.configPath),
         requireConfirmation: true,
         data: { mode: loaded.mode, allowedUserIds: next },
       })
@@ -630,7 +633,7 @@ export async function runSecurityUsersRemove(
       identity: { allowedUserIds: next },
       planLines: [`Remove allowed Alexa user ${trimmed} from the setup draft.`],
       humanLines: [`Allowed Alexa user ${trimmed} removed from setup.json.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: true,
       data: { mode: loaded.mode, allowedUserIds: next },
     })

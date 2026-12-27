@@ -1,17 +1,38 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { resolveConfigPath } from '@any-agent-alexa/core'
 import {
+  runSecurityMode,
+  runSecurityPin,
   runSecurityUsersAdd,
   runSecurityUsersList,
   runSecurityUsersRemove,
 } from '../src/commands/security.js'
+import { restartNextSteps } from '../src/commands/common.js'
 import { runSetupInit } from '../src/commands/setup-init.js'
 import { loadSetupState } from '../src/config/setup-state.js'
 import { captureIo, readConfig, tempDir, writeCliConfig } from './helpers.js'
 
 function parseJson(lines: readonly string[]): Record<string, unknown> {
   return JSON.parse(lines.join('\n')) as Record<string, unknown>
+}
+
+async function withDefaultConfigEnv<T>(
+  configPath: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const previous = process.env['ANY_AGENT_ALEXA_CONFIG']
+  process.env['ANY_AGENT_ALEXA_CONFIG'] = configPath
+  try {
+    return await action()
+  } finally {
+    if (previous === undefined) {
+      delete process.env['ANY_AGENT_ALEXA_CONFIG']
+    } else {
+      process.env['ANY_AGENT_ALEXA_CONFIG'] = previous
+    }
+  }
 }
 
 describe('aata security users', () => {
@@ -157,6 +178,9 @@ describe('aata security users', () => {
         allowedUserIds: ['amzn1.ask.account.one', 'amzn1.ask.account.two'],
       },
     })
+    expect(parseJson(addCapture.out).nextSteps).toContain(
+      `Restart 'aata --config ${configPath} start' for the changes to take effect.`,
+    )
     expect(
       (readConfig(configPath) as { alexa: { allowedUserIds: string[] } }).alexa
         .allowedUserIds,
@@ -211,6 +235,160 @@ describe('aata security users', () => {
       },
     })
     expect(readFileSync(configPath, 'utf8')).toBe(beforeLast)
+  })
+
+  it('omits --config from restart next steps for the default path', () => {
+    expect(restartNextSteps([], '/custom/path/config.json')).toEqual([
+      "Restart 'aata --config /custom/path/config.json start' for the changes to take effect.",
+    ])
+    expect(restartNextSteps([], resolveConfigPath())).toEqual([
+      "Restart 'aata start' for the changes to take effect.",
+    ])
+    expect(restartNextSteps(['Extra step.'], resolveConfigPath())).toEqual([
+      'Extra step.',
+      "Restart 'aata start' for the changes to take effect.",
+    ])
+  })
+
+  it('propagates custom --config restart hints for mode, pin and removal', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      allowedUserIds: ['amzn1.ask.account.one', 'amzn1.ask.account.two'],
+    })
+    const expected = `Restart 'aata --config ${configPath} start' for the changes to take effect.`
+
+    const modeCapture = captureIo()
+    expect(
+      await runSecurityMode({
+        configPath,
+        agent: 'claude',
+        mode: 'auto',
+        yes: true,
+        json: true,
+        io: modeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(modeCapture.out).nextSteps).toContain(expected)
+
+    const pinCapture = captureIo()
+    expect(
+      await runSecurityPin({
+        configPath,
+        pin: '1234',
+        yes: true,
+        json: true,
+        io: pinCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(pinCapture.out).nextSteps).toContain(expected)
+
+    const removeCapture = captureIo()
+    expect(
+      await runSecurityUsersRemove('amzn1.ask.account.one', {
+        configPath,
+        yes: true,
+        json: true,
+        io: removeCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(parseJson(removeCapture.out).nextSteps).toContain(expected)
+  })
+
+  it('omits --config from mode, pin and removal restart hints for the default path', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      allowedUserIds: ['amzn1.ask.account.one', 'amzn1.ask.account.two'],
+    })
+    await withDefaultConfigEnv(configPath, async () => {
+      const expected = "Restart 'aata start' for the changes to take effect."
+
+      const modeCapture = captureIo()
+      expect(
+        await runSecurityMode({
+          configPath,
+          agent: 'claude',
+          mode: 'auto',
+          yes: true,
+          json: true,
+          io: modeCapture.io,
+          interactive: false,
+        }),
+      ).toBe(0)
+      const modeSteps = parseJson(modeCapture.out).nextSteps as string[]
+      expect(modeSteps).toContain(expected)
+      expect(modeSteps.join('\n')).not.toContain('--config')
+
+      const pinCapture = captureIo()
+      expect(
+        await runSecurityPin({
+          configPath,
+          pin: '1234',
+          yes: true,
+          json: true,
+          io: pinCapture.io,
+          interactive: false,
+        }),
+      ).toBe(0)
+      const pinSteps = parseJson(pinCapture.out).nextSteps as string[]
+      expect(pinSteps).toContain(expected)
+      expect(pinSteps.join('\n')).not.toContain('--config')
+
+      const removeCapture = captureIo()
+      expect(
+        await runSecurityUsersRemove('amzn1.ask.account.one', {
+          configPath,
+          yes: true,
+          json: true,
+          io: removeCapture.io,
+          interactive: false,
+        }),
+      ).toBe(0)
+      const removeSteps = parseJson(removeCapture.out).nextSteps as string[]
+      expect(removeSteps).toContain(expected)
+      expect(removeSteps.join('\n')).not.toContain('--config')
+    })
+  })
+
+  it('strips custom --config restart hints from setup-mode next steps', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+
+    const capture = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.first', {
+        configPath,
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as {
+      status: string
+      nextSteps: string[]
+    }
+    expect(payload.status).toBe('updated')
+    expect(payload.nextSteps).toContain(
+      'Updated the resumable setup draft (setup.json).',
+    )
+    expect(payload.nextSteps.join('\n')).not.toContain('Restart')
+    expect(loadSetupState(join(dir, 'setup.json'))?.allowedUserIds).toEqual([
+      'amzn1.ask.account.first',
+    ])
   })
 
   it('validates IDs and requires confirmation in non-interactive mode', async () => {

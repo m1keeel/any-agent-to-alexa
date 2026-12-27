@@ -32,6 +32,10 @@ import {
   buildAcpPoolKey,
   type PoolableAcpConnection,
 } from './pool.js'
+import {
+  isSafeReadOnlyShellCommand,
+  isSafeReadOnlyWorkingDirectory,
+} from './readonly-commands.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -175,13 +179,32 @@ const ACP_RAW_COMMAND_KEYS = [
   'command_line',
   'commandLine',
 ] as const
-const ACP_RAW_PATH_KEYS = [
-  'filePath',
+const ACP_RAW_EXECUTE_COMMAND_KEYS = [
+  'CommandLine',
+  'command',
+  'command_line',
+  'commandLine',
+] as const
+const ACP_RAW_CWD_KEYS = [
+  'cwd',
+  'Cwd',
+  'WorkingDirectory',
+  'working_dir',
+  'workingDir',
+] as const
+const ACP_RAW_FILE_PATH_KEYS = [
   'file_path',
-  'path',
+  'filePath',
   'Path',
-  'AbsolutePath',
+  'path',
+  'filepath',
+  'file',
+  'target_file',
   'TargetFile',
+  'AbsolutePath',
+] as const
+const ACP_RAW_PATH_KEYS = [
+  ...ACP_RAW_FILE_PATH_KEYS,
   'DirectoryPath',
   'SearchDirectory',
   'Cwd',
@@ -213,6 +236,126 @@ function firstRawInputValue(
     }
   }
   return undefined
+}
+
+function extractRawInputExecuteCommand(
+  record: JsonRpcRecord | null,
+): string | undefined {
+  if (record === null) {
+    return undefined
+  }
+  const nested = asRecord(record['toolCall'])
+  const sources = [
+    asRecord(record['rawInput']),
+    asRecord(record['input']),
+    asRecord(record['args']),
+    asRecord(nested?.['rawInput']),
+    asRecord(nested?.['input']),
+    asRecord(nested?.['args']),
+  ]
+  for (const source of sources) {
+    const command = firstRawInputValue(source, ACP_RAW_EXECUTE_COMMAND_KEYS)
+    if (command !== undefined) {
+      return command
+    }
+  }
+  return undefined
+}
+
+function hasSafePayloadWorkingDirectory(
+  record: JsonRpcRecord | null,
+  workspaceCwd?: string,
+): boolean {
+  if (record === null) {
+    return true
+  }
+  const nested = asRecord(record['toolCall'])
+  const sources = [
+    asRecord(record['rawInput']),
+    asRecord(record['input']),
+    asRecord(record['args']),
+    asRecord(nested?.['rawInput']),
+    asRecord(nested?.['input']),
+    asRecord(nested?.['args']),
+  ]
+  for (const source of sources) {
+    if (source === null) {
+      continue
+    }
+    for (const key of ACP_RAW_CWD_KEYS) {
+      if (!Object.hasOwn(source, key)) {
+        continue
+      }
+      const value = source[key]
+      if (typeof value !== 'string') {
+        return false
+      }
+      if (!isSafeReadOnlyWorkingDirectory(value, workspaceCwd)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+export function extractRawExecuteCommand(
+  toolCall: JsonRpcRecord | null,
+): string | undefined {
+  if (toolCall === null) {
+    return undefined
+  }
+  const direct = extractRawInputExecuteCommand(toolCall)
+  if (direct !== undefined) {
+    return direct
+  }
+  const nested = asRecord(toolCall['toolCall'])
+  const hasRawInput =
+    asRecord(toolCall['rawInput']) !== null ||
+    asRecord(toolCall['input']) !== null ||
+    asRecord(toolCall['args']) !== null ||
+    asRecord(nested?.['rawInput']) !== null ||
+    asRecord(nested?.['input']) !== null ||
+    asRecord(nested?.['args']) !== null
+  const kind = firstNonEmptyString(toolCall['kind'], nested?.['kind'])
+  const title = firstNonEmptyString(toolCall['title'], nested?.['title'])
+  if (
+    kind?.toLowerCase() !== 'execute' ||
+    hasRawInput ||
+    title === undefined ||
+    title.toLowerCase() === 'shell'
+  ) {
+    return undefined
+  }
+  return title
+}
+
+const ACP_EXECUTE_TOOL_NAME_PATTERN =
+  /^(?:execute|exec|shell|bash|sh|zsh|dash|ksh|fish|cmd|powershell|pwsh|terminal|run_command|run|command)$/
+
+function isExecuteAcpTool(
+  kind?: string,
+  toolName?: string,
+  rawName?: string,
+): boolean {
+  if (kind?.toLowerCase() === 'execute') {
+    return true
+  }
+  return [toolName, rawName].some(
+    (candidate) =>
+      candidate !== undefined &&
+      ACP_EXECUTE_TOOL_NAME_PATTERN.test(candidate.toLowerCase()),
+  )
+}
+
+function sameAcpPath(candidate: string, reference: string): boolean {
+  if (candidate === reference) {
+    return true
+  }
+  try {
+    return resolve(candidate) === resolve(reference)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -298,33 +441,48 @@ function extractAcpToolCallInfo(
     summary = rawTitle ?? toolName ?? 'Running tool'
   }
 
+  const executeTool = isExecuteAcpTool(kind, toolName, rawName)
+  const rawInputCommand = firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
+  const rawInputFilePath = firstRawInputValue(rawInput, ACP_RAW_FILE_PATH_KEYS)
+  const rawInputUrl = firstRawInputValue(rawInput, ['url', 'Url'])
+  const rawInputCwd = firstRawInputValue(rawInput, ['cwd', 'Cwd'])
+  const locationMatchesWorkingDirectory =
+    firstLocationPath !== undefined &&
+    ((rawInputCwd !== undefined &&
+      sameAcpPath(firstLocationPath, rawInputCwd)) ||
+      (workspaceCwd !== undefined &&
+        sameAcpPath(firstLocationPath, workspaceCwd)))
+  const usableLocationPath =
+    executeTool && locationMatchesWorkingDirectory
+      ? undefined
+      : firstLocationPath
+
   let rawTarget: string | undefined
   let rawTargetKind: ProgressTargetKind | undefined
-  if (firstLocationPath !== undefined) {
-    rawTarget = firstLocationPath
+  if (executeTool) {
+    if (rawInputCommand !== undefined) {
+      rawTarget = rawInputCommand
+      rawTargetKind = 'command'
+    } else if (usableLocationPath !== undefined) {
+      rawTarget = usableLocationPath
+      rawTargetKind = 'file'
+    } else if (rawInputFilePath !== undefined) {
+      rawTarget = rawInputFilePath
+      rawTargetKind = 'file'
+    } else if (rawInputUrl !== undefined) {
+      rawTarget = rawInputUrl
+      rawTargetKind = 'host'
+    }
+  } else if (usableLocationPath !== undefined) {
+    rawTarget = usableLocationPath
     rawTargetKind = 'file'
-  }
-  const rawInputFilePath =
-    rawTarget === undefined
-      ? firstRawInputValue(rawInput, ['file_path', 'filePath', 'Path', 'path'])
-      : undefined
-  if (rawInputFilePath !== undefined) {
+  } else if (rawInputFilePath !== undefined) {
     rawTarget = rawInputFilePath
     rawTargetKind = 'file'
-  }
-  const rawInputCommand =
-    rawTarget === undefined
-      ? firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
-      : undefined
-  if (rawInputCommand !== undefined) {
+  } else if (rawInputCommand !== undefined) {
     rawTarget = rawInputCommand
     rawTargetKind = 'command'
-  }
-  const rawInputUrl =
-    rawTarget === undefined
-      ? firstRawInputValue(rawInput, ['url', 'Url'])
-      : undefined
-  if (rawInputUrl !== undefined) {
+  } else if (rawInputUrl !== undefined) {
     rawTarget = rawInputUrl
     rawTargetKind = 'host'
   }
@@ -1009,6 +1167,7 @@ export class AcpDriver implements AgentDriver {
         target?: string
         targetKind?: ProgressTargetKind
         emittedCount: number
+        safeExecute: boolean
       }
     >()
     let cancelPromise: Promise<void> | null = null
@@ -1073,6 +1232,14 @@ export class AcpDriver implements AgentDriver {
         typeof toolCall?.['title'] === 'string'
           ? toolCall['title']
           : 'Write/execute permission requested'
+      const permissionRawName = firstNonEmptyString(
+        toolCall?.['name'],
+        toolCall?.['toolName'],
+      )
+      const permissionToolName =
+        typeof toolCall?.['title'] === 'string'
+          ? normalizeAcpToolTitle(toolCall['title']).toolName
+          : undefined
       const title = sanitizeProgressSummary(rawTitle, input.cwd)
       const rawOptions = Array.isArray(params['options'])
         ? params['options']
@@ -1116,6 +1283,17 @@ export class AcpDriver implements AgentDriver {
       }
 
       if (input.securityMode === 'read-only') {
+        const rawCommand = extractRawExecuteCommand(toolCall)
+        if (
+          isExecuteAcpTool(toolKind, permissionToolName, permissionRawName) &&
+          rawCommand !== undefined &&
+          isSafeReadOnlyShellCommand(rawCommand, input.cwd) &&
+          hasSafePayloadWorkingDirectory(toolCall, input.cwd) &&
+          allowOption !== undefined
+        ) {
+          selectOption(allowOption)
+          return
+        }
         // The subprocess is told "no" immediately; JobManager fails closed when
         // it receives the matching needs_approval event.
         selectOption(rejectOption)
@@ -1200,7 +1378,10 @@ export class AcpDriver implements AgentDriver {
           info.toolCallId !== undefined
             ? toolCalls.get(info.toolCallId)
             : undefined
-        const effectiveToolName = info.toolName ?? previous?.toolName
+        const effectiveToolName: string | undefined =
+          info.rawName === undefined && info.toolName === 'execute'
+            ? (previous?.toolName ?? info.toolName)
+            : (info.toolName ?? previous?.toolName)
         const effectiveRawName = info.rawName ?? previous?.rawName
         const effectiveKind = info.kind ?? previous?.kind
         const effectiveSummary =
@@ -1209,6 +1390,7 @@ export class AcpDriver implements AgentDriver {
           'Running tool'
         const effectiveTarget = info.target ?? previous?.target
         const effectiveTargetKind = info.targetKind ?? previous?.targetKind
+        let safeExecute = previous?.safeExecute ?? false
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -1230,6 +1412,7 @@ export class AcpDriver implements AgentDriver {
               : {}),
             summary: effectiveSummary,
             emittedCount,
+            safeExecute,
           })
         }
 
@@ -1256,36 +1439,75 @@ export class AcpDriver implements AgentDriver {
             effectiveRawName,
           )
         ) {
-          saveState(previous?.emittedCount ?? 0)
-          emitOnce({
-            type: 'needs_approval',
-            approvalId: info.toolCallId ?? 'acp-readonly-violation',
-            summary: effectiveSummary,
-          })
-          settled = true
-          void conn.terminate()
-          return
+          const executeTool = isExecuteAcpTool(
+            effectiveKind,
+            effectiveToolName,
+            effectiveRawName,
+          )
+          const rawCommand = extractRawInputExecuteCommand(update)
+          const commandAllowed =
+            executeTool &&
+            hasSafePayloadWorkingDirectory(update, input.cwd) &&
+            ((rawCommand !== undefined &&
+              isSafeReadOnlyShellCommand(rawCommand, input.cwd)) ||
+              (rawCommand === undefined && safeExecute))
+          if (commandAllowed) {
+            safeExecute = true
+          } else {
+            safeExecute = false
+            saveState(previous?.emittedCount ?? 0)
+            emitOnce({
+              type: 'needs_approval',
+              approvalId: info.toolCallId ?? 'acp-readonly-violation',
+              summary: effectiveSummary,
+            })
+            settled = true
+            void conn.terminate()
+            return
+          }
         }
 
         // A distinct toolCallId must increment tool_call_count at most once.
         // Subsequent updates for the same call only merge metadata (e.g., the
         // first in_progress update supplying a real title after a bare call).
         if (updateType === 'tool_call_update' && previous !== undefined) {
-          const previousHasStableSummary =
-            previous.summary !== undefined &&
-            previous.summary !== 'Running tool'
-          const sameOrKnownTool =
-            effectiveToolName === previous.toolName ||
-            previous.toolName !== undefined
-          if (
-            previous.emittedCount > 0 &&
-            (!info.hasExplicitMetadata ||
-              (effectiveToolName === previous.toolName &&
-                effectiveSummary === previous.summary) ||
-              (previousHasStableSummary && sameOrKnownTool))
-          ) {
+          const targetEnriched =
+            (previous.target === undefined && effectiveTarget !== undefined) ||
+            (previous.targetKind !== 'command' &&
+              effectiveTargetKind === 'command')
+          if (targetEnriched && previous.emittedCount > 0) {
             saveState(previous.emittedCount)
+            emitOnce({
+              type: 'progress',
+              ...(effectiveToolName !== undefined
+                ? { toolName: effectiveToolName }
+                : {}),
+              summary: effectiveSummary,
+              ...(effectiveTarget !== undefined &&
+              effectiveTargetKind !== undefined
+                ? { target: effectiveTarget, targetKind: effectiveTargetKind }
+                : {}),
+              isUpdate: true,
+            })
             return
+          }
+          if (!targetEnriched) {
+            const previousHasStableSummary =
+              previous.summary !== undefined &&
+              previous.summary !== 'Running tool'
+            const sameOrKnownTool =
+              effectiveToolName === previous.toolName ||
+              previous.toolName !== undefined
+            if (
+              previous.emittedCount > 0 &&
+              (!info.hasExplicitMetadata ||
+                (effectiveToolName === previous.toolName &&
+                  effectiveSummary === previous.summary) ||
+                (previousHasStableSummary && sameOrKnownTool))
+            ) {
+              saveState(previous.emittedCount)
+              return
+            }
           }
         }
 

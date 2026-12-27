@@ -262,6 +262,72 @@ describe('public listener', () => {
     expect(harness.store.listJobs()).toHaveLength(0)
   })
 
+  it('returns 403 with a setup pair hint for disallowed users without logging userId', async () => {
+    const config = makeConfig()
+    const store = new SqliteStore(':memory:')
+    const driver = makeDriver({ mode: 'complete' })
+    const registry: DriverRegistryPort = { getDriver: () => driver }
+    const resolver = new AgentWorkspaceResolver(config, store)
+    const manager = new JobManager({ config, store, resolver, registry })
+    const skill = createBridgeSkill(manager, {
+      defaultLocale: config.alexa.defaultLocale,
+    })
+    const secretUserId = 'amzn1.ask.account.per-skill-secret'
+    const logs: string[] = []
+    const servers = createBridgeServers({
+      config,
+      store,
+      jobManager: manager,
+      registry,
+      skill,
+      alexaVerifier: {
+        async verify() {
+          return {
+            ok: false,
+            statusCode: 403 as const,
+            reason: 'userId is not allowed',
+            userId: secretUserId,
+          }
+        },
+      },
+      logger: {
+        level: 'warn',
+        stream: {
+          write(line: string) {
+            logs.push(line)
+          },
+        },
+      },
+    })
+    try {
+      const response = await servers.publicApp.inject({
+        method: 'POST',
+        url: '/alexa',
+        headers: { 'content-type': 'application/json' },
+        payload: alexaFixture(),
+      })
+      expect(response.statusCode).toBe(403)
+      expect(response.json()).toEqual({ error: 'userId is not allowed' })
+      const logged = logs.join('')
+      expect(logged).not.toContain(secretUserId)
+      const entries = logged
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const warning = entries.find(
+        (entry) => entry['msg'] === 'Alexa request verification failed',
+      )
+      expect(warning).toMatchObject({
+        reason: 'userId is not allowed',
+        hint: 'Alexa userIds are per-skill. Run "aata setup pair" to capture the userId for the active skill and add it to alexa.allowedUserIds.',
+      })
+    } finally {
+      await manager.shutdown()
+      await servers.close()
+      store.close()
+    }
+  })
+
   it('does not expose /api routes on the public listener', async () => {
     const harness = makeHarness()
     const response = await harness.servers.publicApp.inject({

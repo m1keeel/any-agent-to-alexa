@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -126,7 +129,7 @@ function managerFor2x(securityMode: 'read-only' | 'auto' = 'read-only'): {
 }
 
 describe('OpenCode 2.x over ACP', () => {
-  it('emits one progress event for the OpenCode 2.4.3 tool-call sequence', async () => {
+  it('emits enriched progress for the OpenCode 2.4.3 tool-call sequence', async () => {
     const { events } = await collect('tool sequence', { securityMode: 'auto' })
     await waitFor(() => events.some(settled))
 
@@ -134,11 +137,19 @@ describe('OpenCode 2.x over ACP', () => {
       (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
         event.type === 'progress',
     )
-    expect(progress).toHaveLength(1)
+    expect(progress).toHaveLength(2)
     expect(progress[0]).toMatchObject({ toolName: 'shell' })
+    expect(progress[0]?.target).toBeUndefined()
     expect(progress[0]?.summary).toContain(
       'shell: /Users/mikel/any-agent-alexa-voice-lab',
     )
+    expect(progress[1]).toMatchObject({
+      toolName: 'shell',
+      summary: 'ls -la',
+      target: 'ls',
+      targetKind: 'command',
+      isUpdate: true,
+    })
     expect(events.find((event) => event.type === 'completed')).toMatchObject({
       rawText: 'Tool sequence done',
     })
@@ -156,6 +167,8 @@ describe('OpenCode 2.x over ACP', () => {
       const job = store.getJob(result.jobId ?? '')
       expect(job?.toolCallCount).toBe(1)
       expect(job?.lastToolName).toBe('shell')
+      expect(job?.lastProgressTarget).toBe('ls')
+      expect(job?.lastProgressTargetKind).toBe('command')
 
       const english = formatToolProgressSpeech({
         locale: 'en-US',
@@ -163,8 +176,10 @@ describe('OpenCode 2.x over ACP', () => {
         toolName: job?.lastToolName,
         progressSummary: job?.progressSummary,
         toolCallCount: job?.toolCallCount ?? 0,
+        target: job?.lastProgressTarget,
+        targetKind: job?.lastProgressTargetKind,
       })
-      expect(english).toContain('running a terminal command')
+      expect(english).toContain('running commands with ls')
       expect(english).not.toContain('Running tool')
 
       const spanish = formatToolProgressSpeech({
@@ -173,8 +188,10 @@ describe('OpenCode 2.x over ACP', () => {
         toolName: job?.lastToolName,
         progressSummary: job?.progressSummary,
         toolCallCount: job?.toolCallCount ?? 0,
+        target: job?.lastProgressTarget,
+        targetKind: job?.lastProgressTargetKind,
       })
-      expect(spanish).toContain('ejecutando un comando en la terminal')
+      expect(spanish).toContain('ejecutando comandos con ls')
       expect(spanish).not.toContain('Running tool')
     } finally {
       await manager.shutdown()
@@ -372,6 +389,51 @@ describe('OpenCode 2.x over ACP', () => {
       spy.mockRestore()
     }
   })
+
+  it.each([
+    ['read-only', true],
+    ['confirm-write', false],
+    ['auto', false],
+  ] as const)(
+    'selects plan session mode only for read-only OpenCode 2.x runs (%s)',
+    async (securityMode, expectsPlan) => {
+      const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-mode-'))
+      try {
+        const logPath = join(dir, 'requests.log')
+        const { events } = await collect(
+          'hello',
+          { securityMode },
+          { env: { OPENCODE_ACP_MOCK_LOG: logPath } },
+        )
+        await waitFor(() => events.some(settled))
+        expect(events.some((event) => event.type === 'error')).toBe(false)
+
+        const requests = existsSync(logPath)
+          ? readFileSync(logPath, 'utf8')
+              .split('\n')
+              .filter((line) => line.trim() !== '')
+              .map((line) => JSON.parse(line) as Record<string, unknown>)
+          : []
+        if (expectsPlan) {
+          expect(requests).toEqual([
+            {
+              event: 'request',
+              method: 'session/set_config_option',
+              params: {
+                sessionId: 'oc2-session',
+                configId: 'mode',
+                value: 'plan',
+              },
+            },
+          ])
+        } else {
+          expect(requests).toEqual([])
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('healthchecks 2.x with an ACP initialize handshake', async () => {
     const result = await driverFor().healthcheck({

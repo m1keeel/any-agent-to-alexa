@@ -14,8 +14,10 @@
           "samples": [
             "ask {query}",
             "tell it to {query}",
-            "check {query}",
-            "what is {query}",
+            "tell me {query}",
+            "can you {query}",
+            "i want to {query}",
+            "i need to {query}",
             "that {query}",
             "to {query}",
             "about {query}",
@@ -23,19 +25,7 @@
             "and {query}",
             "but {query}",
             "then {query}",
-            "also {query}",
-            "tell me {query}",
-            "explain {query}",
-            "do {query}",
-            "fix {query}",
-            "find {query}",
-            "create {query}",
-            "can you {query}",
-            "how {query}",
-            "why {query}",
-            "which {query}",
-            "continue {query}",
-            "run {query}"
+            "also {query}"
           ]
         },
         {
@@ -125,7 +115,7 @@
         },
         {
           "name": "AMAZON.StopIntent",
-          "samples": []
+          "samples": ["close", "exit"]
         },
         {
           "name": "AMAZON.CancelIntent",

@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentWorkspaceResolver,
+  EchoNotificationChannel,
   JobManager,
   NotificationDispatcher,
   SqliteStore,
+  VOICE_POLL_GRACE_MS,
+  VoiceFormatter,
   hashPin,
   type AgentDriver,
+  type AlexaOutboundProvider,
   type BridgeConfig,
+  type EchoSpeakOptions,
   type NormalizedEvent,
   type NotificationChannel,
   type NotificationEvent,
@@ -73,6 +78,105 @@ function setup(options: SetupOptions): {
   stores.push(store)
   managers.push(manager)
   return { manager, store, config, dispatcher, events }
+}
+
+function setupWithChannels(options: {
+  driver: AgentDriver
+  channels: (config: BridgeConfig, store: SqliteStore) => NotificationChannel[]
+  syncBudgetMs?: number
+  jobTimeoutMs?: number
+  voiceFormatter?: VoiceFormatter
+  configure?: (input: Record<string, unknown>) => void
+}): {
+  manager: JobManager
+  store: SqliteStore
+  config: BridgeConfig
+  dispatcher: NotificationDispatcher
+} {
+  const config = makeConfig((input) => {
+    ;(input['alexa'] as Record<string, unknown>)['syncBudgetMs'] =
+      options.syncBudgetMs ?? 1000
+    ;(input['defaults'] as Record<string, unknown>) = {
+      agentId: 'claude',
+      securityMode: 'auto',
+      jobTimeoutMs: options.jobTimeoutMs ?? 5000,
+    }
+    input['outbound'] = {
+      alexa: { enabled: true, mode: 'speak', defaultDevice: 'Office' },
+    }
+    input['notifications'] = {
+      enabled: true,
+      events: ['job.completed', 'job.failed', 'job.needs_approval'],
+    }
+    options.configure?.(input)
+  })
+  const store = new SqliteStore(':memory:')
+  const dispatcher = new NotificationDispatcher({
+    notifications: config.notifications,
+    channels: options.channels(config, store),
+    store,
+  })
+  const resolver = new AgentWorkspaceResolver(config, store)
+  const manager = new JobManager({
+    config,
+    store,
+    resolver,
+    registry: { getDriver: () => options.driver },
+    notifications: dispatcher,
+    ...(options.voiceFormatter !== undefined
+      ? { voiceFormatter: options.voiceFormatter }
+      : {}),
+  })
+  stores.push(store)
+  managers.push(manager)
+  return { manager, store, config, dispatcher }
+}
+
+function fakeEchoProvider(): AlexaOutboundProvider & {
+  speak: ReturnType<typeof vi.fn>
+} {
+  const speak = vi.fn(async (_options: EchoSpeakOptions): Promise<void> => {
+    await Promise.resolve()
+  })
+  return {
+    kind: 'fake',
+    healthcheck: async () => ({ ok: true }),
+    listDevices: async () => [],
+    speak,
+    command: async () => undefined,
+    ask: async () => ({ responseText: '' }),
+  }
+}
+
+function webhookChannel(events: NotificationEvent[]): NotificationChannel {
+  return {
+    id: 'webhook',
+    type: 'webhook',
+    send: async (event) => {
+      events.push(event)
+      return { channelId: 'webhook', channelType: 'webhook', status: 'sent' }
+    },
+  }
+}
+
+function echoChannel(
+  config: BridgeConfig,
+  provider: AlexaOutboundProvider,
+  options: { id?: string; defaultDevice?: string } = {},
+): EchoNotificationChannel {
+  return new EchoNotificationChannel({
+    provider,
+    outbound: config.outbound.alexa,
+    notifications: config.notifications,
+    channel: {
+      id: options.id ?? 'echo',
+      type: 'alexa-echo',
+      enabled: true,
+      ...(options.defaultDevice !== undefined
+        ? { defaultDevice: options.defaultDevice }
+        : {}),
+    },
+  })
 }
 
 function handle(
@@ -357,6 +461,594 @@ describe('JobManager outbound notifications', () => {
     await vi.advanceTimersByTimeAsync(300)
     await dispatcher.flush()
     expect(store.getJob(result.jobId ?? '')?.status).toBe('completed')
+  })
+})
+
+describe('JobManager active-voice notification deferral', () => {
+  function backgroundCompleteDriver(delayMs = 1100): {
+    driver: AgentDriver
+  } {
+    return {
+      driver: fakeDriver(async (_input, emit) => {
+        setTimeout(() => {
+          emit({ type: 'completed', rawText: 'Background answer.' })
+        }, delayMs)
+        return handle()
+      }),
+    }
+  }
+
+  function deferredApprovalSetup(): {
+    manager: JobManager
+    store: SqliteStore
+    dispatcher: NotificationDispatcher
+    echoProvider: AlexaOutboundProvider & {
+      speak: ReturnType<typeof vi.fn>
+    }
+  } {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'needs_approval',
+          approvalId: 'driver-approval-1',
+          summary: 'Edit src/index.ts',
+        })
+      }, 1200)
+      return handle(
+        async () => undefined,
+        async () => undefined,
+      )
+    }, true)
+    const echoProvider = fakeEchoProvider()
+    const { manager, store, dispatcher } = setupWithChannels({
+      driver,
+      jobTimeoutMs: 60_000,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+      },
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    return { manager, store, dispatcher, echoProvider }
+  }
+
+  it('suppresses conflicting Echo notifications and cancels them when the voice reads the result', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const webhookEvents: NotificationEvent[] = []
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [
+        webhookChannel(webhookEvents),
+        echoChannel(config, echoProvider),
+      ],
+    })
+
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('pending')
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+
+    expect(webhookEvents).toHaveLength(1)
+    expect(webhookEvents[0]?.event).toBe('job.completed')
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const status = await manager.waitForStatus({
+      userId: 'u1',
+      locale: 'en-US',
+      ...(ask.jobId !== undefined ? { jobId: ask.jobId } : {}),
+    })
+    expect(status.status).toBe('completed')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred Echo notification when getResult delivers the result', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const result = await manager.getResult('u1', 'en-US', ask.jobId)
+    expect(result.status).toBe('completed')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('flushes deferred Echo notifications on matching session end only', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-kitchen')
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+    expect(echoProvider.speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: 'Office',
+        text: expect.stringContaining('Claude Code finished your task'),
+      }),
+    )
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('dispatches immediately when the session ends before completion within the grace window', async () => {
+    const { driver } = backgroundCompleteDriver(1300)
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('pending')
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(300)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('dispatches immediately when the session ends while completion formatting is in flight', async () => {
+    const { driver } = backgroundCompleteDriver(1100)
+    const echoProvider = fakeEchoProvider()
+    let resolveFetch: ((response: Response) => void) | undefined
+    const fetchImpl = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        }),
+    ) as unknown as typeof fetch
+    const formatter = new VoiceFormatter({
+      llmSummarizer: {
+        enabled: true,
+        baseUrl: 'https://llm.example/v1',
+        apiKey: 'test-key',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        model: 'voice-model',
+        timeoutMs: 4000,
+        minCharsForLlm: 1,
+      },
+      fetchImpl,
+    })
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      voiceFormatter: formatter,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('pending')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(resolveFetch).toBeDefined()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    resolveFetch!(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Formatted summary.' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+    expect(echoProvider.speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: 'Office',
+        text: expect.stringContaining('Claude Code finished your task'),
+      }),
+    )
+    expect(vi.getTimerCount()).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('fires a deferred Echo notification after the voice poll grace expires', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies immediately when the job completes after detaching with No', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    await manager.detachFromVoice('u1', ask.jobId)
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('flushes an already deferred notification immediately on detach', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.detachFromVoice('u1', ask.jobId)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('defers failed job notifications while voice is active and flushes on session end', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'error',
+          code: 'DRIVER_FAILED',
+          message: 'boom',
+          recoverable: false,
+        })
+      }, 1100)
+      return handle()
+    })
+    const echoProvider = fakeEchoProvider()
+    const webhookEvents: NotificationEvent[] = []
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [
+        webhookChannel(webhookEvents),
+        echoChannel(config, echoProvider),
+      ],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(webhookEvents[0]?.event).toBe('job.failed')
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('defers needs-approval notifications while voice is active and flushes on session end', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'needs_approval',
+          approvalId: 'driver-approval-1',
+          summary: 'Edit src/index.ts',
+        })
+      }, 1200)
+      return handle(
+        async () => undefined,
+        async () => undefined,
+      )
+    }, true)
+    const echoProvider = fakeEchoProvider()
+    const webhookEvents: NotificationEvent[] = []
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+      },
+      channels: (config) => [
+        webhookChannel(webhookEvents),
+        echoChannel(config, echoProvider),
+      ],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(webhookEvents[0]?.event).toBe('job.needs_approval')
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a deferred needs-approval notification when confirmPin resolves it', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'needs_approval',
+          approvalId: 'driver-approval-1',
+          summary: 'Edit src/index.ts',
+        })
+      }, 1200)
+      return handle(
+        async () => undefined,
+        async () => {
+          setTimeout(() => {
+            emit({ type: 'completed', rawText: 'Approved and done.' })
+          }, 20)
+        },
+      )
+    }, true)
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+      },
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const confirmPromise = manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    await vi.advanceTimersByTimeAsync(20)
+    const confirmed = await confirmPromise
+    expect(confirmed.outcome).toBe('completed')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when the job is cancelled', async () => {
+    const { manager, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const cancelled = await manager.cancel('u1', 'en-US')
+    expect(cancelled.cancelled).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when an admin rejects the approval', async () => {
+    const { manager, store, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const approval = store.findLatestPendingApprovalForUser('u1')
+    expect(approval).not.toBeNull()
+    const resolved = await manager.resolveApproval(approval!.id, false)
+    expect(resolved.resolved).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when an admin approves the approval', async () => {
+    const { manager, store, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const approval = store.findLatestPendingApprovalForUser('u1')
+    expect(approval).not.toBeNull()
+    const resolvePromise = manager.resolveApproval(approval!.id, true)
+    await vi.advanceTimersByTimeAsync(60)
+    const resolved = await resolvePromise
+    expect(resolved.resolved).toBe(true)
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('dispatches immediately to non-conflicting Echo channels while deferring the active device', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const officeProvider = fakeEchoProvider()
+    const kitchenProvider = fakeEchoProvider()
+    const webhookEvents: NotificationEvent[] = []
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [
+        webhookChannel(webhookEvents),
+        echoChannel(config, officeProvider, {
+          id: 'echo-office',
+          defaultDevice: 'Office',
+        }),
+        echoChannel(config, kitchenProvider, {
+          id: 'echo-kitchen',
+          defaultDevice: 'Kitchen',
+        }),
+      ],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(webhookEvents).toHaveLength(1)
+    expect(kitchenProvider.speak).toHaveBeenCalledTimes(1)
+    expect(officeProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await dispatcher.flush()
+    expect(officeProvider.speak).toHaveBeenCalledTimes(1)
+    expect(kitchenProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears deferred timers on shutdown without firing stale notifications', async () => {
+    const { driver } = backgroundCompleteDriver()
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(100)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.shutdown()
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
   })
 })
 

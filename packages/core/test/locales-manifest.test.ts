@@ -109,6 +109,35 @@ describe('locale manifest', () => {
 })
 
 describe('community locale catalog', () => {
+  it('inherits base reverseCompoundSeparators on partial routing overrides', () => {
+    registerVoiceLocale('es-test', {
+      routing: { leadingNoise: ['che'] },
+    })
+    const inherited = resolveVoiceCatalog('es-test')
+    expect(inherited.routing.leadingNoise).toEqual(['che'])
+    expect(inherited.routing.reverseCompoundSeparators).toEqual([
+      'y al agente',
+      'y el agente',
+      'con el agente',
+      'con agente',
+    ])
+
+    registerVoiceLocale('es-test', {
+      routing: { leadingNoise: ['che'], reverseCompoundSeparators: [] },
+    })
+    expect(
+      resolveVoiceCatalog('es-test').routing.reverseCompoundSeparators,
+    ).toEqual([])
+  })
+
+  it('defaults reverseCompoundSeparators to [] for full catalogs without it', () => {
+    const en = resolveVoiceCatalog('en')
+    const { reverseCompoundSeparators: _omitted, ...routing } = en.routing
+    void _omitted
+    const parsed = VoiceLocaleCatalogSchema.parse({ ...en, routing })
+    expect(parsed.routing.reverseCompoundSeparators).toEqual([])
+  })
+
   it('drives agent hints, workspace routing and invocation validation', () => {
     registerVoiceLocale('pt', {
       routing: {

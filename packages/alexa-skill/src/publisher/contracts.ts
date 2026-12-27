@@ -70,11 +70,33 @@ export interface RemoteSkillSummary {
   apis?: string[]
 }
 
+export interface RemoteLanguageModelSlot {
+  name: string
+  type: string
+}
+
+export interface RemoteLanguageModelIntent {
+  name: string
+  slots?: RemoteLanguageModelSlot[]
+  samples?: string[]
+}
+
+export interface RemoteLanguageModelType {
+  name: string
+  values?: unknown[]
+}
+
+export interface RemoteLanguageModel {
+  invocationName?: string
+  intents: RemoteLanguageModelIntent[]
+  types?: RemoteLanguageModelType[]
+}
+
 export interface AlexaSkillPublisher {
   readonly kind: string
   healthcheck(): Promise<{ ok: boolean; version?: string; detail?: string }>
   listVendors(): Promise<VendorSummary[]>
-  listSkills(vendorId: string): Promise<RemoteSkillSummary[]>
+  listSkills(vendorId?: string): Promise<RemoteSkillSummary[]>
   createSkill(
     vendorId: string,
     manifestJson: string,
@@ -89,6 +111,10 @@ export interface AlexaSkillPublisher {
   enableForTesting(skillId: string): Promise<void>
   getEnablementStatus(skillId: string): Promise<boolean>
   getManifestSummary(skillId: string): Promise<RemoteSkillManifestSummary>
+  getInteractionModel?(
+    skillId: string,
+    locale: SupportedLocale,
+  ): Promise<RemoteLanguageModel | undefined>
   getInteractionModelInvocationName(
     skillId: string,
     locale: SupportedLocale,

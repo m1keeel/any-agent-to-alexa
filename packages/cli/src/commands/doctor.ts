@@ -25,7 +25,7 @@ import {
   type CommandResult,
 } from '../ui/output.js'
 
-export type DoctorStatus = 'pass' | 'warn' | 'fail'
+export type DoctorStatus = 'pass' | 'warn' | 'fail' | 'skip'
 
 export interface DoctorCheck {
   name: string
@@ -540,7 +540,7 @@ export async function diagnose(
     ]) {
       checks.push({
         name,
-        status: 'fail',
+        status: 'skip',
         detail: 'Skipped: config is missing or invalid',
       })
     }

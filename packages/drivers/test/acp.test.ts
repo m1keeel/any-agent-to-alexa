@@ -584,6 +584,263 @@ describe('AcpDriver', () => {
     expect(effortMessage).not.toContain('agy')
   })
 
+  it.each([
+    ['two-phase write', 'notas.txt', 'file'],
+    ['two-phase edit', 'notas.txt', 'file'],
+    ['two-phase read', 'hello.txt', 'file'],
+    ['two-phase shell', 'ls', 'command'],
+  ])(
+    'enriches two-phase %s targets as an update event',
+    async (prompt, expectedTarget, expectedKind) => {
+      const driver = new AcpDriver()
+      try {
+        const { events } = await collect(driver, prompt, {
+          securityMode: 'auto',
+        })
+        await waitFor(() => events.some(settled))
+        const progress = events.filter(
+          (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+            event.type === 'progress',
+        )
+        expect(progress.length).toBeGreaterThanOrEqual(2)
+        const targetEvents = progress.filter(
+          (event) => event.target !== undefined,
+        )
+        expect(targetEvents).toHaveLength(1)
+        expect(targetEvents[0]).toMatchObject({
+          target: expectedTarget,
+          targetKind: expectedKind,
+          isUpdate: true,
+        })
+        expect(targetEvents[0]?.target).not.toContain('/')
+        expect(targetEvents[0]?.target).not.toBe('aata-opencode-probe')
+      } finally {
+        await driver.shutdown()
+      }
+    },
+  )
+
+  it('keeps sensitive two-phase targets sanitized to undefined', async () => {
+    const driver = new AcpDriver()
+    try {
+      const { events } = await collect(driver, 'two-phase env', {
+        securityMode: 'auto',
+      })
+      await waitFor(() => events.some(settled))
+      const progress = events.filter(
+        (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+          event.type === 'progress',
+      )
+      expect(progress.length).toBeGreaterThan(0)
+      expect(progress.every((event) => event.target === undefined)).toBe(true)
+      expect(JSON.stringify(progress)).not.toContain('.env')
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
+  it('allows safe read-only shell commands and permission requests', async () => {
+    const updateDriver = new AcpDriver()
+    try {
+      const { events } = await collect(updateDriver, 'readonly safe shell')
+      await waitFor(() => events.some(settled))
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      expect(events.find((event) => event.type === 'progress')).toMatchObject({
+        target: 'ls',
+        targetKind: 'command',
+      })
+      expect(events.find((event) => event.type === 'completed')).toMatchObject({
+        rawText: 'Safe shell completed',
+      })
+    } finally {
+      await updateDriver.shutdown()
+    }
+
+    for (const [prompt, expected] of [
+      ['permission safe shell', 'Safe shell allow-once'],
+      ['permission safe title', 'Safe title allow-once'],
+    ] as const) {
+      const permissionDriver = new AcpDriver()
+      try {
+        const { events } = await collect(permissionDriver, prompt)
+        await waitFor(() => events.some(settled))
+        expect(events.some((event) => event.type === 'needs_approval')).toBe(
+          false,
+        )
+        expect(
+          events.find((event) => event.type === 'completed'),
+        ).toMatchObject({
+          rawText: expected,
+        })
+      } finally {
+        await permissionDriver.shutdown()
+      }
+    }
+  })
+
+  it('fails closed on unsafe read-only shell commands and permissions', async () => {
+    const updateDriver = new AcpDriver()
+    try {
+      const { events } = await collect(updateDriver, 'readonly unsafe shell')
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(
+        events.find((event) => event.type === 'needs_approval'),
+      ).toMatchObject({
+        approvalId: 'call-unsafe-shell',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+    } finally {
+      await updateDriver.shutdown()
+    }
+
+    const permissionDriver = new AcpDriver()
+    try {
+      const { events } = await collect(
+        permissionDriver,
+        'permission unsafe shell',
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(
+        events.find((event) => event.type === 'needs_approval'),
+      ).toMatchObject({
+        approvalId: '900',
+        summary: 'run_command',
+      })
+      await waitFor(() => events.some(settled))
+      expect(events.find((event) => event.type === 'completed')).toMatchObject({
+        rawText: 'Unsafe shell reject-once',
+      })
+    } finally {
+      await permissionDriver.shutdown()
+    }
+  })
+
+  it('allows safe read-only execute calls with an in-workspace payload cwd', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-'))
+    try {
+      for (const [prompt, expectedText] of [
+        [
+          'permission safe cwd workspace',
+          'Permission cwd workspace allow-once',
+        ],
+        ['readonly safe cwd workspace', 'Safe cwd workspace completed'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            {
+              command: fixture,
+              initTimeoutMs: 3000,
+              env: { ACP_MOCK_WORKSPACE: workspace },
+            },
+            (event) => events.push(event),
+          )
+          await waitFor(() => events.some(settled))
+          expect(events.some((event) => event.type === 'needs_approval')).toBe(
+            false,
+          )
+          expect(
+            events.find((event) => event.type === 'completed'),
+          ).toMatchObject({
+            rawText: expectedText,
+          })
+        } finally {
+          await driver.shutdown()
+        }
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on out-of-workspace or sensitive payload working directories', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-'))
+    try {
+      for (const [prompt, expectedText] of [
+        ['permission safe cwd outside', 'Permission cwd outside reject-once'],
+        ['permission safe cwd ssh', 'Permission cwd ssh reject-once'],
+        ['permission safe cwd ask', 'Permission cwd ask reject-once'],
+        [
+          'permission safe cwd capital outside',
+          'Permission cwd capital reject-once',
+        ],
+        [
+          'permission safe cwd traversal',
+          'Permission cwd traversal reject-once',
+        ],
+        ['permission safe cwd home', 'Permission cwd home reject-once'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            { command: fixture, initTimeoutMs: 3000 },
+            (event) => events.push(event),
+          )
+          await waitFor(() =>
+            events.some((event) => event.type === 'needs_approval'),
+          )
+          expect(
+            events.find((event) => event.type === 'needs_approval'),
+          ).toEqual({
+            type: 'needs_approval',
+            approvalId: '900',
+            summary: 'run_command',
+          })
+          await waitFor(() => events.some(settled))
+          expect(
+            events.find((event) => event.type === 'completed'),
+          ).toMatchObject({
+            rawText: expectedText,
+          })
+        } finally {
+          await driver.shutdown()
+        }
+      }
+
+      for (const [prompt, approvalId] of [
+        ['readonly safe cwd outside', 'call-safe-cwd-outside'],
+        ['readonly safe cwd ssh', 'call-safe-cwd-ssh'],
+        ['readonly safe cwd ask', 'call-safe-cwd-ask'],
+        ['readonly safe cwd capital outside', 'call-safe-cwd-capital'],
+        ['readonly safe cwd input outside', 'call-safe-cwd-input'],
+        ['readonly safe cwd args outside', 'call-safe-cwd-args'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            { command: fixture, initTimeoutMs: 3000 },
+            (event) => events.push(event),
+          )
+          await waitFor(() =>
+            events.some((event) => event.type === 'needs_approval'),
+          )
+          expect(
+            events.find((event) => event.type === 'needs_approval'),
+          ).toMatchObject({ approvalId })
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          expect(events.some(settled)).toBe(false)
+        } finally {
+          await driver.shutdown()
+        }
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('healthchecks executables and reports missing binaries', async () => {
     const driver = new AcpDriver()
     expect((await driver.healthcheck({ command: fixture })).ok).toBe(true)

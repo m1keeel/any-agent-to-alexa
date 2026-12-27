@@ -556,8 +556,17 @@ async function handleYesNo(
   }
 
   if (action?.type === 'agent_followup') {
-    const utterance = yes ? strings.yesUtterance : strings.noUtterance
-    return await executeAsk(input, gateway, defaultLocale, options, utterance)
+    if (!yes) {
+      setPendingAction(input, undefined)
+      return respond(input, strings.followupDeclined, strings.liveReprompt)
+    }
+    return await executeAsk(
+      input,
+      gateway,
+      defaultLocale,
+      options,
+      strings.yesUtterance,
+    )
   }
 
   return respond(input, strings.liveReprompt, strings.liveReprompt)
@@ -812,8 +821,13 @@ export function createSkillHandlers(
       const name = intentName(input)
       return name === 'AMAZON.StopIntent' || name === 'AMAZON.CancelIntent'
     },
-    handle(input): Response {
+    async handle(input): Promise<Response> {
       const strings = stringsForLocale(localeOf(input, defaultLocale))
+      try {
+        await gateway.endVoiceSession?.(userIdOf(input), deviceIdOf(input))
+      } catch {
+        // Closing the skill must succeed even if voice-session cleanup fails.
+      }
       return respond(input, strings.goodbye, undefined, true)
     },
   }
@@ -832,7 +846,12 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return requestType(input) === 'SessionEndedRequest'
     },
-    handle(input): Response {
+    async handle(input): Promise<Response> {
+      try {
+        await gateway.endVoiceSession?.(userIdOf(input), deviceIdOf(input))
+      } catch {
+        // The SessionEnded response must still succeed if cleanup fails.
+      }
       return input.responseBuilder.withShouldEndSession(true).getResponse()
     },
   }

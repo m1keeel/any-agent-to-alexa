@@ -207,8 +207,14 @@ export function emitPlan(
   }
 }
 
-export function restartNextSteps(extra: readonly string[] = []): string[] {
-  return [...extra, RESTART_REMINDER]
+export function restartNextSteps(
+  extra: readonly string[] = [],
+  configPath?: string,
+): string[] {
+  return [
+    ...extra,
+    `Restart '${formatAataCommand('start', configPath)}' for the changes to take effect.`,
+  ]
 }
 
 export async function confirmPlan(
@@ -254,9 +260,14 @@ function setupNextStepsFor(
     return [SETUP_DRAFT_UPDATED_NOTE]
   }
   const cleaned = options.nextSteps
-    .map((line) =>
-      line.replace(/ Restart .* for the changes to take effect\.$/, '').trim(),
-    )
+    .map((line) => {
+      if (/^\s*Restart '.*' for the changes to take effect\.\s*$/.test(line)) {
+        return ''
+      }
+      return line
+        .replace(/ Restart .* for the changes to take effect\.$/, '')
+        .trim()
+    })
     .filter((line) => line !== '' && line !== RESTART_REMINDER)
   return [...new Set([...cleaned, SETUP_DRAFT_UPDATED_NOTE])]
 }
