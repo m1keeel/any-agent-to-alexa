@@ -236,6 +236,15 @@ function stripPathLikeTokens(message: string): string {
 }
 
 function classifyReadOnlyDeniedAction(job: JobRecord): ReadOnlyDeniedCategory {
+  const rawMessage = (job.errorMessage ?? '')
+    .replace(READ_ONLY_DENIED_PREFIX, '')
+    .trim()
+  if (READ_ONLY_FILE_ACTION_PREFIX.test(rawMessage)) {
+    return 'file'
+  }
+  if (READ_ONLY_COMMAND_ACTION_PREFIX.test(rawMessage)) {
+    return 'command'
+  }
   const toolName = (job.lastToolName ?? '').trim()
   if (toolName !== '') {
     if (READ_ONLY_FILE_TOOL_PATTERN.test(toolName)) {
@@ -251,17 +260,8 @@ function classifyReadOnlyDeniedAction(job: JobRecord): ReadOnlyDeniedCategory {
       return 'command'
     }
   }
-  const rawMessage = (job.errorMessage ?? '')
-    .replace(READ_ONLY_DENIED_PREFIX, '')
-    .trim()
   if (rawMessage === '') {
     return 'generic'
-  }
-  if (READ_ONLY_FILE_ACTION_PREFIX.test(rawMessage)) {
-    return 'file'
-  }
-  if (READ_ONLY_COMMAND_ACTION_PREFIX.test(rawMessage)) {
-    return 'command'
   }
   const messageWithoutPaths = stripPathLikeTokens(rawMessage)
   if (READ_ONLY_COMMAND_HINT.test(messageWithoutPaths)) {

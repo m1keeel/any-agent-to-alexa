@@ -575,6 +575,40 @@ describe('read-only denial speech', () => {
     expect(messageOnlyStatus.speechText).not.toContain('process')
   })
 
+  it('prioritizes explicit file edits in errorMessage over a stale lastToolName', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'confirm-write',
+        }),
+      },
+    })
+
+    for (const [errorMessage, leaked] of [
+      ['Write approval denied: write_file', 'write_file'],
+      ['Write approval denied: edit src/process.ts', 'process.ts'],
+    ] as const) {
+      const job = insertFailedJob(store, {
+        lastToolName: 'execute',
+        errorMessage,
+      })
+
+      const en = await manager.getStatus('u1', 'en-US', job.id)
+      expect(en.speechText).toBe(
+        'The agent tried to modify files in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+      )
+      expect(en.speechText).not.toContain('run a command')
+      expect(en.speechText).not.toContain(leaked)
+
+      const es = await manager.getStatus('u1', 'es-ES', job.id)
+      expect(es.speechText).toBe(
+        'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+      )
+      expect(es.speechText).not.toContain('ejecutar un comando')
+    }
+  })
+
   it('classifies blocked actions from lastToolName and inside and outside workspaces', async () => {
     const { manager, store } = setup({
       workspaces: {
