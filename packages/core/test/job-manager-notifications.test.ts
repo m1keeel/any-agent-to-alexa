@@ -6,6 +6,7 @@ import {
   NotificationDispatcher,
   SqliteStore,
   VOICE_POLL_GRACE_MS,
+  VoiceFormatter,
   hashPin,
   type AgentDriver,
   type AlexaOutboundProvider,
@@ -84,6 +85,7 @@ function setupWithChannels(options: {
   channels: (config: BridgeConfig, store: SqliteStore) => NotificationChannel[]
   syncBudgetMs?: number
   jobTimeoutMs?: number
+  voiceFormatter?: VoiceFormatter
   configure?: (input: Record<string, unknown>) => void
 }): {
   manager: JobManager
@@ -121,6 +123,9 @@ function setupWithChannels(options: {
     resolver,
     registry: { getDriver: () => options.driver },
     notifications: dispatcher,
+    ...(options.voiceFormatter !== undefined
+      ? { voiceFormatter: options.voiceFormatter }
+      : {}),
   })
   stores.push(store)
   managers.push(manager)
@@ -630,6 +635,72 @@ describe('JobManager active-voice notification deferral', () => {
     await vi.advanceTimersByTimeAsync(300)
     await dispatcher.flush()
     expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('dispatches immediately when the session ends while completion formatting is in flight', async () => {
+    const { driver } = backgroundCompleteDriver(1100)
+    const echoProvider = fakeEchoProvider()
+    let resolveFetch: ((response: Response) => void) | undefined
+    const fetchImpl = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        }),
+    ) as unknown as typeof fetch
+    const formatter = new VoiceFormatter({
+      llmSummarizer: {
+        enabled: true,
+        baseUrl: 'https://llm.example/v1',
+        apiKey: 'test-key',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        model: 'voice-model',
+        timeoutMs: 4000,
+        minCharsForLlm: 1,
+      },
+      fetchImpl,
+    })
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      voiceFormatter: formatter,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('pending')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(resolveFetch).toBeDefined()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    await manager.endVoiceSession('u1', 'device-office')
+    resolveFetch!(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Formatted summary.' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+    expect(echoProvider.speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: 'Office',
+        text: expect.stringContaining('Claude Code finished your task'),
+      }),
+    )
+    expect(vi.getTimerCount()).toBe(0)
 
     await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
     await dispatcher.flush()
