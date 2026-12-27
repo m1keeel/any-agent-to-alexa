@@ -304,7 +304,7 @@ describe.each(['en-US', 'es-ES'])('live-call handlers (%s)', (locale) => {
     expect(bodyOf(response)['shouldEndSession']).toBe(true)
   })
 
-  it('keeps the session open on NoIntent for a stale waiting job and forwards the next Yes/No', async () => {
+  it('keeps the session open on NoIntent for a stale waiting job and forwards only a later Yes', async () => {
     const getStatus = vi.fn(
       async (_userId: string, _locale: string, jobId?: string) =>
         jobId === 'job-9'
@@ -341,11 +341,14 @@ describe.each(['en-US', 'es-ES'])('live-call handlers (%s)', (locale) => {
       (spies.ask.mock.calls[0]?.[0] as AskBridgeInput | undefined)?.query,
     ).toBe(strings.yesUtterance)
 
-    await skill.invoke(intentEnvelope(locale, 'AMAZON.NoIntent', staleAttrs))
-    expect(spies.ask).toHaveBeenCalledTimes(2)
-    expect(
-      (spies.ask.mock.calls[1]?.[0] as AskBridgeInput | undefined)?.query,
-    ).toBe(strings.noUtterance)
+    const declined = await skill.invoke(
+      intentEnvelope(locale, 'AMAZON.NoIntent', staleAttrs),
+    )
+    expect(spies.ask).toHaveBeenCalledTimes(1)
+    expect(speechOf(declined)).toBe(strings.followupDeclined)
+    expect(repromptOf(declined)).toBe(strings.liveReprompt)
+    expect(bodyOf(declined)['shouldEndSession']).toBe(false)
+    expect(attributesOf(declined)['pendingAction']).toBeUndefined()
   })
 
   it('asks before starting a new session and clears only the target agent on Yes', async () => {
@@ -460,8 +463,14 @@ describe.each(['en-US', 'es-ES'])('live-call handlers (%s)', (locale) => {
     })
   })
 
-  it('forwards NoIntent during agent_followup and respects PIN gates', async () => {
+  it('declines agent_followup on NoIntent without creating a confirm-write job or PIN prompt', async () => {
     const spies = createGateway({
+      getStatus: async () => ({
+        found: true,
+        jobId: 'job-1',
+        status: 'completed',
+        speechText: 'Done.',
+      }),
       ask: async () => ({
         outcome: 'needs_approval',
         jobId: 'job-pin',
@@ -475,37 +484,62 @@ describe.each(['en-US', 'es-ES'])('live-call handlers (%s)', (locale) => {
         pendingAction: { type: 'agent_followup' },
       }),
     )
-    const input = spies.ask.mock.calls[0]?.[0] as AskBridgeInput
-    expect(input.query).toBe(strings.noUtterance)
-    expect(spies.confirmPin).not.toHaveBeenCalled()
-    expect(speechOf(response)).toBe('Say confirm with pin and your code.')
-    expect(attributesOf(response)['pendingAction']).toBeUndefined()
-    expect(repromptOf(response)).toBe(strings.confirmPinReprompt)
-  })
-
-  it('never resolves needs_approval with YesIntent', async () => {
-    const spies = createGateway({
-      getStatus: async () => ({
-        found: true,
-        jobId: 'job-1',
-        status: 'needs_approval',
-        speechText: message(locale, 'statusNeedsApproval', {
-          agent: 'Claude Code',
-        }),
-      }),
-    })
-    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
-    const response = await skill.invoke(
-      intentEnvelope(locale, 'AMAZON.YesIntent'),
-    )
     expect(spies.ask).not.toHaveBeenCalled()
     expect(spies.confirmPin).not.toHaveBeenCalled()
     expect(spies.waitForStatus).not.toHaveBeenCalled()
-    expect(speechOf(response)).toBe(
-      message(locale, 'statusNeedsApproval', { agent: 'Claude Code' }),
-    )
-    expect(repromptOf(response)).toBe(strings.confirmPinReprompt)
+    expect(speechOf(response)).toBe(strings.followupDeclined)
+    expect(repromptOf(response)).toBe(strings.liveReprompt)
+    expect(bodyOf(response)['shouldEndSession']).toBe(false)
+    expect(attributesOf(response)['pendingAction']).toBeUndefined()
   })
+
+  it.each(['AMAZON.StopIntent', 'AMAZON.CancelIntent'])(
+    'closes the session cleanly on %s without asking the gateway',
+    async (intent) => {
+      const spies = createGateway()
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      const response = await skill.invoke(
+        intentEnvelope(locale, intent, {
+          pendingAction: { type: 'agent_followup' },
+        }),
+      )
+      expect(bodyOf(response)['shouldEndSession']).toBe(true)
+      expect(speechOf(response)).toBe(strings.goodbye)
+      expect(spies.ask).not.toHaveBeenCalled()
+      expect(spies.confirmPin).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['AMAZON.YesIntent', 'AMAZON.NoIntent'])(
+    'never resolves needs_approval with %s',
+    async (intent) => {
+      const spies = createGateway({
+        getStatus: async () => ({
+          found: true,
+          jobId: 'job-1',
+          status: 'needs_approval',
+          speechText: message(locale, 'statusNeedsApproval', {
+            agent: 'Claude Code',
+          }),
+        }),
+      })
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      const response = await skill.invoke(
+        intentEnvelope(locale, intent, {
+          pendingAction: { type: 'agent_followup' },
+        }),
+      )
+      expect(spies.ask).not.toHaveBeenCalled()
+      expect(spies.confirmPin).not.toHaveBeenCalled()
+      expect(spies.waitForStatus).not.toHaveBeenCalled()
+      expect(speechOf(response)).toBe(
+        message(locale, 'statusNeedsApproval', { agent: 'Claude Code' }),
+      )
+      expect(repromptOf(response)).toBe(strings.confirmPinReprompt)
+      expect(bodyOf(response)['shouldEndSession']).toBe(false)
+      expect(attributesOf(response)['pendingAction']).toBeUndefined()
+    },
+  )
 })
 
 describe('agent_followup PIN gate', () => {
@@ -537,6 +571,8 @@ describe('agent_followup PIN gate', () => {
         message(locale, 'pinRequiredPreflight', { agent: 'Claude Code' }),
       )
       expect(repromptOf(response)).toBe(strings.confirmPinReprompt)
+      expect(bodyOf(response)['shouldEndSession']).toBe(false)
+      expect(attributesOf(response)['pendingAction']).toBeUndefined()
     },
   )
 })

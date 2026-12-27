@@ -556,8 +556,17 @@ async function handleYesNo(
   }
 
   if (action?.type === 'agent_followup') {
-    const utterance = yes ? strings.yesUtterance : strings.noUtterance
-    return await executeAsk(input, gateway, defaultLocale, options, utterance)
+    if (!yes) {
+      setPendingAction(input, undefined)
+      return respond(input, strings.followupDeclined, strings.liveReprompt)
+    }
+    return await executeAsk(
+      input,
+      gateway,
+      defaultLocale,
+      options,
+      strings.yesUtterance,
+    )
   }
 
   return respond(input, strings.liveReprompt, strings.liveReprompt)

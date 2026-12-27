@@ -15,7 +15,11 @@
             "dile a {query}",
             "pregúntale a {query}",
             "pregunta {query}",
-            "revisa {query}",
+            "dime {query}",
+            "consulta {query}",
+            "puedes {query}",
+            "quiero {query}",
+            "necesito {query}",
             "que {query}",
             "con {query}",
             "sobre {query}",
@@ -23,24 +27,7 @@
             "y {query}",
             "pero {query}",
             "entonces {query}",
-            "también {query}",
-            "dime {query}",
-            "consulta {query}",
-            "explica {query}",
-            "explícame {query}",
-            "haz {query}",
-            "arregla {query}",
-            "busca {query}",
-            "crea {query}",
-            "puedes {query}",
-            "quiero {query}",
-            "necesito {query}",
-            "qué {query}",
-            "cómo {query}",
-            "por qué {query}",
-            "cuál {query}",
-            "sigue {query}",
-            "continúa {query}"
+            "también {query}"
           ]
         },
         {
@@ -134,7 +121,7 @@
         },
         {
           "name": "AMAZON.StopIntent",
-          "samples": []
+          "samples": ["salir", "cerrar"]
         },
         {
           "name": "AMAZON.CancelIntent",
