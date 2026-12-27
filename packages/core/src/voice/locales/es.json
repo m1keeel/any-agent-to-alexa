@@ -32,6 +32,8 @@
     "contextSwitchedWorkspace": "Vale, a partir de ahora usaré {agent} en {workspace}.",
     "contextSwitchedLive": "Listo, ahora hablas con {agent}. Te escucho.",
     "contextSwitchedWorkspaceLive": "Listo, ahora hablas con {agent} en {workspace}. Te escucho.",
+    "contextSwitchedWorkspaceDefaultLive": "Proyecto cambiado a {workspace}, agente por defecto {agent}. Te escucho.",
+    "contextSwitchedWorkspaceDefaultAskNewSession": "Proyecto cambiado a {workspace}, agente por defecto {agent}. Ya tienes una sesión anterior con él, ¿quieres iniciar una sesión nueva?",
     "contextSwitchedAskNewSession": "Cambié a {agent}. Ya tienes una sesión anterior con él, ¿quieres iniciar una sesión nueva?",
     "emptyAgentResponse": "El agente no ha devuelto ninguna respuesta.",
     "pinNotConfigured": "Este agente requiere un PIN verbal para acciones de escritura, pero no hay ningún PIN configurado. Ejecuta primero el comando set-pin.",
@@ -159,7 +161,22 @@
       "en el proyecto",
       "en proyecto",
       "en el workspace",
+      "y al proyecto",
+      "y el proyecto",
+      "y en el proyecto",
+      "y al workspace",
+      "y el workspace",
+      "y al repositorio",
+      "y el repositorio",
+      "y al repo",
+      "y el repo",
       "en"
+    ],
+    "reverseCompoundSeparators": [
+      "y al agente",
+      "y el agente",
+      "con el agente",
+      "con agente"
     ]
   },
   "invocation": {

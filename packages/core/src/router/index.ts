@@ -27,7 +27,12 @@ type TargetResolution =
     }
 
 export type RouterResolution =
-  | { ok: true; agentId: string; workspaceId: string | null }
+  | {
+      ok: true
+      agentId: string
+      workspaceId: string | null
+      usedWorkspaceDefaultAgent?: boolean
+    }
   | {
       ok: false
       errorCode:
@@ -145,7 +150,37 @@ export class AgentWorkspaceResolver {
       return workspace
     }
 
-    const agent = this.resolveAgent(agentHint, workspace.workspaceId, context)
+    const normalizedAgentHint = normalizedHint(agentHint)
+    if (normalizedAgentHint !== undefined) {
+      const agent = this.resolveAgentHint(
+        normalizedAgentHint,
+        this.enabledAgentEntities(),
+      )
+      if (!agent.ok) {
+        return agent
+      }
+      return {
+        ok: true,
+        agentId: agent.agentId,
+        workspaceId: workspace.workspaceId,
+      }
+    }
+
+    const switchedWorkspace = normalizedHint(workspaceHint) !== undefined
+    if (switchedWorkspace && workspace.workspaceId !== null) {
+      const workspaceDefault =
+        this.config.workspaces[workspace.workspaceId]?.defaultAgentId
+      if (this.isEnabledAgent(workspaceDefault)) {
+        return {
+          ok: true,
+          agentId: workspaceDefault,
+          workspaceId: workspace.workspaceId,
+          usedWorkspaceDefaultAgent: true,
+        }
+      }
+    }
+
+    const agent = this.resolveStickyAgent(workspace.workspaceId, context)
     if (!agent.ok) {
       return agent
     }
@@ -198,11 +233,15 @@ export class AgentWorkspaceResolver {
     cleaned: string,
     matchers: TargetRoutingMatchers,
   ): TargetResolution {
-    // Compound "<agent> en/in/on <workspace>" targets.
+    // Compound "<agent> <separator> <workspace>" targets.
     let compoundFailure: TargetResolution | null = null
     const compound = matchers.compoundTarget.exec(cleaned)
     if (compound !== null && compound.index > 0) {
-      const left = cleaned.slice(0, compound.index).trim()
+      const left = cleaned
+        .slice(0, compound.index)
+        .trim()
+        .replace(matchers.agentQualifierPrefix, '')
+        .trim()
       const rawRight = compound[1]?.trim() ?? ''
       const right = rawRight
         .replace(matchers.workspaceQualifierPrefix, '')
@@ -231,6 +270,44 @@ export class AgentWorkspaceResolver {
               workspaceMatch.errorCode === 'AMBIGUOUS_MATCH'
                 ? 'AMBIGUOUS_MATCH'
                 : 'WORKSPACE_NOT_FOUND',
+          }
+        }
+      }
+    }
+
+    // Reverse compound "<workspace> <separator> <agent>" targets.
+    const reverseCompound = matchers.reverseCompoundTarget.exec(cleaned)
+    if (reverseCompound !== null && reverseCompound.index > 0) {
+      const left = cleaned
+        .slice(0, reverseCompound.index)
+        .trim()
+        .replace(matchers.workspaceQualifierPrefix, '')
+        .trim()
+      const rawRight = reverseCompound[1]?.trim() ?? ''
+      const right = rawRight.replace(matchers.agentQualifierPrefix, '').trim()
+      if (left !== '' && right !== '') {
+        const workspaceMatch = matchSpokenEntity(this.workspaceEntities(), left)
+        const agentMatch = matchSpokenEntity(this.enabledAgentEntities(), right)
+        if (workspaceMatch.ok && agentMatch.ok) {
+          return { ok: true, agentHint: right, workspaceHint: left }
+        }
+        if (compoundFailure === null) {
+          if (!workspaceMatch.ok) {
+            compoundFailure = {
+              ok: false,
+              errorCode:
+                workspaceMatch.errorCode === 'AMBIGUOUS_MATCH'
+                  ? 'AMBIGUOUS_MATCH'
+                  : 'WORKSPACE_NOT_FOUND',
+            }
+          } else if (!agentMatch.ok) {
+            compoundFailure = {
+              ok: false,
+              errorCode:
+                agentMatch.errorCode === 'AMBIGUOUS_MATCH'
+                  ? 'AMBIGUOUS_MATCH'
+                  : 'AGENT_NOT_FOUND',
+            }
           }
         }
       }
@@ -335,54 +412,59 @@ export class AgentWorkspaceResolver {
     })
   }
 
-  private resolveAgent(
-    agentHint: string | undefined,
+  private isEnabledAgent(
+    agentId: string | null | undefined,
+  ): agentId is string {
+    return (
+      agentId !== null &&
+      agentId !== undefined &&
+      this.config.agents[agentId]?.enabled === true
+    )
+  }
+
+  private resolveAgentHint(
+    hint: string,
+    enabledAgents: MatchableEntity[],
+  ):
+    | { ok: true; agentId: string }
+    | { ok: false; errorCode: 'AGENT_NOT_FOUND' | 'AMBIGUOUS_MATCH' } {
+    const match = matchSpokenEntity(enabledAgents, hint)
+    if (!match.ok) {
+      return {
+        ok: false,
+        errorCode:
+          match.errorCode === 'AMBIGUOUS_MATCH'
+            ? 'AMBIGUOUS_MATCH'
+            : 'AGENT_NOT_FOUND',
+      }
+    }
+    return { ok: true, agentId: match.id }
+  }
+
+  private resolveStickyAgent(
     workspaceId: string | null,
     context: UserContextRecord | null,
   ):
     | { ok: true; agentId: string }
-    | {
-        ok: false
-        errorCode: 'AGENT_NOT_FOUND' | 'AMBIGUOUS_MATCH' | 'AGENT_NOT_SPECIFIED'
-      } {
-    const hint = normalizedHint(agentHint)
-    const enabledAgents = this.enabledAgentEntities()
-
-    if (hint !== undefined) {
-      const match = matchSpokenEntity(enabledAgents, hint)
-      if (!match.ok) {
-        return {
-          ok: false,
-          errorCode:
-            match.errorCode === 'AMBIGUOUS_MATCH'
-              ? 'AMBIGUOUS_MATCH'
-              : 'AGENT_NOT_FOUND',
-        }
-      }
-      return { ok: true, agentId: match.id }
-    }
-
-    const isEnabled = (agentId: string | null | undefined): agentId is string =>
-      agentId !== null &&
-      agentId !== undefined &&
-      this.config.agents[agentId]?.enabled === true
-
-    if (isEnabled(context?.activeAgentId)) {
-      return { ok: true, agentId: context.activeAgentId }
+    | { ok: false; errorCode: 'AGENT_NOT_SPECIFIED' } {
+    const stickyAgentId = context?.activeAgentId
+    if (this.isEnabledAgent(stickyAgentId)) {
+      return { ok: true, agentId: stickyAgentId }
     }
 
     if (workspaceId !== null) {
       const workspaceDefault =
         this.config.workspaces[workspaceId]?.defaultAgentId
-      if (isEnabled(workspaceDefault)) {
+      if (this.isEnabledAgent(workspaceDefault)) {
         return { ok: true, agentId: workspaceDefault }
       }
     }
 
-    if (isEnabled(this.config.defaults.agentId)) {
+    if (this.isEnabledAgent(this.config.defaults.agentId)) {
       return { ok: true, agentId: this.config.defaults.agentId }
     }
 
+    const enabledAgents = this.enabledAgentEntities()
     if (enabledAgents.length === 1) {
       return { ok: true, agentId: enabledAgents[0]!.id }
     }

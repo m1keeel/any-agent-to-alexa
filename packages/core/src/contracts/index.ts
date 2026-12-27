@@ -270,6 +270,7 @@ export interface BridgeGateway {
     workspaceId?: string | null,
   ): Promise<{ cleared: boolean }>
   detachFromVoice?(userId: string, jobId?: string): Promise<void>
+  endVoiceSession?(userId: string, deviceId?: string): Promise<void> | void
 }
 
 export type JobStatus =

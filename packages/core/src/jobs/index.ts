@@ -28,8 +28,16 @@ import type {
   WaitStatusInput,
 } from '../contracts/index.js'
 import { DriverError } from '../errors.js'
-import type { NotificationDispatcher } from '../outbound/dispatcher.js'
-import type { NotificationEventType } from '../outbound/contracts.js'
+import type {
+  NotificationDispatchInput,
+  NotificationDispatchOptions,
+  NotificationDispatcher,
+} from '../outbound/dispatcher.js'
+import type {
+  NotificationChannel,
+  NotificationEvent,
+  NotificationEventType,
+} from '../outbound/contracts.js'
 import { PolicyEngine, suggestWritableWorkspace } from '../policy/index.js'
 import type { AgentWorkspaceResolver } from '../router/index.js'
 import { extractAgentHint } from '../router/agent-hint.js'
@@ -65,15 +73,27 @@ interface ActiveRun {
   progressListeners: Set<ProgressListener>
   /** True once the Alexa turn returned a pending acknowledgement. */
   notifyOnTerminal: boolean
+  /** True while the Alexa session that received the pending ack is open. */
+  voiceSessionActive: boolean
   /** Last Wait-on-Check poll timestamp for active-voice suppression. */
   lastVoicePollAt: number | null
   /** True after the user explicitly stopped waiting for this job. */
   detachedFromVoice: boolean
+  userId: string
+  deviceId: string | null
   /** Clears the timeout and settles the run; safe to call twice. */
   finalize: () => void
 }
 
-const VOICE_POLL_GRACE_MS = 20_000
+interface DeferredTerminalNotification {
+  userId: string
+  deviceId: string | null
+  event: NotificationEvent
+  options: NotificationDispatchOptions
+  timer: NodeJS.Timeout
+}
+
+export const VOICE_POLL_GRACE_MS = 20_000
 
 function withSentence(prefix: string, suffix: string): string {
   const trimmedPrefix = prefix.trim()
@@ -83,6 +103,19 @@ function withSentence(prefix: string, suffix: string): string {
   return /[.!?]$/.test(trimmedPrefix)
     ? `${trimmedPrefix} ${suffix}`
     : `${trimmedPrefix}. ${suffix}`
+}
+
+export function formatSwitchFailureDetail(
+  errorCode: string,
+  input: Pick<SwitchContextInput, 'agentHint' | 'workspaceHint' | 'targetHint'>,
+): string {
+  const hints = [input.agentHint, input.workspaceHint, input.targetHint]
+    .map((hint) => (hint ?? '').replace(/\s+/gu, ' ').trim())
+    .filter((hint) => hint !== '')
+  if (hints.length === 0) {
+    return errorCode.slice(0, 200)
+  }
+  return `${errorCode}: ${hints.join(' ')}`.slice(0, 200)
 }
 
 type WaitOutcome = 'woke' | 'timeout'
@@ -197,6 +230,10 @@ export class JobManager implements BridgeGateway {
   private readonly voice: VoiceFormatter
   private readonly notifications: NotificationDispatcher | undefined
   private readonly activeRuns = new Map<string, ActiveRun>()
+  private readonly deferredTerminalNotifications = new Map<
+    string,
+    DeferredTerminalNotification
+  >()
 
   constructor(options: JobManagerOptions) {
     this.config = options.config
@@ -589,6 +626,7 @@ export class JobManager implements BridgeGateway {
         speechText: message(locale, 'noPendingApproval'),
       }
     }
+    this.cancelDeferredNotification(approval.jobId)
 
     if (Date.parse(approval.expiresAt) <= Date.now()) {
       this.store.updatePendingApprovalStatus(approval.id, 'expired')
@@ -1129,7 +1167,61 @@ export class JobManager implements BridgeGateway {
     const entry = this.activeRuns.get(job.id)
     if (entry !== undefined) {
       entry.detachedFromVoice = true
+      entry.voiceSessionActive = false
     }
+    this.flushDeferredNotification(job.id, userId)
+  }
+
+  async endVoiceSession(userId: string, deviceId?: string): Promise<void> {
+    const normalizedDevice = deviceId?.trim()
+    const effectiveDevice =
+      normalizedDevice === undefined || normalizedDevice === ''
+        ? undefined
+        : normalizedDevice
+    const matchesDevice = (entryDeviceId: string | null): boolean =>
+      effectiveDevice === undefined ||
+      entryDeviceId === null ||
+      entryDeviceId === effectiveDevice
+    for (const entry of this.activeRuns.values()) {
+      if (entry.userId !== userId || !matchesDevice(entry.deviceId)) {
+        continue
+      }
+      entry.voiceSessionActive = false
+    }
+    for (const [jobId, deferred] of [
+      ...this.deferredTerminalNotifications.entries(),
+    ]) {
+      if (deferred.userId !== userId || !matchesDevice(deferred.deviceId)) {
+        continue
+      }
+      this.flushDeferredNotification(jobId, userId)
+    }
+  }
+
+  private flushDeferredNotification(jobId: string, userId?: string): void {
+    const deferred = this.deferredTerminalNotifications.get(jobId)
+    if (deferred === undefined) {
+      return
+    }
+    if (userId !== undefined && deferred.userId !== userId) {
+      return
+    }
+    this.deferredTerminalNotifications.delete(jobId)
+    clearTimeout(deferred.timer)
+    try {
+      this.notifications?.notifyEvent(deferred.event, deferred.options)
+    } catch {
+      // Outbound delivery must never affect job state or the Alexa turn.
+    }
+  }
+
+  private cancelDeferredNotification(jobId: string): void {
+    const deferred = this.deferredTerminalNotifications.get(jobId)
+    if (deferred === undefined) {
+      return
+    }
+    clearTimeout(deferred.timer)
+    this.deferredTerminalNotifications.delete(jobId)
   }
 
   private async disposeSession(externalSessionId: string): Promise<void> {
@@ -1498,8 +1590,11 @@ export class JobManager implements BridgeGateway {
       waiters: new Set(),
       progressListeners: new Set(),
       notifyOnTerminal: false,
+      voiceSessionActive: false,
       lastVoicePollAt: null,
       detachedFromVoice: false,
+      userId: job.userId,
+      deviceId: job.deviceId,
       finalize,
     }
     this.activeRuns.set(jobId, entry)
@@ -1555,6 +1650,8 @@ export class JobManager implements BridgeGateway {
       entry.lastVoicePollAt = Date.now()
       if (waitOutcome === 'timeout') {
         entry.notifyOnTerminal = true
+        entry.voiceSessionActive = true
+        entry.detachedFromVoice = false
       }
     }
     return result
@@ -1586,6 +1683,8 @@ export class JobManager implements BridgeGateway {
       entry.lastVoicePollAt = Date.now()
       if (waitOutcome === 'timeout') {
         entry.notifyOnTerminal = true
+        entry.voiceSessionActive = true
+        entry.detachedFromVoice = false
       }
     }
     return result
@@ -1734,7 +1833,8 @@ export class JobManager implements BridgeGateway {
       rawResult?: string
     } = {},
   ): void {
-    if (this.notifications === undefined) {
+    const notifications = this.notifications
+    if (notifications === undefined) {
       return
     }
     try {
@@ -1748,7 +1848,7 @@ export class JobManager implements BridgeGateway {
         job.workspaceId !== null
           ? (this.config.workspaces[job.workspaceId]?.displayName ?? null)
           : null
-      this.notifications.notify({
+      const input: NotificationDispatchInput = {
         event,
         job,
         locale: job.locale ?? this.config.alexa.defaultLocale,
@@ -1764,6 +1864,50 @@ export class JobManager implements BridgeGateway {
         ...(options.rawResult !== undefined
           ? { rawResult: options.rawResult }
           : {}),
+      }
+
+      const entry = this.activeRuns.get(jobId)
+      const now = Date.now()
+      const recentPoll =
+        entry !== undefined &&
+        entry.lastVoicePollAt !== null &&
+        now - entry.lastVoicePollAt <= VOICE_POLL_GRACE_MS
+      const activeVoice =
+        entry !== undefined &&
+        !entry.detachedFromVoice &&
+        (entry.voiceSessionActive || recentPoll)
+
+      if (!activeVoice || !notifications.hasActiveVoiceConflict(job.deviceId)) {
+        notifications.notify(input)
+        return
+      }
+
+      const builtEvent = notifications.buildEvent(input)
+      const conflictFilter = (channel: NotificationChannel): boolean =>
+        channel.targetsActiveVoiceDevice?.(job.deviceId) === true
+      notifications.notifyEvent(builtEvent, {
+        filterChannel: (channel) => !conflictFilter(channel),
+      })
+
+      const existing = this.deferredTerminalNotifications.get(jobId)
+      if (existing !== undefined) {
+        clearTimeout(existing.timer)
+      }
+      const elapsed =
+        entry.lastVoicePollAt !== null
+          ? Math.max(0, now - entry.lastVoicePollAt)
+          : 0
+      const remaining = Math.max(0, VOICE_POLL_GRACE_MS - elapsed)
+      const timer = setTimeout(() => {
+        this.flushDeferredNotification(jobId)
+      }, remaining)
+      timer.unref?.()
+      this.deferredTerminalNotifications.set(jobId, {
+        userId: job.userId,
+        deviceId: job.deviceId,
+        event: builtEvent,
+        options: { filterChannel: conflictFilter },
+        timer,
       })
     } catch {
       // Outbound delivery must never affect job state or the Alexa turn.
@@ -1784,6 +1928,15 @@ export class JobManager implements BridgeGateway {
         : {}),
     })
     if (!resolution.ok) {
+      this.store.insertAuditLog({
+        userId: input.userId,
+        intentName: 'SwitchContextIntent',
+        agentId: null,
+        workspaceId: null,
+        action: 'switch_context',
+        outcome: 'rejected',
+        detail: formatSwitchFailureDetail(resolution.errorCode, input),
+      })
       return {
         ok: false,
         errorCode: resolution.errorCode,
@@ -1803,7 +1956,20 @@ export class JobManager implements BridgeGateway {
     )
     const agentName = agentDisplayName ?? resolution.agentId
     let speechText: string
-    if (hasExistingSession) {
+    if (
+      resolution.usedWorkspaceDefaultAgent === true &&
+      workspaceDisplayName !== undefined
+    ) {
+      speechText = hasExistingSession
+        ? message(locale, 'contextSwitchedWorkspaceDefaultAskNewSession', {
+            agent: agentName,
+            workspace: workspaceDisplayName,
+          })
+        : message(locale, 'contextSwitchedWorkspaceDefaultLive', {
+            agent: agentName,
+            workspace: workspaceDisplayName,
+          })
+    } else if (hasExistingSession) {
       speechText = message(locale, 'contextSwitchedAskNewSession', {
         agent: agentName,
       })
@@ -2003,6 +2169,9 @@ export class JobManager implements BridgeGateway {
 
     if (waitOutcome === 'timeout') {
       entry.notifyOnTerminal = true
+      entry.voiceSessionActive = true
+      entry.lastVoicePollAt = Date.now()
+      entry.detachedFromVoice = false
     }
     const speechText = withSentence(
       this.describeProgress(latest, locale, agentDisplayName),
@@ -2038,6 +2207,10 @@ export class JobManager implements BridgeGateway {
             ? message(effectiveLocale, 'jobNotFound')
             : message(effectiveLocale, 'noJob'),
       }
+    }
+
+    if (isTerminal(job.status) || job.status === 'needs_approval') {
+      this.cancelDeferredNotification(job.id)
     }
 
     const result: JobStatusResult = {
@@ -2110,6 +2283,10 @@ export class JobManager implements BridgeGateway {
             ? message(effectiveLocale, 'jobNotFound')
             : message(effectiveLocale, 'noJob'),
       }
+    }
+
+    if (isTerminal(job.status) || job.status === 'needs_approval') {
+      this.cancelDeferredNotification(job.id)
     }
 
     const agentDisplayName = this.config.agents[job.agentId]?.displayName
@@ -2317,6 +2494,10 @@ export class JobManager implements BridgeGateway {
   }
 
   async shutdown(): Promise<void> {
+    for (const deferred of this.deferredTerminalNotifications.values()) {
+      clearTimeout(deferred.timer)
+    }
+    this.deferredTerminalNotifications.clear()
     const entries = [...this.activeRuns.entries()]
     for (const [jobId, entry] of entries) {
       entry.cancelRequested = true

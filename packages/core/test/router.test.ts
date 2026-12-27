@@ -183,6 +183,91 @@ describe('AgentWorkspaceResolver', () => {
       ok: true,
       agentId: 'opencode',
       workspaceId: 'backend',
+      usedWorkspaceDefaultAgent: true,
+    })
+    store.close()
+  })
+
+  it('adopts workspace default on workspace switch and keeps sticky agent otherwise', () => {
+    const config = workspaceConfig()
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+
+    store.upsertUserContext('u1', {
+      activeAgentId: 'claude',
+      activeWorkspaceId: 'backend',
+    })
+    expect(resolver.resolve({ userId: 'u1' })).toEqual({
+      ok: true,
+      agentId: 'claude',
+      workspaceId: 'backend',
+    })
+    expect(
+      resolver.resolve({ userId: 'u1', workspaceHint: 'backend' }),
+    ).toEqual({
+      ok: true,
+      agentId: 'opencode',
+      workspaceId: 'backend',
+      usedWorkspaceDefaultAgent: true,
+    })
+    expect(
+      resolver.resolve({ userId: 'u1', workspaceHint: 'frontend' }),
+    ).toEqual({
+      ok: true,
+      agentId: 'claude',
+      workspaceId: 'frontend',
+    })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        agentHint: 'claude',
+        workspaceHint: 'backend',
+      }),
+    ).toEqual({
+      ok: true,
+      agentId: 'claude',
+      workspaceId: 'backend',
+    })
+    store.close()
+  })
+
+  it('ignores a disabled workspace default agent on workspace switch', () => {
+    const config = makeConfig((input) => {
+      input['agents'] = {
+        claude: {
+          driver: 'claude-code',
+          displayName: 'Claude Code',
+          aliases: ['claude'],
+          enabled: true,
+          driverConfig: {},
+        },
+        offline: {
+          driver: 'generic-cli',
+          displayName: 'Offline',
+          aliases: ['offline'],
+          enabled: false,
+          driverConfig: {},
+        },
+      }
+      input['workspaces'] = {
+        backend: {
+          path: '/tmp/backend',
+          displayName: 'Backend',
+          aliases: ['backend'],
+          defaultAgentId: 'offline',
+          securityModeOverrides: {},
+        },
+      }
+    })
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+    store.upsertUserContext('u1', { activeAgentId: 'claude' })
+    expect(
+      resolver.resolve({ userId: 'u1', workspaceHint: 'backend' }),
+    ).toEqual({
+      ok: true,
+      agentId: 'claude',
+      workspaceId: 'backend',
     })
     store.close()
   })
@@ -322,34 +407,71 @@ describe('AgentWorkspaceResolver targetHint', () => {
   }
 
   it.each([
-    ['claude', 'claude', null],
-    ['open code', 'opencode', null],
-    ['lab', 'claude', 'lab'],
-    ['remoto', 'claude', 'remoto'],
-    ['escritura', 'claude', 'escritura'],
-    ['proyecto lab', 'claude', 'lab'],
-    ['el proyecto remoto', 'claude', 'remoto'],
-    ['project backend', 'opencode', 'backend'],
-    ['workspace api', 'opencode', 'backend'],
-    ['agente claude', 'claude', null],
-    ['el agente hermes', 'hermes', null],
-    ['agent codex', 'codex', null],
-    ['antigravity', 'antigravity', null],
-    ['agy', 'antigravity', null],
-    ['antigravty', 'antigravity', null],
-    ['Claude en lab', 'claude', 'lab'],
-    ['OpenCode en el proyecto remoto', 'opencode', 'remoto'],
-    ['Claude in backend', 'claude', 'backend'],
-    ['trabajo en casa', 'claude', 'casa'],
-    ['a la', 'claude', 'losangeles'],
-  ])('resolves %s', (targetHint, agentId, workspaceId) => {
+    ['claude', 'claude', null, false],
+    ['open code', 'opencode', null, false],
+    ['lab', 'claude', 'lab', true],
+    ['remoto', 'claude', 'remoto', true],
+    ['escritura', 'claude', 'escritura', true],
+    ['proyecto lab', 'claude', 'lab', true],
+    ['el proyecto remoto', 'claude', 'remoto', true],
+    ['project backend', 'opencode', 'backend', true],
+    ['workspace api', 'opencode', 'backend', true],
+    ['agente claude', 'claude', null, false],
+    ['el agente hermes', 'hermes', null, false],
+    ['agent codex', 'codex', null, false],
+    ['antigravity', 'antigravity', null, false],
+    ['agy', 'antigravity', null, false],
+    ['antigravty', 'antigravity', null, false],
+    ['Claude en lab', 'claude', 'lab', false],
+    ['OpenCode en el proyecto remoto', 'opencode', 'remoto', false],
+    ['Claude in backend', 'claude', 'backend', false],
+    ['trabajo en casa', 'claude', 'casa', true],
+    ['a la', 'claude', 'losangeles', true],
+    ['claude y al proyecto backend', 'claude', 'backend', false],
+    ['al agente claude y al proyecto backend', 'claude', 'backend', false],
+    ['agente claude y el proyecto backend', 'claude', 'backend', false],
+    ['claude y en el proyecto backend', 'claude', 'backend', false],
+    ['proyecto backend y al agente claude', 'claude', 'backend', false],
+    ['al proyecto backend y al agente claude', 'claude', 'backend', false],
+    ['proyecto backend con el agente claude', 'claude', 'backend', false],
+    ['backend y el agente claude', 'claude', 'backend', false],
+    ['claude and the project backend', 'claude', 'backend', false],
+    ['agent claude and project backend', 'claude', 'backend', false],
+    ['project backend and agent claude', 'claude', 'backend', false],
+    ['backend with the agent claude', 'claude', 'backend', false],
+    ['project backend with agent claude', 'claude', 'backend', false],
+    ['workspace backend and the agent claude', 'claude', 'backend', false],
+  ])(
+    'resolves %s',
+    (targetHint, agentId, workspaceId, usedWorkspaceDefaultAgent) => {
+      const config = targetConfig()
+      const store = new SqliteStore(':memory:')
+      const resolver = new AgentWorkspaceResolver(config, store)
+      expect(resolver.resolve({ userId: 'u1', targetHint })).toEqual({
+        ok: true,
+        agentId,
+        workspaceId,
+        ...(usedWorkspaceDefaultAgent
+          ? { usedWorkspaceDefaultAgent: true }
+          : {}),
+      })
+      store.close()
+    },
+  )
+
+  it.each([
+    ['es-ES', 'al agente claude y al proyecto backend'],
+    ['es-ES', 'al proyecto backend y al agente claude'],
+    ['en-US', 'agent claude and the project backend'],
+    ['en-US', 'project backend and agent claude'],
+  ])('resolves compound target for locale %s: %s', (locale, targetHint) => {
     const config = targetConfig()
     const store = new SqliteStore(':memory:')
     const resolver = new AgentWorkspaceResolver(config, store)
-    expect(resolver.resolve({ userId: 'u1', targetHint })).toEqual({
+    expect(resolver.resolve({ userId: 'u1', locale, targetHint })).toEqual({
       ok: true,
-      agentId,
-      workspaceId,
+      agentId: 'claude',
+      workspaceId: 'backend',
     })
     store.close()
   })

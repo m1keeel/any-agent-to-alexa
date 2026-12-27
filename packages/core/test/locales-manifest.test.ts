@@ -109,6 +109,31 @@ describe('locale manifest', () => {
 })
 
 describe('community locale catalog', () => {
+  it('defaults reverseCompoundSeparators to [] for partial catalogs without it', () => {
+    registerVoiceLocale('nb', {
+      routing: {
+        leadingNoise: ['hei'],
+        postAgentConnectors: ['til'],
+        commonWords: ['hva'],
+        targetFillers: ['til'],
+        singleTargetFillers: ['til'],
+        agentKeywords: ['agent'],
+        workspaceKeywords: ['prosjekt'],
+        compoundSeparators: ['i prosjekt'],
+      },
+      invocation: { reservedWords: [], articlesAndPrepositions: ['til'] },
+    })
+    expect(resolveVoiceCatalog('nb').routing.reverseCompoundSeparators).toEqual(
+      [],
+    )
+
+    const en = resolveVoiceCatalog('en')
+    const { reverseCompoundSeparators: _omitted, ...routing } = en.routing
+    void _omitted
+    const parsed = VoiceLocaleCatalogSchema.parse({ ...en, routing })
+    expect(parsed.routing.reverseCompoundSeparators).toEqual([])
+  })
+
   it('drives agent hints, workspace routing and invocation validation', () => {
     registerVoiceLocale('pt', {
       routing: {

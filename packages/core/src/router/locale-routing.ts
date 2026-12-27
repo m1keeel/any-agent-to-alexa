@@ -36,6 +36,7 @@ function mergeRouting(
     agentKeywords: merged('agentKeywords'),
     workspaceKeywords: merged('workspaceKeywords'),
     compoundSeparators: merged('compoundSeparators'),
+    reverseCompoundSeparators: merged('reverseCompoundSeparators'),
   }
 }
 
@@ -86,9 +87,11 @@ export interface TargetRoutingMatchers {
   leadingTargetFiller: RegExp
   singleLeadingTargetFiller: RegExp
   compoundTarget: RegExp
+  reverseCompoundTarget: RegExp
   workspaceTargetPrefix: RegExp
   agentTargetPrefix: RegExp
   workspaceQualifierPrefix: RegExp
+  agentQualifierPrefix: RegExp
 }
 
 interface CachedMatchers {
@@ -105,19 +108,27 @@ function alternation(values: readonly string[]): string {
     .join('|')
 }
 
+function compoundMatcher(values: readonly string[]): RegExp {
+  const separators = alternation(values)
+  if (separators === '') {
+    return /(?!)/iu
+  }
+  return new RegExp(`(?:^|\\s)(?:${separators})\\s+(.+)$`, 'iu')
+}
+
 function buildTargetMatchers(
   routing: VoiceRoutingCatalog,
 ): TargetRoutingMatchers {
   const fillers = alternation(routing.targetFillers)
   const singleFillers = alternation(routing.singleTargetFillers)
-  const separators = alternation(routing.compoundSeparators)
   const workspaceKeywords = alternation(routing.workspaceKeywords)
   const agentKeywords = alternation(routing.agentKeywords)
   const qualifierPrefix = `(?:(?:${fillers})\\s+)?`
   return {
     leadingTargetFiller: new RegExp(`^(?:(?:${fillers})\\s+)+`, 'iu'),
     singleLeadingTargetFiller: new RegExp(`^(?:${singleFillers})\\s+`, 'iu'),
-    compoundTarget: new RegExp(`(?:^|\\s)(?:${separators})\\s+(.+)$`, 'iu'),
+    compoundTarget: compoundMatcher(routing.compoundSeparators),
+    reverseCompoundTarget: compoundMatcher(routing.reverseCompoundSeparators),
     workspaceTargetPrefix: new RegExp(
       `^${qualifierPrefix}(?:${workspaceKeywords})\\s+(.+)$`,
       'iu',
@@ -128,6 +139,10 @@ function buildTargetMatchers(
     ),
     workspaceQualifierPrefix: new RegExp(
       `^${qualifierPrefix}(?:${workspaceKeywords})\\s+`,
+      'iu',
+    ),
+    agentQualifierPrefix: new RegExp(
+      `^${qualifierPrefix}(?:${agentKeywords})\\s+`,
       'iu',
     ),
   }

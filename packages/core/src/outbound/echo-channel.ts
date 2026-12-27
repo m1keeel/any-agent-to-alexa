@@ -243,6 +243,7 @@ export class EchoNotificationChannel implements NotificationChannel {
   private readonly provider: AlexaOutboundProvider
   private readonly mode: 'speak' | 'announce'
   private readonly defaultDevice: string | undefined
+  private readonly outboundDefaultDevice: string | undefined
   private readonly deviceMap: Record<string, string>
   private readonly quietHours: QuietHoursConfig
   readonly events: readonly NotificationEventType[]
@@ -256,12 +257,31 @@ export class EchoNotificationChannel implements NotificationChannel {
     this.id = channel?.id ?? 'alexa-echo'
     this.mode = channel?.mode ?? outbound.mode
     this.defaultDevice = channel?.defaultDevice ?? outbound.defaultDevice
+    this.outboundDefaultDevice = outbound.defaultDevice
     this.deviceMap = outbound.deviceMap
     this.quietHours = channel?.quietHours ?? outbound.quietHours
     this.events = channel?.events ?? notifications.events
     this.includeResultText = notifications.includeResultText
     this.maxSpokenChars = notifications.maxSpokenChars
     this.now = options.now ?? (() => new Date())
+  }
+
+  targetsActiveVoiceDevice(deviceId: string | null): boolean {
+    if (this.mode === 'announce') {
+      return true
+    }
+    const mapped = deviceId !== null ? this.deviceMap[deviceId] : undefined
+    const channelTarget = mapped ?? this.defaultDevice
+    if (channelTarget === undefined || channelTarget.trim() === '') {
+      return false
+    }
+    const sessionTarget = mapped ?? this.outboundDefaultDevice
+    if (sessionTarget === undefined || sessionTarget.trim() === '') {
+      return true
+    }
+    return (
+      channelTarget.trim().toLowerCase() === sessionTarget.trim().toLowerCase()
+    )
   }
 
   async send(event: NotificationEvent): Promise<NotificationDeliveryResult> {
@@ -289,11 +309,7 @@ export class EchoNotificationChannel implements NotificationChannel {
         await this.provider.speak({ text: built.spokenText, announce: true })
         return this.result('sent')
       }
-      const mapped =
-        event.job.deviceId !== null
-          ? this.deviceMap[event.job.deviceId]
-          : undefined
-      const device = mapped ?? this.defaultDevice
+      const device = this.resolveTargetDevice(event.job.deviceId)
       if (device === undefined || device.trim() === '') {
         return this.result('skipped', 'no_target_device')
       }
@@ -303,6 +319,11 @@ export class EchoNotificationChannel implements NotificationChannel {
       const reason = normalize((error as Error).message).slice(0, 200)
       return this.result('failed', reason)
     }
+  }
+
+  private resolveTargetDevice(deviceId: string | null): string | undefined {
+    const mapped = deviceId !== null ? this.deviceMap[deviceId] : undefined
+    return mapped ?? this.defaultDevice
   }
 
   private isPreRendered(event: NotificationEvent): boolean {

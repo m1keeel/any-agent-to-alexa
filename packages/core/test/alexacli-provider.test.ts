@@ -6,11 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   AlexacliOutboundProvider,
   AlexacliProviderError,
+  looksLikeNetworkFailure,
   sanitizeTextForAlexacli,
 } from '../src/outbound/alexacli-provider.js'
 
 const fixture = fileURLToPath(
   new URL('./fixtures/alexacli-mock.mjs', import.meta.url),
+)
+const networkFixture = fileURLToPath(
+  new URL('./fixtures/alexacli-network-mock.mjs', import.meta.url),
 )
 const dirs: string[] = []
 
@@ -23,6 +27,7 @@ afterEach(() => {
 function setup(
   scenario = 'ok',
   timeoutMs = 2000,
+  binary = fixture,
 ): {
   provider: AlexacliOutboundProvider
   logPath: string
@@ -32,7 +37,7 @@ function setup(
   dirs.push(dir)
   const logPath = join(dir, 'calls.log')
   const provider = new AlexacliOutboundProvider({
-    binary: fixture,
+    binary,
     timeoutMs,
     env: {
       ...process.env,
@@ -334,5 +339,81 @@ describe('AlexacliOutboundProvider', () => {
     await expect(
       provider.speak({ text: 'Hello', device: 'Office' }),
     ).rejects.toMatchObject({ code: 'ALEXACLI_TIMEOUT' })
+  })
+
+  it('classifies DNS failures as network errors before auth errors', async () => {
+    const { provider } = setup('network-dns', 2000, networkFixture)
+    let caught: unknown
+    try {
+      await provider.speak({ text: 'Hello', device: 'Office' })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AlexacliProviderError)
+    expect(caught).toMatchObject({
+      code: 'ALEXACLI_FAILED',
+    })
+    const message = (caught as Error).message
+    expect(message).toContain('alexacli network/DNS error:')
+    expect(message).not.toContain('alexacli auth')
+  })
+
+  it('classifies connection refused and i/o timeout as network errors', async () => {
+    for (const scenario of ['network-refused', 'network-timeout']) {
+      const { provider } = setup(scenario, 2000, networkFixture)
+      let caught: unknown
+      try {
+        await provider.speak({ text: 'Hello', device: 'Office' })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({
+        code: 'ALEXACLI_FAILED',
+        message: expect.stringContaining('alexacli network/DNS error:'),
+      })
+    }
+  })
+
+  it('keeps genuine auth errors as ALEXACLI_AUTH_EXPIRED', async () => {
+    const { provider } = setup('devices-auth-expired')
+    await expect(provider.listDevices()).rejects.toMatchObject({
+      code: 'ALEXACLI_AUTH_EXPIRED',
+      message: 'alexacli authentication expired; run "alexacli auth"',
+    })
+  })
+
+  it('reports network failures from healthcheck without suggesting auth', async () => {
+    const { provider } = setup('auth-network-dns', 2000, networkFixture)
+    const result = await provider.healthcheck()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('alexacli network/DNS error:')
+    expect(result.detail).not.toContain('alexacli auth')
+  })
+})
+
+describe('looksLikeNetworkFailure', () => {
+  it.each([
+    'dial tcp: lookup api.amazon.com: no such host',
+    'connect: connection refused',
+    'network is unreachable',
+    'host is unreachable',
+    'no route to host',
+    'i/o timeout',
+    'tls handshake timeout',
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'ETIMEDOUT',
+    'EAI_AGAIN',
+    'ECONNRESET',
+  ])('matches %s', (value) => {
+    expect(looksLikeNetworkFailure(value)).toBe(true)
+  })
+
+  it('does not match genuine authentication errors', () => {
+    expect(
+      looksLikeNetworkFailure(
+        'Error: authentication expired; run alexacli auth',
+      ),
+    ).toBe(false)
   })
 })
