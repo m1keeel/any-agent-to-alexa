@@ -837,6 +837,7 @@ export class JobManager implements BridgeGateway {
     if (!isPendingApproval(approval)) {
       return { found: true, resolved: false, approval, job }
     }
+    this.cancelDeferredNotification(approval.jobId)
 
     // Approval TTL is lazy: a row can still be "pending" long after its
     // expiresAt. Never let the Admin API bypass the confirmation window.
@@ -1238,6 +1239,8 @@ export class JobManager implements BridgeGateway {
         continue
       }
       entry.voiceSessionActive = false
+      entry.lastVoicePollAt = null
+      entry.detachedFromVoice = true
     }
     for (const [jobId, deferred] of [
       ...this.deferredTerminalNotifications.entries(),
@@ -2471,6 +2474,7 @@ export class JobManager implements BridgeGateway {
     errorCode: string,
     errorMessage: string,
   ): Promise<void> {
+    this.cancelDeferredNotification(job.id)
     const entry = this.activeRuns.get(job.id)
     const pending = this.store
       .listPendingApprovals({ status: 'pending', limit: 100 })
@@ -2517,6 +2521,7 @@ export class JobManager implements BridgeGateway {
     job: JobRecord,
     intentName: string,
   ): Promise<void> {
+    this.cancelDeferredNotification(job.id)
     const entry = this.activeRuns.get(job.id)
     const pending = this.store
       .listPendingApprovals({ status: 'pending', limit: 100 })

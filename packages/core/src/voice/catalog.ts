@@ -137,6 +137,9 @@ const ReservedStringListSchema = z.array(z.string().trim().min(1))
 const ReverseCompoundSeparatorsSchema = z
   .array(z.string().trim().min(1))
   .default([])
+const PartialReverseCompoundSeparatorsSchema = z
+  .array(z.string().trim().min(1))
+  .optional()
 
 const VoiceRoutingCatalogSchema = z.strictObject(
   Object.fromEntries(
@@ -154,7 +157,7 @@ const PartialVoiceRoutingCatalogSchema = z.strictObject(
     ROUTING_KEYS.map((key) => [
       key,
       key === 'reverseCompoundSeparators'
-        ? ReverseCompoundSeparatorsSchema
+        ? PartialReverseCompoundSeparatorsSchema
         : NonEmptyStringListSchema.optional(),
     ]),
   ),

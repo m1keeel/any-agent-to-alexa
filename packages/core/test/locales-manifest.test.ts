@@ -109,24 +109,28 @@ describe('locale manifest', () => {
 })
 
 describe('community locale catalog', () => {
-  it('defaults reverseCompoundSeparators to [] for partial catalogs without it', () => {
-    registerVoiceLocale('nb', {
-      routing: {
-        leadingNoise: ['hei'],
-        postAgentConnectors: ['til'],
-        commonWords: ['hva'],
-        targetFillers: ['til'],
-        singleTargetFillers: ['til'],
-        agentKeywords: ['agent'],
-        workspaceKeywords: ['prosjekt'],
-        compoundSeparators: ['i prosjekt'],
-      },
-      invocation: { reservedWords: [], articlesAndPrepositions: ['til'] },
+  it('inherits base reverseCompoundSeparators on partial routing overrides', () => {
+    registerVoiceLocale('es-test', {
+      routing: { leadingNoise: ['che'] },
     })
-    expect(resolveVoiceCatalog('nb').routing.reverseCompoundSeparators).toEqual(
-      [],
-    )
+    const inherited = resolveVoiceCatalog('es-test')
+    expect(inherited.routing.leadingNoise).toEqual(['che'])
+    expect(inherited.routing.reverseCompoundSeparators).toEqual([
+      'y al agente',
+      'y el agente',
+      'con el agente',
+      'con agente',
+    ])
 
+    registerVoiceLocale('es-test', {
+      routing: { leadingNoise: ['che'], reverseCompoundSeparators: [] },
+    })
+    expect(
+      resolveVoiceCatalog('es-test').routing.reverseCompoundSeparators,
+    ).toEqual([])
+  })
+
+  it('defaults reverseCompoundSeparators to [] for full catalogs without it', () => {
     const en = resolveVoiceCatalog('en')
     const { reverseCompoundSeparators: _omitted, ...routing } = en.routing
     void _omitted

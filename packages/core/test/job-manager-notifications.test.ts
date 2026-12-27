@@ -473,6 +473,39 @@ describe('JobManager active-voice notification deferral', () => {
     }
   }
 
+  function deferredApprovalSetup(): {
+    manager: JobManager
+    store: SqliteStore
+    dispatcher: NotificationDispatcher
+    echoProvider: AlexaOutboundProvider & {
+      speak: ReturnType<typeof vi.fn>
+    }
+  } {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'needs_approval',
+          approvalId: 'driver-approval-1',
+          summary: 'Edit src/index.ts',
+        })
+      }, 1200)
+      return handle(
+        async () => undefined,
+        async () => undefined,
+      )
+    }, true)
+    const echoProvider = fakeEchoProvider()
+    const { manager, store, dispatcher } = setupWithChannels({
+      driver,
+      jobTimeoutMs: 60_000,
+      configure: (input) => {
+        input['security'] = hashPin('1234')
+      },
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    return { manager, store, dispatcher, echoProvider }
+  }
+
   it('suppresses conflicting Echo notifications and cancels them when the voice reads the result', async () => {
     const { driver } = backgroundCompleteDriver()
     const echoProvider = fakeEchoProvider()
@@ -570,6 +603,33 @@ describe('JobManager active-voice notification deferral', () => {
         text: expect.stringContaining('Claude Code finished your task'),
       }),
     )
+
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('dispatches immediately when the session ends before completion within the grace window', async () => {
+    const { driver } = backgroundCompleteDriver(1300)
+    const echoProvider = fakeEchoProvider()
+    const { manager, dispatcher } = setupWithChannels({
+      driver,
+      channels: (config) => [echoChannel(config, echoProvider)],
+    })
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'slow task',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const ask = await askPromise
+    expect(ask.outcome).toBe('pending')
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(300)
+    await dispatcher.flush()
+    expect(echoProvider.speak).toHaveBeenCalledTimes(1)
 
     await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
     await dispatcher.flush()
@@ -774,6 +834,83 @@ describe('JobManager active-voice notification deferral', () => {
     await vi.advanceTimersByTimeAsync(20)
     const confirmed = await confirmPromise
     expect(confirmed.outcome).toBe('completed')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when the job is cancelled', async () => {
+    const { manager, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const cancelled = await manager.cancel('u1', 'en-US')
+    expect(cancelled.cancelled).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when an admin rejects the approval', async () => {
+    const { manager, store, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const approval = store.findLatestPendingApprovalForUser('u1')
+    expect(approval).not.toBeNull()
+    const resolved = await manager.resolveApproval(approval!.id, false)
+    expect(resolved.resolved).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await manager.endVoiceSession('u1', 'device-office')
+    await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+  })
+
+  it('cancels a deferred needs-approval notification when an admin approves the approval', async () => {
+    const { manager, store, dispatcher, echoProvider } = deferredApprovalSetup()
+    const askPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit the file',
+      deviceId: 'device-office',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await askPromise
+    await vi.advanceTimersByTimeAsync(200)
+    await dispatcher.flush()
+    expect(echoProvider.speak).not.toHaveBeenCalled()
+
+    const approval = store.findLatestPendingApprovalForUser('u1')
+    expect(approval).not.toBeNull()
+    const resolvePromise = manager.resolveApproval(approval!.id, true)
+    await vi.advanceTimersByTimeAsync(60)
+    const resolved = await resolvePromise
+    expect(resolved.resolved).toBe(true)
+
+    await manager.endVoiceSession('u1', 'device-office')
     await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
     await dispatcher.flush()
     expect(echoProvider.speak).not.toHaveBeenCalled()
