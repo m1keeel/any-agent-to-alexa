@@ -207,8 +207,14 @@ export function emitPlan(
   }
 }
 
-export function restartNextSteps(extra: readonly string[] = []): string[] {
-  return [...extra, RESTART_REMINDER]
+export function restartNextSteps(
+  extra: readonly string[] = [],
+  configPath?: string,
+): string[] {
+  return [
+    ...extra,
+    `Restart '${formatAataCommand('start', configPath)}' for the changes to take effect.`,
+  ]
 }
 
 export async function confirmPlan(

@@ -18,7 +18,7 @@ export interface CliErrorPayload {
 
 export interface CommandResult {
   status: ResultStatus
-  actions: ConfigAction[]
+  actions: Array<ConfigAction | string>
   changed: boolean
   configPath: string
   skillPackagePath?: string

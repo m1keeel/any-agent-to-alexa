@@ -18,6 +18,7 @@ import {
   type DeploySkillStep,
   type InspectSkillInput,
   type RemoteInteractionModelState,
+  type RemoteLanguageModel,
   type SkillDriftItem,
   type SkillRemoteReport,
   type SkillStatusSnapshot,
@@ -26,6 +27,288 @@ import {
 
 const DEFAULT_BUILD_POLL_INTERVAL_MS = 3000
 const DEFAULT_BUILD_TIMEOUT_MS = 180_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+interface CanonicalLanguageModelSlot {
+  name: string
+  type: string
+}
+
+interface CanonicalLanguageModelIntent {
+  name: string
+  slots: CanonicalLanguageModelSlot[]
+  samples: string[]
+}
+
+interface CanonicalLanguageModelType {
+  name: string
+  values: string[]
+}
+
+interface CanonicalLanguageModel {
+  intents: CanonicalLanguageModelIntent[]
+  types: CanonicalLanguageModelType[]
+}
+
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.trim()
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map(canonicalizeJsonValue)
+      .sort((left, right) =>
+        compareStrings(JSON.stringify(left), JSON.stringify(right)),
+      )
+  }
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => compareStrings(left, right))
+        .map(([key, entry]) => [key, canonicalizeJsonValue(entry)]),
+    )
+  }
+  return value
+}
+
+function canonicalTypeValues(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const values = new Set<string>()
+  for (const entry of value) {
+    const serialized = JSON.stringify(canonicalizeJsonValue(entry))
+    if (serialized !== undefined) {
+      values.add(serialized)
+    }
+  }
+  return [...values].sort(compareStrings)
+}
+
+function canonicalIntents(value: unknown): CanonicalLanguageModelIntent[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const intents: CanonicalLanguageModelIntent[] = []
+  for (const candidate of value) {
+    if (!isRecord(candidate)) {
+      continue
+    }
+    const name = candidate['name']
+    if (typeof name !== 'string') {
+      continue
+    }
+    const slots: CanonicalLanguageModelSlot[] = []
+    if (Array.isArray(candidate['slots'])) {
+      for (const slot of candidate['slots']) {
+        if (!isRecord(slot)) {
+          continue
+        }
+        const slotName = slot['name']
+        const slotType = slot['type']
+        if (typeof slotName === 'string' && typeof slotType === 'string') {
+          slots.push({ name: slotName, type: slotType })
+        }
+      }
+    }
+    slots.sort(
+      (left, right) =>
+        compareStrings(left.name, right.name) ||
+        compareStrings(left.type, right.type),
+    )
+    const samples = new Set<string>()
+    if (Array.isArray(candidate['samples'])) {
+      for (const sample of candidate['samples']) {
+        if (typeof sample !== 'string') {
+          continue
+        }
+        const trimmed = sample.trim()
+        if (trimmed !== '') {
+          samples.add(trimmed)
+        }
+      }
+    }
+    intents.push({
+      name,
+      slots,
+      samples: [...samples].sort(compareStrings),
+    })
+  }
+  return intents.sort((left, right) => compareStrings(left.name, right.name))
+}
+
+function canonicalTypes(value: unknown): CanonicalLanguageModelType[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const types: CanonicalLanguageModelType[] = []
+  for (const candidate of value) {
+    if (!isRecord(candidate)) {
+      continue
+    }
+    const name = candidate['name']
+    if (typeof name !== 'string') {
+      continue
+    }
+    types.push({
+      name,
+      values: canonicalTypeValues(candidate['values']),
+    })
+  }
+  return types.sort((left, right) => compareStrings(left.name, right.name))
+}
+
+// Amazon adds managed metadata and omits empty arrays; normalize only the
+// semantic intent/type fields before comparing remote and local models.
+function canonicalLanguageModel(value: unknown): CanonicalLanguageModel {
+  const model = isRecord(value) ? value : {}
+  return {
+    intents: canonicalIntents(model['intents']),
+    types: canonicalTypes(model['types']),
+  }
+}
+
+function describeSlotMismatch(
+  local: CanonicalLanguageModelIntent,
+  remote: CanonicalLanguageModelIntent,
+): string {
+  const localSlots = new Map(local.slots.map((slot) => [slot.name, slot.type]))
+  const remoteSlots = new Map(
+    remote.slots.map((slot) => [slot.name, slot.type]),
+  )
+  const details: string[] = []
+  for (const [name, type] of localSlots) {
+    const remoteType = remoteSlots.get(name)
+    if (remoteType === undefined) {
+      details.push(`missing slot ${name}`)
+    } else if (remoteType !== type) {
+      details.push(`slot ${name} type ${remoteType} remote vs ${type} local`)
+    }
+  }
+  for (const name of remoteSlots.keys()) {
+    if (!localSlots.has(name)) {
+      details.push(`extra slot ${name}`)
+    }
+  }
+  return `${local.name} ${details.length > 0 ? details.join(', ') : 'slots differ'}`
+}
+
+function describeLanguageModelDiff(
+  local: CanonicalLanguageModel,
+  remote: CanonicalLanguageModel,
+): string | undefined {
+  const parts: string[] = []
+  const localIntents = new Map(
+    local.intents.map((intent) => [intent.name, intent]),
+  )
+  const remoteIntents = new Map(
+    remote.intents.map((intent) => [intent.name, intent]),
+  )
+  const missingIntents = local.intents
+    .filter((intent) => !remoteIntents.has(intent.name))
+    .map((intent) => intent.name)
+  const extraIntents = remote.intents
+    .filter((intent) => !localIntents.has(intent.name))
+    .map((intent) => intent.name)
+  if (missingIntents.length > 0) {
+    parts.push(`missing intents: ${missingIntents.join(', ')}`)
+  }
+  if (extraIntents.length > 0) {
+    parts.push(`extra intents: ${extraIntents.join(', ')}`)
+  }
+  for (const localIntent of local.intents) {
+    const remoteIntent = remoteIntents.get(localIntent.name)
+    if (remoteIntent === undefined) {
+      continue
+    }
+    if (
+      JSON.stringify(localIntent.slots) !== JSON.stringify(remoteIntent.slots)
+    ) {
+      parts.push(describeSlotMismatch(localIntent, remoteIntent))
+    }
+    if (
+      JSON.stringify(localIntent.samples) !==
+      JSON.stringify(remoteIntent.samples)
+    ) {
+      if (localIntent.samples.length !== remoteIntent.samples.length) {
+        parts.push(
+          `${localIntent.name} samples: ${String(remoteIntent.samples.length)} remote vs ${String(localIntent.samples.length)} local`,
+        )
+      } else {
+        parts.push(`${localIntent.name} samples differ`)
+      }
+    }
+  }
+  const localTypes = new Map(local.types.map((type) => [type.name, type]))
+  const remoteTypes = new Map(remote.types.map((type) => [type.name, type]))
+  const missingTypes = local.types
+    .filter((type) => !remoteTypes.has(type.name))
+    .map((type) => type.name)
+  const extraTypes = remote.types
+    .filter((type) => !localTypes.has(type.name))
+    .map((type) => type.name)
+  if (missingTypes.length > 0) {
+    parts.push(`missing types: ${missingTypes.join(', ')}`)
+  }
+  if (extraTypes.length > 0) {
+    parts.push(`extra types: ${extraTypes.join(', ')}`)
+  }
+  for (const localType of local.types) {
+    const remoteType = remoteTypes.get(localType.name)
+    if (remoteType === undefined) {
+      continue
+    }
+    if (
+      JSON.stringify(localType.values) !== JSON.stringify(remoteType.values)
+    ) {
+      parts.push(`${localType.name} values differ`)
+    }
+  }
+  return parts.length > 0 ? parts.join('; ') : undefined
+}
+
+function projectLocalLanguageModels(
+  settings: SkillPackageSettings,
+): Map<SupportedLocale, CanonicalLanguageModel> | undefined {
+  try {
+    const files = buildSkillPackageFiles({
+      enabledLocales: settings.enabledLocales,
+      defaultLocale: settings.defaultLocale,
+      invocationNames: settings.invocationNames,
+    })
+    const models = new Map<SupportedLocale, CanonicalLanguageModel>()
+    for (const locale of settings.enabledLocales) {
+      const raw = files.get(`interactionModels/custom/${locale}.json`)
+      if (raw === undefined) {
+        continue
+      }
+      const parsed: unknown = JSON.parse(raw)
+      if (!isRecord(parsed)) {
+        continue
+      }
+      const interactionModel = parsed['interactionModel']
+      if (!isRecord(interactionModel)) {
+        continue
+      }
+      const languageModel = interactionModel['languageModel']
+      if (!isRecord(languageModel)) {
+        continue
+      }
+      models.set(locale, canonicalLanguageModel(languageModel))
+    }
+    return models
+  } catch {
+    return undefined
+  }
+}
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
@@ -385,14 +668,25 @@ export async function inspectSkillStatus(
   const hasInProgressEnabledModel = input.settings.enabledLocales.some(
     (locale) => status.interactionModels[locale]?.status === 'IN_PROGRESS',
   )
+  const localLanguageModels = projectLocalLanguageModels(input.settings)
   for (const locale of input.settings.enabledLocales) {
     if (!manifest.locales.includes(locale)) {
       continue
     }
-    const invocationName = await publisher.getInteractionModelInvocationName(
-      input.skillId,
-      locale,
-    )
+    let remoteLanguageModel: RemoteLanguageModel | undefined
+    let invocationName: string | undefined
+    if (typeof publisher.getInteractionModel === 'function') {
+      remoteLanguageModel = await publisher.getInteractionModel(
+        input.skillId,
+        locale,
+      )
+      invocationName = remoteLanguageModel?.invocationName
+    } else {
+      invocationName = await publisher.getInteractionModelInvocationName(
+        input.skillId,
+        locale,
+      )
+    }
     const reported = interactionModels[locale]
     const snapshot: RemoteInteractionModelState = reported ?? {
       // get-skill-status can omit interaction models for console-built skills.
@@ -415,6 +709,22 @@ export async function inspectSkillStatus(
         locale,
         message: `Interaction model for ${locale} is missing remotely; run "aata skill deploy" to upload it.`,
       })
+    }
+    if (remoteLanguageModel !== undefined) {
+      const localLanguageModel = localLanguageModels?.get(locale)
+      if (localLanguageModel !== undefined) {
+        const summary = describeLanguageModelDiff(
+          localLanguageModel,
+          canonicalLanguageModel(remoteLanguageModel),
+        )
+        if (summary !== undefined) {
+          drift.push({
+            kind: 'interactionModel',
+            locale,
+            message: `Interaction model for ${locale} is out of sync (${summary}); run "aata skill deploy" to update it.`,
+          })
+        }
+      }
     }
   }
 

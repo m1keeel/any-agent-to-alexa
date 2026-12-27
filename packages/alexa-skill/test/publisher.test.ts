@@ -16,6 +16,7 @@ import {
   deploySkillPackage,
   inspectSkillStatus,
   type AlexaSkillPublisher,
+  type RemoteLanguageModel,
   type SkillPackageSettings,
   type SmapiBuildStateSnapshot,
 } from '../src/index.js'
@@ -121,6 +122,7 @@ function stubPublisher(
     interactionModels?: Record<string, SmapiBuildStateSnapshot>
     locales?: string[]
     invocationNames?: Record<string, string | undefined>
+    languageModels?: Record<string, RemoteLanguageModel | undefined>
     enabled?: boolean
   } = {},
 ): AlexaSkillPublisher {
@@ -128,7 +130,7 @@ function stubPublisher(
   const interactionModels = options.interactionModels ?? {}
   const locales = options.locales ?? ['en-US']
   const invocationNames = options.invocationNames ?? {}
-  return {
+  const publisher: AlexaSkillPublisher = {
     kind: 'stub',
     healthcheck: async () => ({ ok: true }),
     listVendors: async () => [{ id: 'VENDOR_1', name: 'Vendor', roles: [] }],
@@ -147,6 +149,40 @@ function stubPublisher(
     getInteractionModelInvocationName: async (_skillId, locale) =>
       invocationNames[locale],
   }
+  if (options.languageModels === undefined) {
+    return publisher
+  }
+  return {
+    ...publisher,
+    getInteractionModel: async (_skillId, locale) =>
+      options.languageModels?.[locale],
+  }
+}
+
+function localLanguageModel(locale: string): RemoteLanguageModel {
+  const parsed = JSON.parse(
+    readFileSync(
+      new URL(
+        `../skill-package/interactionModels/custom/${locale}.json`,
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as { interactionModel: { languageModel: RemoteLanguageModel } }
+  return JSON.parse(
+    JSON.stringify(parsed.interactionModel.languageModel),
+  ) as RemoteLanguageModel
+}
+
+function findIntent(
+  model: RemoteLanguageModel,
+  name: string,
+): NonNullable<RemoteLanguageModel['intents'][number]> {
+  const intent = model.intents.find((entry) => entry.name === name)
+  if (intent === undefined) {
+    throw new Error(`Missing intent ${name}`)
+  }
+  return intent
 }
 
 function deployOptions() {
@@ -860,11 +896,12 @@ describe('AskCliSkillPublisher.listSkills', () => {
     expect(recorded[0]?.args).toEqual([
       'smapi',
       'list-skills-for-vendor',
-      '--vendor-id',
-      'VENDOR_1',
       '--profile',
       'default',
     ])
+    expect(recorded.every((call) => !call.args.includes('--vendor-id'))).toBe(
+      true,
+    )
     expect(recorded[1]?.args).toContain('--next-token')
     expect(recorded[1]?.args).toContain('next-1')
   })
@@ -1327,5 +1364,218 @@ describe('inspectSkillStatus', () => {
     expect(kinds).toContain('extraLocale')
     expect(kinds).toContain('invocationName')
     expect(kinds).toContain('enablement')
+  })
+})
+
+describe('interaction model drift detection', () => {
+  it('ignores ordering, empty arrays and Amazon-managed metadata', async () => {
+    const local = localLanguageModel('en-US')
+    const remoteIntents = [...local.intents].reverse().map((intent) => {
+      const samples = intent.samples ?? []
+      const slots = intent.slots ?? []
+      return {
+        name: intent.name,
+        ...(slots.length > 0 ? { slots } : {}),
+        ...(samples.length > 0
+          ? {
+              samples: [
+                ...samples.slice().reverse(),
+                `  ${samples[0] ?? ''}  `,
+              ],
+            }
+          : {}),
+        dialog: { prompts: [] },
+      }
+    })
+    const remote = {
+      invocationName: 'my agent',
+      version: '1',
+      description: 'Amazon-managed metadata',
+      _links: { self: { href: 'https://example.test/model' } },
+      intents: remoteIntents,
+    } as unknown as RemoteLanguageModel
+    const report = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        languageModels: { 'en-US': remote },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+    )
+    expect(report.inSync).toBe(true)
+    expect(report.drift).toEqual([])
+  })
+
+  it('reports missing intents and stale sample counts', async () => {
+    const local = localLanguageModel('en-US')
+    const localSamples = findIntent(local, 'AskAgentIntent').samples ?? []
+    const remote: RemoteLanguageModel = {
+      ...local,
+      intents: local.intents
+        .filter(
+          (intent) =>
+            intent.name !== 'AMAZON.YesIntent' &&
+            intent.name !== 'AMAZON.NoIntent',
+        )
+        .map((intent) =>
+          intent.name === 'AskAgentIntent'
+            ? { ...intent, samples: localSamples.slice(0, 4) }
+            : intent,
+        ),
+    }
+    const report = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        languageModels: { 'en-US': remote },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+    )
+    expect(report.inSync).toBe(false)
+    const item = report.drift.find(
+      (entry) => entry.kind === 'interactionModel' && entry.locale === 'en-US',
+    )
+    expect(item).toBeDefined()
+    expect(item?.message).toContain(
+      'Interaction model for en-US is out of sync',
+    )
+    expect(item?.message).toContain(
+      'missing intents: AMAZON.NoIntent, AMAZON.YesIntent',
+    )
+    expect(item?.message).toContain(
+      `AskAgentIntent samples: 4 remote vs ${String(localSamples.length)} local`,
+    )
+    expect(item?.message).toContain('run "aata skill deploy" to update it.')
+  })
+
+  it('detects slot type mismatches and custom type drift', async () => {
+    const local = localLanguageModel('en-US')
+    const slotRemote: RemoteLanguageModel = {
+      ...local,
+      intents: local.intents.map((intent) =>
+        intent.name === 'AskAgentIntent'
+          ? {
+              ...intent,
+              ...(intent.slots !== undefined
+                ? {
+                    slots: intent.slots.map((slot) => ({
+                      ...slot,
+                      type: 'AMAZON.Person',
+                    })),
+                  }
+                : {}),
+            }
+          : intent,
+      ),
+    }
+    const slotReport = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        languageModels: { 'en-US': slotRemote },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+    )
+    expect(slotReport.inSync).toBe(false)
+    const slotItem = slotReport.drift.find(
+      (entry) => entry.kind === 'interactionModel' && entry.locale === 'en-US',
+    )
+    expect(slotItem?.message).toContain(
+      'AskAgentIntent slot query type AMAZON.Person remote vs AMAZON.SearchQuery local',
+    )
+
+    const typesRemote: RemoteLanguageModel = {
+      ...local,
+      types: [
+        {
+          name: 'ColorType',
+          values: [
+            { name: { value: 'blue' } },
+            { name: { value: 'red', synonyms: ['crimson'] } },
+          ],
+        },
+      ],
+    }
+    const typesReport = await inspectSkillStatus(
+      stubPublisher({
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        languageModels: { 'en-US': typesRemote },
+      }),
+      { skillId: 'amzn1.ask.skill.fake', settings: settings() },
+    )
+    expect(typesReport.inSync).toBe(false)
+    const typesItem = typesReport.drift.find(
+      (entry) => entry.kind === 'interactionModel' && entry.locale === 'en-US',
+    )
+    expect(typesItem?.message).toContain('extra types: ColorType')
+  })
+})
+
+describe('AskCliSkillPublisher.getInteractionModel', () => {
+  it('parses the remote language model and delegates invocation name', async () => {
+    const dir = tempDir()
+    const local = localLanguageModel('en-US')
+    const remote: RemoteLanguageModel = {
+      invocationName: 'my agent',
+      intents: local.intents.slice(0, 3),
+      types: [{ name: 'ColorType', values: [{ name: { value: 'red' } }] }],
+    }
+    const env = fakeEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        interactionModels: { 'en-US': remote },
+      },
+    })
+    const publisher = publisherFor(env)
+    expect(
+      await publisher.getInteractionModel?.('amzn1.ask.skill.fake', 'en-US'),
+    ).toEqual(remote)
+    expect(
+      await publisher.getInteractionModelInvocationName(
+        'amzn1.ask.skill.fake',
+        'en-US',
+      ),
+    ).toBe('my agent')
+    const modelCalls = calls(env).filter(
+      (call) => call.args[1] === 'get-interaction-model',
+    )
+    expect(modelCalls).toHaveLength(2)
+    expect(modelCalls[0]?.args).toEqual([
+      'smapi',
+      'get-interaction-model',
+      '--skill-id',
+      'amzn1.ask.skill.fake',
+      '--stage',
+      'development',
+      '--locale',
+      'en-US',
+      '--profile',
+      'default',
+    ])
+  })
+
+  it('stores uploaded interaction models in the fake ASK state', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+      },
+    })
+    const local = localLanguageModel('en-US')
+    const publisher = publisherFor(env)
+    await publisher.updateInteractionModel(
+      'amzn1.ask.skill.fake',
+      'en-US',
+      JSON.stringify({ interactionModel: { languageModel: local } }),
+    )
+    const stored = fakeState(env)['interactionModels'] as
+      Record<string, unknown> | undefined
+    expect(stored?.['en-US']).toEqual(local)
+    expect(
+      await publisher.getInteractionModel?.('amzn1.ask.skill.fake', 'en-US'),
+    ).toEqual(local)
   })
 })

@@ -15,6 +15,7 @@ import {
   createCommandContext,
   emitResult,
   errorFromUnknown,
+  formatAataCommand,
   runEditableMutation,
   type CommandContext,
   type CommandOptions,
@@ -43,11 +44,13 @@ export interface EchoSpeakOptions extends CommandOptions {
   text: string
   device?: string
   announce?: boolean
+  provider?: AlexaOutboundProvider
 }
 
 export interface EchoCommandInvokeOptions extends CommandOptions {
   text: string
   device?: string
+  provider?: AlexaOutboundProvider
 }
 
 export interface EchoBindOptions extends CommandOptions {
@@ -274,7 +277,38 @@ export async function runEchoSpeak(options: EchoSpeakOptions): Promise<number> {
       )
     }
 
-    await providerFor(config).speak(
+    if (ctx.options.dryRun === true) {
+      return emitResult(
+        ctx.io,
+        {
+          status: 'planned',
+          actions: [
+            announce
+              ? 'Announce text on all Echo devices'
+              : `Speak text on ${device ?? ''}`,
+          ],
+          changed: false,
+          configPath: ctx.paths.configPath,
+          data: {
+            planned: true,
+            text,
+            announce,
+            device: announce ? null : (device ?? null),
+          },
+        },
+        {
+          json: ctx.options.json === true,
+          humanLines: [
+            announce
+              ? 'Plan: announce text on all Echo devices.'
+              : `Plan: speak text on ${device ?? ''}.`,
+          ],
+          nonInteractive: !ctx.interactive,
+        },
+      )
+    }
+
+    await providerFor(config, options).speak(
       announce ? { text, announce: true } : { text, device: device ?? '' },
     )
     return emitResult(
@@ -331,7 +365,32 @@ export async function runEchoCommand(
   try {
     const { config } = loadEchoConfig(ctx)
     const device = options.device?.trim() || config.outbound.alexa.defaultDevice
-    await providerFor(config).command({
+    if (ctx.options.dryRun === true) {
+      return emitResult(
+        ctx.io,
+        {
+          status: 'planned',
+          actions: [
+            device !== undefined && device !== ''
+              ? `Send command to ${device}`
+              : 'Send command to Alexa',
+          ],
+          changed: false,
+          configPath: ctx.paths.configPath,
+          data: { planned: true, text, device: device ?? null },
+        },
+        {
+          json: ctx.options.json === true,
+          humanLines: [
+            device !== undefined && device !== ''
+              ? `Plan: send command to ${device}.`
+              : 'Plan: send command to Alexa.',
+          ],
+          nonInteractive: !ctx.interactive,
+        },
+      )
+    }
+    await providerFor(config, options).command({
       text,
       ...(device !== undefined && device !== '' ? { device } : {}),
     })
@@ -384,7 +443,32 @@ export async function runEchoAsk(
   try {
     const { config } = loadEchoConfig(ctx)
     const device = options.device?.trim() || config.outbound.alexa.defaultDevice
-    const result = await providerFor(config).ask({
+    if (ctx.options.dryRun === true) {
+      return emitResult(
+        ctx.io,
+        {
+          status: 'planned',
+          actions: [
+            device !== undefined && device !== ''
+              ? `Ask question on ${device}`
+              : 'Ask Alexa a question',
+          ],
+          changed: false,
+          configPath: ctx.paths.configPath,
+          data: { planned: true, text, device: device ?? null },
+        },
+        {
+          json: ctx.options.json === true,
+          humanLines: [
+            device !== undefined && device !== ''
+              ? `Plan: ask a question on ${device}.`
+              : 'Plan: ask Alexa a question.',
+          ],
+          nonInteractive: !ctx.interactive,
+        },
+      )
+    }
+    const result = await providerFor(config, options).ask({
       text,
       ...(device !== undefined && device !== '' ? { device } : {}),
     })
@@ -535,7 +619,9 @@ export async function runEchoSetup(
           'Configure Echo outbound announcements and reverse control.',
         ],
         humanLines: ['Echo settings updated.'],
-        nextSteps: ["Restart 'aata start' for Echo settings to take effect."],
+        nextSteps: [
+          `Restart '${formatAataCommand('start', ctx.paths.configPath)}' for Echo settings to take effect.`,
+        ],
         setupNextSteps: ['Echo settings were updated in setup.json.'],
         requireConfirmation: ctx.interactive,
         successStatus: 'updated',
@@ -601,44 +687,46 @@ export async function runEchoSetup(
           },
         )
       }
-      const provider =
-        options.provider ??
-        new AlexacliOutboundProvider({
-          binary,
-          timeoutMs: state.config.outbound.alexa.timeoutMs,
-          env,
-        })
-      let devices: EchoDevice[]
-      try {
-        devices = await provider.listDevices()
-      } catch (error) {
-        if (
-          error instanceof AlexacliProviderError &&
-          error.code === 'ALEXACLI_AUTH_EXPIRED'
-        ) {
-          return emitResult(
-            ctx.io,
-            {
-              status: 'error',
-              actions: [],
-              changed: false,
-              configPath: ctx.paths.configPath,
-              error: {
-                code: 'ALEXACLI_AUTH_EXPIRED',
-                message:
-                  'alexacli authentication is missing or expired. Run "alexacli auth" in your terminal and retry.',
+      let devices: EchoDevice[] = []
+      if (ctx.options.dryRun !== true) {
+        const provider =
+          options.provider ??
+          new AlexacliOutboundProvider({
+            binary,
+            timeoutMs: state.config.outbound.alexa.timeoutMs,
+            env,
+          })
+        try {
+          devices = await provider.listDevices()
+        } catch (error) {
+          if (
+            error instanceof AlexacliProviderError &&
+            error.code === 'ALEXACLI_AUTH_EXPIRED'
+          ) {
+            return emitResult(
+              ctx.io,
+              {
+                status: 'error',
+                actions: [],
+                changed: false,
+                configPath: ctx.paths.configPath,
+                error: {
+                  code: 'ALEXACLI_AUTH_EXPIRED',
+                  message:
+                    'alexacli authentication is missing or expired. Run "alexacli auth" in your terminal and retry.',
+                },
+                nextSteps: [
+                  'Run "alexacli auth" yourself in a terminal/browser, then re-run this command.',
+                ],
               },
-              nextSteps: [
-                'Run "alexacli auth" yourself in a terminal/browser, then re-run this command.',
-              ],
-            },
-            {
-              json: ctx.options.json === true,
-              nonInteractive: !ctx.interactive,
-            },
-          )
+              {
+                json: ctx.options.json === true,
+                nonInteractive: !ctx.interactive,
+              },
+            )
+          }
+          throw error
         }
-        throw error
       }
       if (options.announce === true) {
         setEchoConfig(candidate, {
@@ -649,7 +737,10 @@ export async function runEchoSetup(
         planLine = 'Enable Echo outbound announcements in announce mode.'
         humanLine = 'Echo outbound configured in announce mode.'
       } else {
-        const selected = findDevice(devices, deviceName ?? '')
+        const selected =
+          ctx.options.dryRun === true
+            ? { name: deviceName ?? '' }
+            : findDevice(devices, deviceName ?? '')
         if (selected === undefined) {
           return emitResult(
             ctx.io,
@@ -693,7 +784,9 @@ export async function runEchoSetup(
       candidateRaw: candidate,
       planLines: [planLine],
       humanLines: [humanLine],
-      nextSteps: ["Restart 'aata start' for Echo settings to take effect."],
+      nextSteps: [
+        `Restart '${formatAataCommand('start', ctx.paths.configPath)}' for Echo settings to take effect.`,
+      ],
       setupNextSteps: ['Echo settings were updated in setup.json.'],
       requireConfirmation: ctx.interactive,
       successStatus: 'updated',
@@ -754,11 +847,10 @@ export async function runEchoBind(
       )
     }
 
-    const devices = await providerFor(config, options).listDevices()
     let selected: EchoDevice | undefined
-    if (options.device !== undefined && options.device.trim() !== '') {
-      selected = findDevice(devices, options.device)
-      if (selected === undefined) {
+    if (ctx.options.dryRun === true) {
+      const deviceName = options.device?.trim()
+      if (deviceName === undefined || deviceName === '') {
         return emitResult(
           ctx.io,
           {
@@ -767,63 +859,88 @@ export async function runEchoBind(
             changed: false,
             configPath: ctx.paths.configPath,
             error: {
-              code: 'ECHO_DEVICE_NOT_FOUND',
-              message: `Echo device "${options.device}" was not returned by alexacli.`,
+              code: 'ECHO_DEVICE_REQUIRED',
+              message: 'Pass --device <name> to choose the Echo to bind.',
             },
-            ...(devices.length > 0
-              ? {
-                  nextSteps: [
-                    `Available devices: ${devices.map((d) => d.name).join(', ')}`,
-                  ],
-                }
-              : {}),
           },
           { json: ctx.options.json === true, nonInteractive: !ctx.interactive },
         )
       }
-    } else if (ctx.prompt !== null && ctx.interactive) {
-      if (devices.length === 0) {
-        return emitResult(
-          ctx.io,
-          {
-            status: 'error',
-            actions: [],
-            changed: false,
-            configPath: ctx.paths.configPath,
-            error: {
-              code: 'ECHO_NO_DEVICES',
-              message: 'alexacli returned no Echo devices to bind.',
+      selected = { name: deviceName }
+    } else {
+      const devices = await providerFor(config, options).listDevices()
+      if (options.device !== undefined && options.device.trim() !== '') {
+        selected = findDevice(devices, options.device)
+        if (selected === undefined) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+              error: {
+                code: 'ECHO_DEVICE_NOT_FOUND',
+                message: `Echo device "${options.device}" was not returned by alexacli.`,
+              },
+              ...(devices.length > 0
+                ? {
+                    nextSteps: [
+                      `Available devices: ${devices.map((d) => d.name).join(', ')}`,
+                    ],
+                  }
+                : {}),
             },
-          },
-          { json: ctx.options.json === true, nonInteractive: false },
+            {
+              json: ctx.options.json === true,
+              nonInteractive: !ctx.interactive,
+            },
+          )
+        }
+      } else if (ctx.prompt !== null && ctx.interactive) {
+        if (devices.length === 0) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'error',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+              error: {
+                code: 'ECHO_NO_DEVICES',
+                message: 'alexacli returned no Echo devices to bind.',
+              },
+            },
+            { json: ctx.options.json === true, nonInteractive: false },
+          )
+        }
+        ctx.prompt.log.message(
+          `Binding Ask device ${shortDeviceId(observedDeviceId)} to an Echo.`,
         )
+        const choice = await ctx.prompt.select({
+          message: 'Select the Echo to bind',
+          options: devices.map((device) => ({
+            value: device.name,
+            label: device.name,
+          })),
+        })
+        if (choice === null) {
+          return emitResult(
+            ctx.io,
+            {
+              status: 'cancelled',
+              actions: [],
+              changed: false,
+              configPath: ctx.paths.configPath,
+            },
+            {
+              json: ctx.options.json === true,
+              humanLines: ['Cancelled. No changes were made.'],
+            },
+          )
+        }
+        selected = findDevice(devices, choice)
       }
-      ctx.prompt.log.message(
-        `Binding Ask device ${shortDeviceId(observedDeviceId)} to an Echo.`,
-      )
-      const choice = await ctx.prompt.select({
-        message: 'Select the Echo to bind',
-        options: devices.map((device) => ({
-          value: device.name,
-          label: device.name,
-        })),
-      })
-      if (choice === null) {
-        return emitResult(
-          ctx.io,
-          {
-            status: 'cancelled',
-            actions: [],
-            changed: false,
-            configPath: ctx.paths.configPath,
-          },
-          {
-            json: ctx.options.json === true,
-            humanLines: ['Cancelled. No changes were made.'],
-          },
-        )
-      }
-      selected = findDevice(devices, choice)
     }
 
     if (selected === undefined) {
@@ -863,7 +980,7 @@ export async function runEchoBind(
         `Bound Ask device ${shortDeviceId(observedDeviceId)} to ${selected.name}.`,
       ],
       nextSteps: [
-        "Restart 'aata start' for the device binding to take effect.",
+        `Restart '${formatAataCommand('start', ctx.paths.configPath)}' for the device binding to take effect.`,
       ],
       setupNextSteps: ['The device binding was updated in setup.json.'],
       successStatus: 'updated',

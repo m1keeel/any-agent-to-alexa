@@ -101,6 +101,13 @@ function skillApplicationId(state: EditableState): string | undefined {
     : state.applicationId
 }
 
+const RE_PAIR_WARNING =
+  'Warning: Alexa userIds are unique per skill. Your existing allowedUserIds were paired with a different skill and will be rejected (HTTP 403) until you re-pair.'
+
+function rePairNextStep(configPath: string): string {
+  return `Re-pair your Alexa userId for the new skill: run "${formatAataCommand('setup pair --timeout 180', configPath)}" and add it with "${formatAataCommand('security users add <userId>', configPath)}".`
+}
+
 function skillError(context: CommandContext, error: unknown): number {
   const code =
     error instanceof SkillPublisherError
@@ -441,6 +448,11 @@ export async function runSkillDeploy(
       })
     }
 
+    const previousSkillId = skillApplicationId(state)
+    const previousAllowedUserIds =
+      state.mode === 'config'
+        ? [...state.config.alexa.allowedUserIds]
+        : [...state.allowedUserIds]
     const candidate = cloneRecord(state.raw)
     const runtime = resolvePublishingRuntime(candidate, {
       ...(options.binary !== undefined ? { binary: options.binary } : {}),
@@ -793,6 +805,11 @@ export async function runSkillDeploy(
       return skillError(context, error)
     }
 
+    const rePairRecommended =
+      state.mode === 'config' &&
+      previousSkillId !== undefined &&
+      previousSkillId !== result.skillId &&
+      previousAllowedUserIds.length > 0
     applyDeployResultToRaw(candidate, result, runtime)
     let persisted
     try {
@@ -835,6 +852,9 @@ export async function runSkillDeploy(
             `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
             'Test the skill from the Alexa Developer Console or an Echo.',
           ]
+    if (rePairRecommended) {
+      nextSteps.unshift(rePairNextStep(context.paths.configPath))
+    }
     const humanLines = [
       result.action === 'created'
         ? `Created Alexa skill ${result.skillId}.`
@@ -843,6 +863,7 @@ export async function runSkillDeploy(
       `SSL certificate: ${result.sslCertificateType}`,
       `Locales: ${result.enabledLocales.join(', ')}`,
       'Testing: enabled (development stage)',
+      ...(rePairRecommended ? [RE_PAIR_WARNING] : []),
     ]
     return emitResult(
       context.io,
@@ -868,6 +889,7 @@ export async function runSkillDeploy(
           enabledLocales: result.enabledLocales,
           enabledForTesting: result.enabledForTesting,
           stage: 'development',
+          ...(rePairRecommended ? { rePairRecommended: true } : {}),
         },
       },
       {
@@ -904,6 +926,11 @@ export async function runSkillConfigure(
         'Pass at least one of --endpoint-url, --ssl-cert, --skill-id, or --regenerate-package.',
       )
     }
+    const previousSkillId = skillApplicationId(state)
+    const previousAllowedUserIds =
+      state.mode === 'config'
+        ? [...state.config.alexa.allowedUserIds]
+        : [...state.allowedUserIds]
     const candidate = cloneRecord(state.raw)
     const planLines: string[] = []
     if (options.endpointUrl !== undefined) {
@@ -957,6 +984,14 @@ export async function runSkillConfigure(
           ? alexaView['applicationId']
           : undefined
         : nextApplicationId
+    const rePairRecommended =
+      previousSkillId !== undefined &&
+      effectiveApplicationId !== undefined &&
+      previousSkillId !== effectiveApplicationId &&
+      previousAllowedUserIds.length > 0
+    const rePairSteps = rePairRecommended
+      ? [rePairNextStep(context.paths.configPath)]
+      : []
     return await runEditableMutation({
       ctx: context,
       target: state,
@@ -967,12 +1002,17 @@ export async function runSkillConfigure(
       regenerateSkillPackage: true,
       forceSkillPackage: options.regeneratePackage === true,
       planLines,
-      humanLines: ['Skill configuration updated.'],
+      humanLines: [
+        'Skill configuration updated.',
+        ...(rePairRecommended ? [RE_PAIR_WARNING] : []),
+      ],
       nextSteps: [
+        ...rePairSteps,
         `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or update the Alexa Developer Console manually).`,
         `Restart "${formatAataCommand('start', context.paths.configPath)}" for the changes to take effect.`,
       ],
       setupNextSteps: [
+        ...rePairSteps,
         `Run "${formatAataCommand('skill deploy', context.paths.configPath)}" to sync the skill with Amazon (or import skill-package/ manually in the Alexa Developer Console).`,
         `Run "${formatAataCommand('setup pair', context.paths.configPath)}" to capture your Alexa user ID.`,
       ],
@@ -990,6 +1030,7 @@ export async function runSkillConfigure(
         ...(effectiveApplicationId !== undefined
           ? { applicationId: effectiveApplicationId }
           : {}),
+        ...(rePairRecommended ? { rePairRecommended: true } : {}),
       },
     })
   } catch (error) {

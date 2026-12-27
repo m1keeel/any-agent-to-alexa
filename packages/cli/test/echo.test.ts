@@ -2,7 +2,7 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { SqliteStore } from '@any-agent-alexa/core'
+import { SqliteStore, type AlexaOutboundProvider } from '@any-agent-alexa/core'
 import {
   runEchoAsk,
   runEchoBind,
@@ -51,6 +51,39 @@ function argsFrom(logPath: string): string[][] {
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as string[])
+}
+
+function recordingProvider(): {
+  provider: AlexaOutboundProvider
+  calls: {
+    listDevices: number
+    speak: number
+    command: number
+    ask: number
+  }
+} {
+  const calls = { listDevices: 0, speak: 0, command: 0, ask: 0 }
+  return {
+    provider: {
+      kind: 'fake',
+      healthcheck: async () => ({ ok: true }),
+      listDevices: async () => {
+        calls.listDevices += 1
+        return []
+      },
+      speak: async () => {
+        calls.speak += 1
+      },
+      command: async () => {
+        calls.command += 1
+      },
+      ask: async () => {
+        calls.ask += 1
+        return { responseText: 'unexpected' }
+      },
+    },
+    calls,
+  }
 }
 
 beforeEach(() => {
@@ -332,7 +365,7 @@ describe('aata echo setup', () => {
     expect(result.status).toBe('updated')
     expect(result.changed).toBe(true)
     expect(result.nextSteps).toContain(
-      "Restart 'aata start' for Echo settings to take effect.",
+      `Restart 'aata --config ${configPath} start' for Echo settings to take effect.`,
     )
     const config = readConfig(configPath) as {
       outbound: { alexa: { enabled: boolean; defaultDevice: string } }
@@ -650,6 +683,10 @@ describe('aata echo bind', () => {
       interactive: false,
     })
     expect(code).toBe(0)
+    const payload = parseJson(capture.out) as { nextSteps: string[] }
+    expect(payload.nextSteps).toContain(
+      `Restart 'aata --config ${configPath} start' for the device binding to take effect.`,
+    )
     const config = readConfig(configPath) as {
       outbound: { alexa: { deviceMap: Record<string, string> } }
     }
@@ -717,5 +754,225 @@ describe('aata echo bind', () => {
     expect(
       (parseJson(unknown.out) as { error: { code: string } }).error.code,
     ).toBe('ECHO_DEVICE_NOT_FOUND')
+  })
+})
+
+describe('aata echo --dry-run', () => {
+  it('plans speak, command and ask without invoking the provider', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
+    const before = readFileSync(configPath, 'utf8')
+
+    const speak = recordingProvider()
+    const speakCapture = captureIo()
+    expect(
+      await runEchoSpeak({
+        configPath,
+        text: 'Dinner is ready',
+        dryRun: true,
+        json: true,
+        io: speakCapture.io,
+        interactive: false,
+        provider: speak.provider,
+      }),
+    ).toBe(0)
+    expect(parseJson(speakCapture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+      actions: ['Speak text on Office'],
+      data: {
+        planned: true,
+        text: 'Dinner is ready',
+        announce: false,
+        device: 'Office',
+      },
+    })
+    expect(speak.calls).toEqual({
+      listDevices: 0,
+      speak: 0,
+      command: 0,
+      ask: 0,
+    })
+
+    const announce = recordingProvider()
+    const announceCapture = captureIo()
+    expect(
+      await runEchoSpeak({
+        configPath,
+        text: 'Hello everyone',
+        announce: true,
+        dryRun: true,
+        json: true,
+        io: announceCapture.io,
+        interactive: false,
+        provider: announce.provider,
+      }),
+    ).toBe(0)
+    expect(parseJson(announceCapture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+      actions: ['Announce text on all Echo devices'],
+      data: {
+        planned: true,
+        text: 'Hello everyone',
+        announce: true,
+        device: null,
+      },
+    })
+    expect(announce.calls.speak).toBe(0)
+
+    const command = recordingProvider()
+    const commandCapture = captureIo()
+    expect(
+      await runEchoCommand({
+        configPath,
+        text: 'turn off the lights',
+        device: 'Kitchen',
+        dryRun: true,
+        json: true,
+        io: commandCapture.io,
+        interactive: false,
+        provider: command.provider,
+      }),
+    ).toBe(0)
+    expect(parseJson(commandCapture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+      data: {
+        planned: true,
+        text: 'turn off the lights',
+        device: 'Kitchen',
+      },
+    })
+    expect(command.calls).toEqual({
+      listDevices: 0,
+      speak: 0,
+      command: 0,
+      ask: 0,
+    })
+
+    const ask = recordingProvider()
+    const askCapture = captureIo()
+    expect(
+      await runEchoAsk({
+        configPath,
+        text: 'what time is it',
+        device: 'Kitchen',
+        dryRun: true,
+        json: true,
+        io: askCapture.io,
+        interactive: false,
+        provider: ask.provider,
+      }),
+    ).toBe(0)
+    expect(parseJson(askCapture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+      data: {
+        planned: true,
+        text: 'what time is it',
+        device: 'Kitchen',
+      },
+    })
+    expect(ask.calls).toEqual({
+      listDevices: 0,
+      speak: 0,
+      command: 0,
+      ask: 0,
+    })
+
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+  })
+
+  it('plans echo bind without listing devices or writing config', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
+    const before = readFileSync(configPath, 'utf8')
+    const { provider, calls } = recordingProvider()
+    const capture = captureIo()
+    expect(
+      await runEchoBind({
+        configPath,
+        askDeviceId: 'amzn1.ask.device.explicit',
+        device: 'Kitchen',
+        dryRun: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+        provider,
+      }),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(payload.status).toBe('planned')
+    expect(payload.changed).toBe(true)
+    expect(payload.actions.length).toBeGreaterThan(0)
+    expect(calls).toEqual({
+      listDevices: 0,
+      speak: 0,
+      command: 0,
+      ask: 0,
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+    const config = readConfig(configPath) as {
+      outbound: { alexa: { deviceMap: Record<string, string> } }
+    }
+    expect(
+      config.outbound.alexa.deviceMap['amzn1.ask.device.explicit'],
+    ).toBeUndefined()
+  })
+
+  it('reads the observed device from SQLite during echo bind --dry-run', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
+    const store = new SqliteStore(join(dir, 'bridge.db'), {
+      recoverInterrupted: false,
+    })
+    store.upsertUserContext('amzn1.ask.account.test', {
+      lastDeviceId: 'amzn1.ask.device.office',
+    })
+    store.close()
+    const before = readFileSync(configPath, 'utf8')
+    const { provider, calls } = recordingProvider()
+    const capture = captureIo()
+    expect(
+      await runEchoBind({
+        configPath,
+        device: 'Kitchen',
+        dryRun: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+        provider,
+      }),
+    ).toBe(0)
+    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(calls.listDevices).toBe(0)
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+  })
+
+  it('requires --device for echo bind --dry-run without listing devices', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, { outboundAlexa: outbound() })
+    const { provider, calls } = recordingProvider()
+    const capture = captureIo()
+    expect(
+      await runEchoBind({
+        configPath,
+        askDeviceId: 'amzn1.ask.device.explicit',
+        dryRun: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+        provider,
+      }),
+    ).toBe(1)
+    expect(
+      (parseJson(capture.out) as { error: { code: string } }).error.code,
+    ).toBe('ECHO_DEVICE_REQUIRED')
+    expect(calls.listDevices).toBe(0)
   })
 })

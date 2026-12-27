@@ -414,7 +414,7 @@ export async function runWorkspacesAdd(
         ...(createDirectory ? [`Create an empty directory at ${path}.`] : []),
       ],
       humanLines: [`Workspace "${id}" configured.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: context.interactive,
     })
   } catch (error) {
@@ -586,7 +586,7 @@ export async function runWorkspacesConfigure(
         ...(createDirectory ? [`Create an empty directory at ${path}.`] : []),
       ],
       humanLines: [`Workspace "${workspaceId}" updated.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: context.interactive,
     })
   } catch (error) {
@@ -632,7 +632,7 @@ export async function runWorkspacesRemove(
       candidateRaw: candidate,
       planLines: [`Remove workspace "${workspaceId}".`],
       humanLines: [`Workspace "${workspaceId}" removed.`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: true,
     })
   } catch (error) {
@@ -672,7 +672,7 @@ export async function runWorkspacesDefault(
       candidateRaw: candidate,
       planLines: [`Set default workspace to "${workspaceId}".`],
       humanLines: [`Default workspace set to "${workspaceId}".`],
-      nextSteps: restartNextSteps(),
+      nextSteps: restartNextSteps([], context.paths.configPath),
       requireConfirmation: false,
     })
   } catch (error) {

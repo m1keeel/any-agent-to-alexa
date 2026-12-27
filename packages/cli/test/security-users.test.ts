@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { resolveConfigPath } from '@any-agent-alexa/core'
 import {
   runSecurityUsersAdd,
   runSecurityUsersList,
   runSecurityUsersRemove,
 } from '../src/commands/security.js'
+import { restartNextSteps } from '../src/commands/common.js'
 import { runSetupInit } from '../src/commands/setup-init.js'
 import { loadSetupState } from '../src/config/setup-state.js'
 import { captureIo, readConfig, tempDir, writeCliConfig } from './helpers.js'
@@ -157,6 +159,9 @@ describe('aata security users', () => {
         allowedUserIds: ['amzn1.ask.account.one', 'amzn1.ask.account.two'],
       },
     })
+    expect(parseJson(addCapture.out).nextSteps).toContain(
+      `Restart 'aata --config ${configPath} start' for the changes to take effect.`,
+    )
     expect(
       (readConfig(configPath) as { alexa: { allowedUserIds: string[] } }).alexa
         .allowedUserIds,
@@ -211,6 +216,19 @@ describe('aata security users', () => {
       },
     })
     expect(readFileSync(configPath, 'utf8')).toBe(beforeLast)
+  })
+
+  it('omits --config from restart next steps for the default path', () => {
+    expect(restartNextSteps([], '/custom/path/config.json')).toEqual([
+      "Restart 'aata --config /custom/path/config.json start' for the changes to take effect.",
+    ])
+    expect(restartNextSteps([], resolveConfigPath())).toEqual([
+      "Restart 'aata start' for the changes to take effect.",
+    ])
+    expect(restartNextSteps(['Extra step.'], resolveConfigPath())).toEqual([
+      'Extra step.',
+      "Restart 'aata start' for the changes to take effect.",
+    ])
   })
 
   it('validates IDs and requires confirmation in non-interactive mode', async () => {

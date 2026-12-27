@@ -692,11 +692,12 @@ describe('aata skill list', () => {
     const listCall = askCalls(env)
       .filter((call) => call.args.includes('list-skills-for-vendor'))
       .at(-1)
+    expect(listCall?.args).not.toContain('--vendor-id')
     expect(listCall?.args).toEqual(
       expect.arrayContaining([
         'list-skills-for-vendor',
-        '--vendor-id',
-        'VENDOR_2',
+        '--profile',
+        'default',
       ]),
     )
   })
@@ -1318,6 +1319,96 @@ describe('aata skill deploy', () => {
       'VENDOR_1',
       'VENDOR_2',
     ])
+  })
+})
+
+describe('skillId change allowedUserIds warnings', () => {
+  it('warns and recommends re-pairing when deploy changes the skillId', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.old',
+      allowedUserIds: ['amzn1.ask.account.existing'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      ...deployOptions(env, capture.io, {
+        skillId: 'amzn1.ask.skill.new',
+      }),
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: Record<string, unknown>
+      nextSteps: string[]
+    }
+    expect(payload.data.rePairRecommended).toBe(true)
+    expect(payload.nextSteps[0]).toBe(
+      `Re-pair your Alexa userId for the new skill: run "aata --config ${configPath} setup pair --timeout 180" and add it with "aata --config ${configPath} security users add <userId>".`,
+    )
+
+    const unchanged = captureIo()
+    const unchangedCode = await runSkillDeploy({
+      configPath,
+      ...deployOptions(env, unchanged.io, {
+        skillId: 'amzn1.ask.skill.new',
+      }),
+    })
+    expect(unchangedCode).toBe(0)
+    const unchangedPayload = parseJson(unchanged.out) as {
+      data: Record<string, unknown>
+      nextSteps: string[]
+    }
+    expect(unchangedPayload.data.rePairRecommended).toBeUndefined()
+    expect(unchangedPayload.nextSteps.join('\n')).not.toContain('Re-pair')
+  })
+
+  it('prints the warning in human output when deploy changes the skillId', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, {
+      state: {
+        locales: ['en-US'],
+        invocationNames: { 'en-US': 'my agent' },
+        endpointUrl: 'https://voice.example.test/alexa',
+        sslCertificateType: 'Wildcard',
+        enabled: true,
+      },
+    })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.old',
+      allowedUserIds: ['amzn1.ask.account.existing'],
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      yes: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+      skillSleep: async () => undefined,
+      skillNow: () => 0,
+      skillId: 'amzn1.ask.skill.new',
+    })
+    expect(code).toBe(0)
+    const output = capture.out.join('\n')
+    expect(output).toContain(
+      'Warning: Alexa userIds are unique per skill. Your existing allowedUserIds were paired with a different skill and will be rejected (HTTP 403) until you re-pair.',
+    )
+    expect(output).toContain(
+      `Re-pair your Alexa userId for the new skill: run "aata --config ${configPath} setup pair --timeout 180" and add it with "aata --config ${configPath} security users add <userId>".`,
+    )
   })
 })
 

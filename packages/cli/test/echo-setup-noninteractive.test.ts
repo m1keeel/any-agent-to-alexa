@@ -145,7 +145,7 @@ describe('non-interactive aata echo setup', () => {
     expect(payload.status).toBe('updated')
     expect(payload.changed).toBe(true)
     expect(payload.nextSteps).toContain(
-      "Restart 'aata start' for Echo settings to take effect.",
+      `Restart 'aata --config ${configPath} start' for Echo settings to take effect.`,
     )
     const config = readConfig(configPath) as {
       outbound: {
