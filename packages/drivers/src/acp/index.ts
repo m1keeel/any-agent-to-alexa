@@ -32,7 +32,10 @@ import {
   buildAcpPoolKey,
   type PoolableAcpConnection,
 } from './pool.js'
-import { isSafeReadOnlyShellCommand } from './readonly-commands.js'
+import {
+  isSafeReadOnlyShellCommand,
+  isSafeReadOnlyWorkingDirectory,
+} from './readonly-commands.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -182,6 +185,13 @@ const ACP_RAW_EXECUTE_COMMAND_KEYS = [
   'command_line',
   'commandLine',
 ] as const
+const ACP_RAW_CWD_KEYS = [
+  'cwd',
+  'Cwd',
+  'WorkingDirectory',
+  'working_dir',
+  'workingDir',
+] as const
 const ACP_RAW_FILE_PATH_KEYS = [
   'file_path',
   'filePath',
@@ -250,6 +260,42 @@ function extractRawInputExecuteCommand(
     }
   }
   return undefined
+}
+
+function hasSafePayloadWorkingDirectory(
+  record: JsonRpcRecord | null,
+  workspaceCwd?: string,
+): boolean {
+  if (record === null) {
+    return true
+  }
+  const nested = asRecord(record['toolCall'])
+  const sources = [
+    asRecord(record['rawInput']),
+    asRecord(record['input']),
+    asRecord(record['args']),
+    asRecord(nested?.['rawInput']),
+    asRecord(nested?.['input']),
+    asRecord(nested?.['args']),
+  ]
+  for (const source of sources) {
+    if (source === null) {
+      continue
+    }
+    for (const key of ACP_RAW_CWD_KEYS) {
+      if (!Object.hasOwn(source, key)) {
+        continue
+      }
+      const value = source[key]
+      if (typeof value !== 'string') {
+        return false
+      }
+      if (!isSafeReadOnlyWorkingDirectory(value, workspaceCwd)) {
+        return false
+      }
+    }
+  }
+  return true
 }
 
 export function extractRawExecuteCommand(
@@ -1242,6 +1288,7 @@ export class AcpDriver implements AgentDriver {
           isExecuteAcpTool(toolKind, permissionToolName, permissionRawName) &&
           rawCommand !== undefined &&
           isSafeReadOnlyShellCommand(rawCommand, input.cwd) &&
+          hasSafePayloadWorkingDirectory(toolCall, input.cwd) &&
           allowOption !== undefined
         ) {
           selectOption(allowOption)
@@ -1400,6 +1447,7 @@ export class AcpDriver implements AgentDriver {
           const rawCommand = extractRawInputExecuteCommand(update)
           const commandAllowed =
             executeTool &&
+            hasSafePayloadWorkingDirectory(update, input.cwd) &&
             ((rawCommand !== undefined &&
               isSafeReadOnlyShellCommand(rawCommand, input.cwd)) ||
               (rawCommand === undefined && safeExecute))

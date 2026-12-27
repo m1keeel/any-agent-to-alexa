@@ -258,6 +258,58 @@ lines.on('line', async (line) => {
       finishPrompt(`Unsafe shell ${decision}`)
       return
     }
+    if (text.includes('permission safe cwd workspace')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: {
+          CommandLine: 'ls -la',
+          cwd: process.env.ACP_MOCK_WORKSPACE ?? '/ws',
+        },
+      })
+      finishPrompt(`Permission cwd workspace ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd outside')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', cwd: '/etc' },
+      })
+      finishPrompt(`Permission cwd outside ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd ssh')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', cwd: '/Users/mikel/.ssh' },
+      })
+      finishPrompt(`Permission cwd ssh ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd ask')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', cwd: '/Users/mikel/.ask' },
+      })
+      finishPrompt(`Permission cwd ask ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd capital outside')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', Cwd: '/etc' },
+      })
+      finishPrompt(`Permission cwd capital ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd traversal')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', cwd: '../outside' },
+      })
+      finishPrompt(`Permission cwd traversal ${decision}`)
+      return
+    }
+    if (text.includes('permission safe cwd home')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la', cwd: '~/.ssh' },
+      })
+      finishPrompt(`Permission cwd home ${decision}`)
+      return
+    }
     if (text.includes('readonly safe shell')) {
       toolUpdate({
         sessionUpdate: 'tool_call',
@@ -280,6 +332,96 @@ lines.on('line', async (line) => {
         kind: 'execute',
         status: 'pending',
         rawInput: { CommandLine: 'rm -rf /' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd workspace')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-workspace',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: {
+          CommandLine: 'ls -la',
+          cwd: process.env.ACP_MOCK_WORKSPACE ?? '/ws',
+        },
+      })
+      finishPrompt('Safe cwd workspace completed')
+      return
+    }
+    if (text.includes('readonly safe cwd outside')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-outside',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', cwd: '/etc' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd ssh')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-ssh',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', cwd: '/Users/mikel/.ssh' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd ask')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-ask',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', cwd: '/Users/mikel/.ask' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd capital outside')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-capital',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', Cwd: '/etc' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd input outside')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-input',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        input: { cwd: '/etc' },
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      return
+    }
+    if (text.includes('readonly safe cwd args outside')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-cwd-args',
+        name: 'shell',
+        title: 'ls -la',
+        kind: 'execute',
+        status: 'pending',
+        args: { cwd: '/etc' },
+        rawInput: { CommandLine: 'ls -la' },
       })
       return
     }

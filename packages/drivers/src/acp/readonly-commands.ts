@@ -243,7 +243,7 @@ function isSafeArgument(rawValue: string, workspaceCwd?: string): boolean {
   if (rawValue === '' || rawValue === '-') {
     return false
   }
-  if (rawValue.startsWith('~')) {
+  if (rawValue.startsWith('~') || rawValue.includes('\\')) {
     return false
   }
   const segments = rawValue.split('/')
@@ -255,17 +255,59 @@ function isSafeArgument(rawValue: string, workspaceCwd?: string): boolean {
       return false
     }
   }
-  if (/^[A-Za-z]:\//.test(rawValue)) {
+  if (/^[A-Za-z]:/.test(rawValue)) {
     return false
   }
+  if (isAbsolute(rawValue)) {
+    if (workspaceCwd === undefined) {
+      return false
+    }
+    if (!isWithinWorkspace(rawValue, workspaceCwd)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isSafeReadOnlyWorkingDirectory(
+  rawCwd: string,
+  workspaceCwd?: string,
+): boolean {
+  if (typeof rawCwd !== 'string') {
+    return false
+  }
+  const trimmed = rawCwd.trim()
   if (
-    workspaceCwd !== undefined &&
-    isAbsolute(rawValue) &&
-    !isWithinWorkspace(rawValue, workspaceCwd)
+    trimmed === '' ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\n') ||
+    trimmed.includes('\r') ||
+    trimmed.includes('\\')
   ) {
     return false
   }
-  return true
+  if (trimmed.startsWith('~')) {
+    return false
+  }
+  const segments = trimmed.split('/')
+  for (const segment of segments) {
+    if (segment === '..') {
+      return false
+    }
+    if (isSensitiveSegment(segment)) {
+      return false
+    }
+  }
+  if (/^[A-Za-z]:/.test(trimmed)) {
+    return false
+  }
+  if (workspaceCwd === undefined) {
+    return false
+  }
+  if (isAbsolute(trimmed)) {
+    return isWithinWorkspace(trimmed, workspaceCwd)
+  }
+  return isWithinWorkspace(resolve(workspaceCwd, trimmed), workspaceCwd)
 }
 
 function areArgumentsSafe(

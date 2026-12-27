@@ -722,6 +722,125 @@ describe('AcpDriver', () => {
     }
   })
 
+  it('allows safe read-only execute calls with an in-workspace payload cwd', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-'))
+    try {
+      for (const [prompt, expectedText] of [
+        [
+          'permission safe cwd workspace',
+          'Permission cwd workspace allow-once',
+        ],
+        ['readonly safe cwd workspace', 'Safe cwd workspace completed'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            {
+              command: fixture,
+              initTimeoutMs: 3000,
+              env: { ACP_MOCK_WORKSPACE: workspace },
+            },
+            (event) => events.push(event),
+          )
+          await waitFor(() => events.some(settled))
+          expect(events.some((event) => event.type === 'needs_approval')).toBe(
+            false,
+          )
+          expect(
+            events.find((event) => event.type === 'completed'),
+          ).toMatchObject({
+            rawText: expectedText,
+          })
+        } finally {
+          await driver.shutdown()
+        }
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on out-of-workspace or sensitive payload working directories', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-'))
+    try {
+      for (const [prompt, expectedText] of [
+        ['permission safe cwd outside', 'Permission cwd outside reject-once'],
+        ['permission safe cwd ssh', 'Permission cwd ssh reject-once'],
+        ['permission safe cwd ask', 'Permission cwd ask reject-once'],
+        [
+          'permission safe cwd capital outside',
+          'Permission cwd capital reject-once',
+        ],
+        [
+          'permission safe cwd traversal',
+          'Permission cwd traversal reject-once',
+        ],
+        ['permission safe cwd home', 'Permission cwd home reject-once'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            { command: fixture, initTimeoutMs: 3000 },
+            (event) => events.push(event),
+          )
+          await waitFor(() =>
+            events.some((event) => event.type === 'needs_approval'),
+          )
+          expect(
+            events.find((event) => event.type === 'needs_approval'),
+          ).toEqual({
+            type: 'needs_approval',
+            approvalId: '900',
+            summary: 'run_command',
+          })
+          await waitFor(() => events.some(settled))
+          expect(
+            events.find((event) => event.type === 'completed'),
+          ).toMatchObject({
+            rawText: expectedText,
+          })
+        } finally {
+          await driver.shutdown()
+        }
+      }
+
+      for (const [prompt, approvalId] of [
+        ['readonly safe cwd outside', 'call-safe-cwd-outside'],
+        ['readonly safe cwd ssh', 'call-safe-cwd-ssh'],
+        ['readonly safe cwd ask', 'call-safe-cwd-ask'],
+        ['readonly safe cwd capital outside', 'call-safe-cwd-capital'],
+        ['readonly safe cwd input outside', 'call-safe-cwd-input'],
+        ['readonly safe cwd args outside', 'call-safe-cwd-args'],
+      ] as const) {
+        const driver = new AcpDriver()
+        try {
+          const events: NormalizedEvent[] = []
+          await driver.startRun(
+            input(prompt, { cwd: workspace, securityMode: 'read-only' }),
+            { command: fixture, initTimeoutMs: 3000 },
+            (event) => events.push(event),
+          )
+          await waitFor(() =>
+            events.some((event) => event.type === 'needs_approval'),
+          )
+          expect(
+            events.find((event) => event.type === 'needs_approval'),
+          ).toMatchObject({ approvalId })
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          expect(events.some(settled)).toBe(false)
+        } finally {
+          await driver.shutdown()
+        }
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('healthchecks executables and reports missing binaries', async () => {
     const driver = new AcpDriver()
     expect((await driver.healthcheck({ command: fixture })).ok).toBe(true)

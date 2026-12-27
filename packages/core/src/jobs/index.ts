@@ -215,21 +215,59 @@ const READ_ONLY_DENIED_PREFIX = /^Write approval denied:\s*/i
 const READ_ONLY_COMMAND_HINT =
   /(?:^|[^a-z0-9])(?:shell|bash|zsh|sh|cmd|powershell|pwsh|terminal|exec(?:ute)?|run_command|run\s+command|command|process|subprocess|rm|ls|find|grep|rg|git|cat|head|tail|chmod|mv|cp|curl|wget|npm|pnpm|node|python|kill)(?:[^a-z0-9]|$)/i
 const READ_ONLY_FILE_HINT =
-  /(?:^|[^a-z0-9])(?:write|edit(?:or)?|patch|replace|create|delete|remove|move|rename|file|files|target_file|write_file|edit_file)(?:[^a-z0-9]|$)/i
+  /(?:^|[^a-z0-9])(?:write|edit(?:or)?|patch|replace|create|delete|remove|move|rename|modify|file|files|target_file|write_file|edit_file)(?:[^a-z0-9]|$)/i
+const READ_ONLY_FILE_TOOL_PATTERN =
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|create|delete|remove|move|rename|modify|replace|write_file|edit_file|write_to_file|edit_file_content|replace_file_content|multi_replace_file_content|delete_file)$/i
+const READ_ONLY_COMMAND_TOOL_PATTERN =
+  /^(?:shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|execute|run_command|run|command|process|subprocess)$/i
+const READ_ONLY_FILE_ACTION_PREFIX =
+  /^(?:write_file|write_to_file|edit_file_content|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file|apply_diff|multi_edit|write|edit(?:or)?|patch|replace|create|delete|remove|move|rename|modify|file)\b/i
+const READ_ONLY_COMMAND_ACTION_PREFIX =
+  /^(?:shell|bash|zsh|sh|cmd|powershell|pwsh|terminal|exec(?:ute)?|run_command|run\s+command|command|process|subprocess)\b/i
+
+function stripPathLikeTokens(message: string): string {
+  return message
+    .split(/\s+/)
+    .filter(
+      (token) =>
+        !/[\\/]/.test(token) && !/\.[a-z0-9]{1,8}[.,;:!?)]*$/i.test(token),
+    )
+    .join(' ')
+}
 
 function classifyReadOnlyDeniedAction(job: JobRecord): ReadOnlyDeniedCategory {
-  const rawMessage = (job.errorMessage ?? '').replace(
-    READ_ONLY_DENIED_PREFIX,
-    '',
-  )
-  const combined = `${job.lastToolName ?? ''} ${rawMessage}`.trim()
-  if (combined === '') {
+  const toolName = (job.lastToolName ?? '').trim()
+  if (toolName !== '') {
+    if (READ_ONLY_FILE_TOOL_PATTERN.test(toolName)) {
+      return 'file'
+    }
+    if (READ_ONLY_COMMAND_TOOL_PATTERN.test(toolName)) {
+      return 'command'
+    }
+    if (READ_ONLY_FILE_HINT.test(toolName)) {
+      return 'file'
+    }
+    if (READ_ONLY_COMMAND_HINT.test(toolName)) {
+      return 'command'
+    }
+  }
+  const rawMessage = (job.errorMessage ?? '')
+    .replace(READ_ONLY_DENIED_PREFIX, '')
+    .trim()
+  if (rawMessage === '') {
     return 'generic'
   }
-  if (READ_ONLY_COMMAND_HINT.test(combined)) {
+  if (READ_ONLY_FILE_ACTION_PREFIX.test(rawMessage)) {
+    return 'file'
+  }
+  if (READ_ONLY_COMMAND_ACTION_PREFIX.test(rawMessage)) {
     return 'command'
   }
-  if (READ_ONLY_FILE_HINT.test(combined)) {
+  const messageWithoutPaths = stripPathLikeTokens(rawMessage)
+  if (READ_ONLY_COMMAND_HINT.test(messageWithoutPaths)) {
+    return 'command'
+  }
+  if (READ_ONLY_FILE_HINT.test(messageWithoutPaths)) {
     return 'file'
   }
   return 'generic'

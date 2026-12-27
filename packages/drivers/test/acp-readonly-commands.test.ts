@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { isSafeReadOnlyShellCommand } from '../src/acp/readonly-commands.js'
+import {
+  isSafeReadOnlyShellCommand,
+  isSafeReadOnlyWorkingDirectory,
+} from '../src/acp/readonly-commands.js'
 
 describe('isSafeReadOnlyShellCommand', () => {
   it.each([
@@ -26,8 +29,10 @@ describe('isSafeReadOnlyShellCommand', () => {
     ['pwd', '/ws'],
     ['tree -L 2', '/ws'],
     ['du -sh .', '/ws'],
-    ['ls -la /ws', undefined],
+    ['ls -la .', undefined],
     ['git status --short', undefined],
+    ['find . -name "*.ts" -type f', undefined],
+    ['cat README.md', undefined],
   ])('allows safe read-only command %j', (command, workspaceCwd) => {
     expect(isSafeReadOnlyShellCommand(command, workspaceCwd)).toBe(true)
   })
@@ -140,5 +145,54 @@ describe('isSafeReadOnlyShellCommand', () => {
     'unknown-command',
   ])('fails closed for malformed or disallowed command %j', (command) => {
     expect(isSafeReadOnlyShellCommand(command, '/ws')).toBe(false)
+  })
+
+  it('fails closed on absolute paths when workspaceCwd is omitted', () => {
+    expect(
+      isSafeReadOnlyShellCommand('git diff --no-index /etc/passwd /etc/hosts'),
+    ).toBe(false)
+    expect(isSafeReadOnlyShellCommand('cat /etc/hosts')).toBe(false)
+    expect(isSafeReadOnlyShellCommand('ls -la /ws')).toBe(false)
+    expect(isSafeReadOnlyShellCommand('ls -la')).toBe(true)
+    expect(isSafeReadOnlyShellCommand('cat README.md')).toBe(true)
+    expect(isSafeReadOnlyShellCommand('git status --short')).toBe(true)
+    expect(isSafeReadOnlyShellCommand('find . -name "*.ts"')).toBe(true)
+  })
+})
+
+describe('isSafeReadOnlyWorkingDirectory', () => {
+  it.each([
+    ['/ws', '/ws'],
+    ['/ws/src', '/ws'],
+    ['/ws', '/ws/'],
+    ['.', '/ws'],
+    ['src', '/ws'],
+  ])('allows confined working directory %j in %j', (cwd, workspaceCwd) => {
+    expect(isSafeReadOnlyWorkingDirectory(cwd, workspaceCwd)).toBe(true)
+  })
+
+  it.each([
+    ['/etc', '/ws'],
+    ['/ws2', '/ws'],
+    ['../outside', '/ws'],
+    ['sub/../../outside', '/ws'],
+    ['~/repo', '/ws'],
+    ['~', '/ws'],
+    ['/Users/mikel/.ssh', '/Users/mikel'],
+    ['/Users/mikel/.aws', '/Users/mikel'],
+    ['/Users/mikel/.ask', '/Users/mikel'],
+    ['/ws/.ssh', '/ws'],
+    ['/ws/.ask', '/ws'],
+    ['/ws', undefined],
+    ['.', undefined],
+    ['/ws', ''],
+    ['', '/ws'],
+    ['   ', '/ws'],
+    ['C:/ws', '/ws'],
+    ['/ws\\src', '/ws'],
+    ['/ws\0/src', '/ws'],
+    ['/ws\n/src', '/ws'],
+  ])('rejects working directory %j in %j', (cwd, workspaceCwd) => {
+    expect(isSafeReadOnlyWorkingDirectory(cwd, workspaceCwd)).toBe(false)
   })
 })

@@ -525,6 +525,56 @@ describe('read-only denial speech', () => {
     )
   })
 
+  it('classifies file edits as file when paths contain command words', async () => {
+    const { manager, store } = setup({
+      workspaces: {
+        lab: workspace('/srv/lab', 'Lab', ['lab']),
+        dev: workspace('/srv/dev', 'Development', ['dev'], {
+          claude: 'confirm-write',
+        }),
+      },
+    })
+
+    for (const [lastToolName, errorMessage, leaked] of [
+      ['edit', 'Write approval denied: edit src/process.ts', 'process'],
+      ['write', 'Write approval denied: write src/git.ts', 'git'],
+      ['edit', 'Write approval denied: edit src/node.ts', 'node'],
+      ['edit', 'Write approval denied: edit src/find.ts', 'find'],
+      ['edit', 'Write approval denied: edit src/shell.ts', 'shell'],
+      ['edit', 'Write approval denied: edit src/cat.ts', 'cat'],
+      ['edit', 'Write approval denied: edit src/head.ts', 'head'],
+      ['edit', 'Write approval denied: edit src/tail.ts', 'tail'],
+      ['edit', 'Write approval denied: edit src/command.ts', 'command'],
+      ['edit', 'Write approval denied: edit src/rm.ts', 'rm'],
+      ['edit', 'Write approval denied: edit src/mv.ts', 'mv'],
+      ['edit', 'Write approval denied: edit src/cp.ts', 'cp'],
+    ] as const) {
+      const job = insertFailedJob(store, { errorMessage, lastToolName })
+      const en = await manager.getStatus('u1', 'en-US', job.id)
+      expect(en.speechText).toContain('modify files')
+      expect(en.speechText).not.toContain('run a command')
+      expect(en.speechText).not.toContain('src/')
+      expect(en.speechText).not.toMatch(new RegExp(`\\b${leaked}\\b`, 'i'))
+
+      const es = await manager.getStatus('u1', 'es-ES', job.id)
+      expect(es.speechText).toContain('modificar archivos')
+      expect(es.speechText).not.toContain('ejecutar un comando')
+    }
+
+    const messageOnly = insertFailedJob(store, {
+      errorMessage: 'Write approval denied: edit src/process.ts',
+      lastToolName: null,
+    })
+    const messageOnlyStatus = await manager.getStatus(
+      'u1',
+      'en-US',
+      messageOnly.id,
+    )
+    expect(messageOnlyStatus.speechText).toContain('modify files')
+    expect(messageOnlyStatus.speechText).not.toContain('run a command')
+    expect(messageOnlyStatus.speechText).not.toContain('process')
+  })
+
   it('classifies blocked actions from lastToolName and inside and outside workspaces', async () => {
     const { manager, store } = setup({
       workspaces: {
