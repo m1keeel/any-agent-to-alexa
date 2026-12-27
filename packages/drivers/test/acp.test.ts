@@ -584,6 +584,144 @@ describe('AcpDriver', () => {
     expect(effortMessage).not.toContain('agy')
   })
 
+  it.each([
+    ['two-phase write', 'notas.txt', 'file'],
+    ['two-phase edit', 'notas.txt', 'file'],
+    ['two-phase read', 'hello.txt', 'file'],
+    ['two-phase shell', 'ls', 'command'],
+  ])(
+    'enriches two-phase %s targets as an update event',
+    async (prompt, expectedTarget, expectedKind) => {
+      const driver = new AcpDriver()
+      try {
+        const { events } = await collect(driver, prompt, {
+          securityMode: 'auto',
+        })
+        await waitFor(() => events.some(settled))
+        const progress = events.filter(
+          (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+            event.type === 'progress',
+        )
+        expect(progress.length).toBeGreaterThanOrEqual(2)
+        const targetEvents = progress.filter(
+          (event) => event.target !== undefined,
+        )
+        expect(targetEvents).toHaveLength(1)
+        expect(targetEvents[0]).toMatchObject({
+          target: expectedTarget,
+          targetKind: expectedKind,
+          isUpdate: true,
+        })
+        expect(targetEvents[0]?.target).not.toContain('/')
+        expect(targetEvents[0]?.target).not.toBe('aata-opencode-probe')
+      } finally {
+        await driver.shutdown()
+      }
+    },
+  )
+
+  it('keeps sensitive two-phase targets sanitized to undefined', async () => {
+    const driver = new AcpDriver()
+    try {
+      const { events } = await collect(driver, 'two-phase env', {
+        securityMode: 'auto',
+      })
+      await waitFor(() => events.some(settled))
+      const progress = events.filter(
+        (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+          event.type === 'progress',
+      )
+      expect(progress.length).toBeGreaterThan(0)
+      expect(progress.every((event) => event.target === undefined)).toBe(true)
+      expect(JSON.stringify(progress)).not.toContain('.env')
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
+  it('allows safe read-only shell commands and permission requests', async () => {
+    const updateDriver = new AcpDriver()
+    try {
+      const { events } = await collect(updateDriver, 'readonly safe shell')
+      await waitFor(() => events.some(settled))
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      expect(events.find((event) => event.type === 'progress')).toMatchObject({
+        target: 'ls',
+        targetKind: 'command',
+      })
+      expect(events.find((event) => event.type === 'completed')).toMatchObject({
+        rawText: 'Safe shell completed',
+      })
+    } finally {
+      await updateDriver.shutdown()
+    }
+
+    for (const [prompt, expected] of [
+      ['permission safe shell', 'Safe shell allow-once'],
+      ['permission safe title', 'Safe title allow-once'],
+    ] as const) {
+      const permissionDriver = new AcpDriver()
+      try {
+        const { events } = await collect(permissionDriver, prompt)
+        await waitFor(() => events.some(settled))
+        expect(events.some((event) => event.type === 'needs_approval')).toBe(
+          false,
+        )
+        expect(
+          events.find((event) => event.type === 'completed'),
+        ).toMatchObject({
+          rawText: expected,
+        })
+      } finally {
+        await permissionDriver.shutdown()
+      }
+    }
+  })
+
+  it('fails closed on unsafe read-only shell commands and permissions', async () => {
+    const updateDriver = new AcpDriver()
+    try {
+      const { events } = await collect(updateDriver, 'readonly unsafe shell')
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(
+        events.find((event) => event.type === 'needs_approval'),
+      ).toMatchObject({
+        approvalId: 'call-unsafe-shell',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+    } finally {
+      await updateDriver.shutdown()
+    }
+
+    const permissionDriver = new AcpDriver()
+    try {
+      const { events } = await collect(
+        permissionDriver,
+        'permission unsafe shell',
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(
+        events.find((event) => event.type === 'needs_approval'),
+      ).toMatchObject({
+        approvalId: '900',
+        summary: 'run_command',
+      })
+      await waitFor(() => events.some(settled))
+      expect(events.find((event) => event.type === 'completed')).toMatchObject({
+        rawText: 'Unsafe shell reject-once',
+      })
+    } finally {
+      await permissionDriver.shutdown()
+    }
+  })
+
   it('healthchecks executables and reports missing binaries', async () => {
     const driver = new AcpDriver()
     expect((await driver.healthcheck({ command: fixture })).ok).toBe(true)

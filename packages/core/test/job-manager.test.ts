@@ -286,6 +286,82 @@ describe('JobManager', () => {
     expect(job?.errorMessage).not.toContain('../')
   })
 
+  it('applies progress updates without incrementing the tool counter', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+        })
+        emit({
+          type: 'progress',
+          summary: 'write: notas.txt',
+          toolName: 'write',
+          target: 'notas.txt',
+          targetKind: 'file',
+          isUpdate: true,
+        })
+        emit({ type: 'completed', rawText: 'done' })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+
+    expect(result.outcome).toBe('completed')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.toolCallCount).toBe(1)
+    expect(job?.progressSummary).toBe('write: notas.txt')
+    expect(job?.lastToolName).toBe('write')
+    expect(job?.lastProgressTarget).toBe('notas.txt')
+    expect(job?.lastProgressTargetKind).toBe('file')
+  })
+
+  it('keeps sensitive progress update targets null', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      setTimeout(() => {
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+        })
+        emit({
+          type: 'progress',
+          summary: 'write',
+          toolName: 'write',
+          target: '/repo/.env',
+          targetKind: 'file',
+          isUpdate: true,
+        })
+        emit({ type: 'completed', rawText: 'done' })
+      }, 10)
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+
+    const resultPromise = manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'edit a file',
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    const result = await resultPromise
+
+    expect(result.outcome).toBe('completed')
+    const job = store.getJob(result.jobId ?? '')
+    expect(job?.toolCallCount).toBe(1)
+    expect(job?.lastProgressTarget).toBeNull()
+    expect(job?.lastProgressTargetKind).toBeNull()
+  })
+
   it('persists sanitized approval summaries in confirm-write mode', async () => {
     const workspace = '/tmp/aata-onboarding-test/workspace'
     const driver: AgentDriver = {

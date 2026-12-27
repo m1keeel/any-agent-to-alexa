@@ -50,7 +50,7 @@ import {
   sanitizeProgressTarget,
   type ToolCategory,
 } from '../voice/tool-progress.js'
-import { dialogMessage, message } from '../voice/messages.js'
+import { dialogMessage, message, type MessageKey } from '../voice/messages.js'
 
 export interface JobManagerOptions {
   config: BridgeConfig
@@ -207,6 +207,57 @@ function errorSpeech(locale: string, code: string): string {
 
 function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled'
+}
+
+type ReadOnlyDeniedCategory = 'command' | 'file' | 'generic'
+
+const READ_ONLY_DENIED_PREFIX = /^Write approval denied:\s*/i
+const READ_ONLY_COMMAND_HINT =
+  /(?:^|[^a-z0-9])(?:shell|bash|zsh|sh|cmd|powershell|pwsh|terminal|exec(?:ute)?|run_command|run\s+command|command|process|subprocess|rm|ls|find|grep|rg|git|cat|head|tail|chmod|mv|cp|curl|wget|npm|pnpm|node|python|kill)(?:[^a-z0-9]|$)/i
+const READ_ONLY_FILE_HINT =
+  /(?:^|[^a-z0-9])(?:write|edit(?:or)?|patch|replace|create|delete|remove|move|rename|file|files|target_file|write_file|edit_file)(?:[^a-z0-9]|$)/i
+
+function classifyReadOnlyDeniedAction(job: JobRecord): ReadOnlyDeniedCategory {
+  const rawMessage = (job.errorMessage ?? '').replace(
+    READ_ONLY_DENIED_PREFIX,
+    '',
+  )
+  const combined = `${job.lastToolName ?? ''} ${rawMessage}`.trim()
+  if (combined === '') {
+    return 'generic'
+  }
+  if (READ_ONLY_COMMAND_HINT.test(combined)) {
+    return 'command'
+  }
+  if (READ_ONLY_FILE_HINT.test(combined)) {
+    return 'file'
+  }
+  return 'generic'
+}
+
+function readOnlyDeniedMessageKey(
+  category: ReadOnlyDeniedCategory,
+  variant: 'none' | 'workspace' | 'suggest',
+): MessageKey {
+  if (category === 'command') {
+    return variant === 'none'
+      ? 'readOnlyWriteDeniedCommand'
+      : variant === 'workspace'
+        ? 'readOnlyWriteDeniedCommandWorkspace'
+        : 'readOnlyWriteDeniedCommandSuggestWorkspace'
+  }
+  if (category === 'file') {
+    return variant === 'none'
+      ? 'readOnlyWriteDeniedFile'
+      : variant === 'workspace'
+        ? 'readOnlyWriteDeniedFileWorkspace'
+        : 'readOnlyWriteDeniedFileSuggestWorkspace'
+  }
+  return variant === 'none'
+    ? 'readOnlyWriteDenied'
+    : variant === 'workspace'
+      ? 'readOnlyWriteDeniedWorkspace'
+      : 'readOnlyWriteDeniedSuggestWorkspace'
 }
 
 function isPendingApproval(approval: PendingApprovalRecord): boolean {
@@ -1416,13 +1467,22 @@ export class JobManager implements BridgeGateway {
             targetKind === undefined
               ? undefined
               : sanitizeProgressTarget(targetKind, event.target)
-          const count = this.store.incrementJobToolProgress(
-            jobId,
-            summary,
-            event.toolName,
-            safeTarget,
-            safeTarget === undefined ? undefined : targetKind,
-          )
+          const count =
+            event.isUpdate === true
+              ? this.store.updateJobToolProgress(
+                  jobId,
+                  summary,
+                  event.toolName,
+                  safeTarget,
+                  safeTarget === undefined ? undefined : targetKind,
+                )
+              : this.store.incrementJobToolProgress(
+                  jobId,
+                  summary,
+                  event.toolName,
+                  safeTarget,
+                  safeTarget === undefined ? undefined : targetKind,
+                )
           const category = classifyToolCategory(event.toolName, summary)
           const detail = this.config.voice.progressDetail
           const speech = formatToolProgressSpeech({
@@ -2081,30 +2141,34 @@ export class JobManager implements BridgeGateway {
   /**
    * Workspace-aware speech for a failed `READ_ONLY_WRITE_DENIED` job. Only the
    * spoken text changes: the persisted error code, security mode and active
-   * context remain untouched. Missing workspace context keeps the generic
-   * fallback, and filesystem paths are never spoken.
+   * context remain untouched. The blocked action is reduced to a safe category
+   * so raw commands, arguments, and filesystem paths are never spoken.
    */
   private readOnlyDeniedSpeech(job: JobRecord, locale: string): string {
+    const category = classifyReadOnlyDeniedAction(job)
     if (job.workspaceId === null) {
-      return message(locale, 'readOnlyWriteDenied')
+      return message(locale, readOnlyDeniedMessageKey(category, 'none'))
     }
     const workspace = this.config.workspaces[job.workspaceId]
     if (workspace === undefined) {
-      return message(locale, 'readOnlyWriteDenied')
+      return message(locale, readOnlyDeniedMessageKey(category, 'none'))
     }
     const workspaceName = workspace.displayName.trim()
+    if (workspaceName === '') {
+      return message(locale, readOnlyDeniedMessageKey(category, 'none'))
+    }
     const suggestion = suggestWritableWorkspace(
       this.config,
       job.agentId,
       job.workspaceId,
     )
     if (suggestion !== null) {
-      return message(locale, 'readOnlyWriteDeniedSuggestWorkspace', {
+      return message(locale, readOnlyDeniedMessageKey(category, 'suggest'), {
         workspace: workspaceName,
         suggestion: suggestion.spokenName,
       })
     }
-    return message(locale, 'readOnlyWriteDeniedWorkspace', {
+    return message(locale, readOnlyDeniedMessageKey(category, 'workspace'), {
       workspace: workspaceName,
     })
   }

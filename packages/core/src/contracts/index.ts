@@ -27,6 +27,7 @@ export type NormalizedEvent =
       toolName?: string
       target?: string
       targetKind?: ProgressTargetKind
+      isUpdate?: boolean
     }
   | { type: 'needs_approval'; approvalId: string; summary: string }
   | { type: 'completed'; rawText: string; spokenSummary?: string }

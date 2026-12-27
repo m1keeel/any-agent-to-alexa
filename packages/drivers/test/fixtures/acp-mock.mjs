@@ -39,7 +39,7 @@ function finishPrompt(text, stopReason = 'end_turn') {
   pendingPromptId = null
 }
 
-function requestPermission(kind, label) {
+function requestPermission(kind, label, toolCall = {}) {
   return new Promise((resolve) => {
     permissionResolver = resolve
     send({
@@ -48,13 +48,20 @@ function requestPermission(kind, label) {
       method: 'session/request_permission',
       params: {
         sessionId: activeSessionId,
-        toolCall: { toolCallId: 'tool-1', kind, title: label },
+        toolCall: { toolCallId: 'tool-1', kind, title: label, ...toolCall },
         options: [
           { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
         ],
       },
     })
+  })
+}
+
+function toolUpdate(payload) {
+  notification('session/update', {
+    sessionId: activeSessionId,
+    update: payload,
   })
 }
 
@@ -230,6 +237,165 @@ lines.on('line', async (line) => {
           status: 'pending',
         },
       })
+      return
+    }
+    if (text.includes('permission safe title')) {
+      const decision = await requestPermission('execute', 'ls -la')
+      finishPrompt(`Safe title ${decision}`)
+      return
+    }
+    if (text.includes('permission safe shell')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      finishPrompt(`Safe shell ${decision}`)
+      return
+    }
+    if (text.includes('permission unsafe shell')) {
+      const decision = await requestPermission('execute', 'run_command', {
+        rawInput: { CommandLine: 'rm -rf /' },
+      })
+      finishPrompt(`Unsafe shell ${decision}`)
+      return
+    }
+    if (text.includes('readonly safe shell')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-shell',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      finishPrompt('Safe shell completed')
+      return
+    }
+    if (text.includes('readonly unsafe shell')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-unsafe-shell',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'rm -rf /' },
+      })
+      return
+    }
+    if (text.includes('two-phase write')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_write_1',
+        name: 'write',
+        title: 'write',
+        kind: 'edit',
+        status: 'pending',
+        locations: [],
+        rawInput: {},
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_write_1',
+        status: 'in_progress',
+        kind: 'edit',
+        title: 'write',
+        locations: [{ path: '/tmp/aata-opencode-probe/notas.txt' }],
+        rawInput: { path: 'notas.txt', content: 'hola mundo\n' },
+      })
+      finishPrompt('Write target done')
+      return
+    }
+    if (text.includes('two-phase edit')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_edit_1',
+        name: 'edit',
+        title: 'edit',
+        kind: 'edit',
+        status: 'pending',
+        locations: [],
+        rawInput: {},
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_edit_1',
+        status: 'in_progress',
+        kind: 'edit',
+        title: 'edit',
+        locations: [{ path: '/tmp/aata-opencode-probe/notas.txt' }],
+        rawInput: { path: 'notas.txt', oldString: 'a', newString: 'b' },
+      })
+      finishPrompt('Edit target done')
+      return
+    }
+    if (text.includes('two-phase read')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_read_1',
+        name: 'read',
+        title: 'read',
+        kind: 'read',
+        status: 'pending',
+        locations: [],
+        rawInput: {},
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_read_1',
+        status: 'in_progress',
+        kind: 'read',
+        title: 'read',
+        locations: [{ path: '/tmp/aata-opencode-probe/hello.txt' }],
+        rawInput: { filePath: 'hello.txt' },
+      })
+      finishPrompt('Read target done')
+      return
+    }
+    if (text.includes('two-phase env')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_env_1',
+        name: 'write',
+        title: 'write',
+        kind: 'edit',
+        status: 'pending',
+        locations: [],
+        rawInput: {},
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_env_1',
+        status: 'in_progress',
+        kind: 'edit',
+        title: 'write',
+        locations: [{ path: '/tmp/aata-opencode-probe/.env' }],
+        rawInput: { path: '.env', content: 'SECRET=1\n' },
+      })
+      finishPrompt('Env write done')
+      return
+    }
+    if (text.includes('two-phase shell')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_518275e46ddd4474a36e0955',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        locations: [{ path: '/tmp/aata-opencode-probe' }],
+        rawInput: { cwd: '/tmp/aata-opencode-probe' },
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_518275e46ddd4474a36e0955',
+        status: 'in_progress',
+        kind: 'execute',
+        title: 'ls -la',
+        locations: [{ path: '/tmp/aata-opencode-probe' }],
+        rawInput: { command: 'ls -la', cwd: '/tmp/aata-opencode-probe' },
+      })
+      finishPrompt('Shell target done')
       return
     }
     if (text.includes('readonly edit') || text.includes('readonly shell')) {

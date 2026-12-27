@@ -1,6 +1,19 @@
 #!/usr/bin/env node
 /* Minimal OpenCode 2.x ACP agent over newline-delimited JSON-RPC stdio. */
+import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+
+const logPath = process.env.OPENCODE_ACP_MOCK_LOG
+function log(entry) {
+  if (logPath === undefined) {
+    return
+  }
+  try {
+    appendFileSync(logPath, `${JSON.stringify(entry)}\n`)
+  } catch {
+    // Logging is best-effort in tests.
+  }
+}
 
 if (process.argv.includes('--version')) {
   process.stdout.write('2.0.14\n')
@@ -120,9 +133,39 @@ lines.on('line', async (line) => {
     return
   }
 
+  if (message.method === 'session/set_mode') {
+    log({ event: 'request', method: message.method, params: message.params })
+    respond(message.id, {})
+    return
+  }
+
   if (message.method === 'session/new') {
     activeSessionId = 'oc2-session'
-    respond(message.id, { sessionId: activeSessionId })
+    respond(message.id, {
+      sessionId: activeSessionId,
+      configOptions: [
+        {
+          id: 'mode',
+          category: 'mode',
+          currentValue: 'build',
+          options: [{ value: 'plan' }, { value: 'build' }],
+        },
+      ],
+    })
+    return
+  }
+
+  if (message.method === 'session/set_config_option') {
+    log({ event: 'request', method: message.method, params: message.params })
+    if (
+      message.params?.configId === 'mode' &&
+      message.params?.value !== 'plan' &&
+      message.params?.value !== 'build'
+    ) {
+      respondError(message.id, -32602, 'Invalid mode')
+      return
+    }
+    respond(message.id, {})
     return
   }
 

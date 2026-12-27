@@ -179,7 +179,10 @@ export class OpenCodeDriver implements AgentDriver {
     }
   }
 
-  private acpConfig(config: OpenCodeConfig): Record<string, unknown> {
+  private acpConfig(
+    config: OpenCodeConfig,
+    securityMode: RunInput['securityMode'],
+  ): Record<string, unknown> {
     return {
       command: config.opencodeBinary,
       args: ['acp'],
@@ -187,6 +190,7 @@ export class OpenCodeDriver implements AgentDriver {
       initTimeoutMs: config.acpInitTimeoutMs,
       requireMidRunPin: config.requireMidRunPin,
       keepAliveMs: config.keepAliveMs,
+      ...(securityMode === 'read-only' ? { sessionMode: 'plan' } : {}),
     }
   }
 
@@ -306,7 +310,11 @@ export class OpenCodeDriver implements AgentDriver {
       // Reuse the generic ACP driver; OpenCode 2.x speaks ACP via `opencode acp`.
       // Model/agent flags are intentionally not passed: OpenCode reads them
       // from the project/global opencode.json.
-      return await this.acpDriver.startRun(input, this.acpConfig(config), emit)
+      return await this.acpDriver.startRun(
+        input,
+        this.acpConfig(config, input.securityMode),
+        emit,
+      )
     }
 
     const baseUrl = config.baseUrl.replace(/\/+$/, '')
