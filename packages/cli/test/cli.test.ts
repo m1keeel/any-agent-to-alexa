@@ -1560,7 +1560,14 @@ describe('setup', () => {
         interactive: false,
       }),
     ).toBe(0)
-    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    const dryPayload = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(dryPayload.status).toBe('planned')
+    expect(dryPayload.changed).toBe(false)
+    expect(dryPayload.actions.length).toBeGreaterThan(0)
     expect(existsSync(join(dir, 'new'))).toBe(false)
   })
 
@@ -2367,7 +2374,10 @@ describe('setup', () => {
       },
     })
     expect(code).toBe(0)
-    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+    })
     expect(availabilityChecks).toBe(0)
     expect(existsSync(join(dir, 'setup.json'))).toBe(false)
   })

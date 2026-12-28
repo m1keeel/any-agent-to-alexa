@@ -359,7 +359,7 @@ async function finalizeSetup(
   })
   if (decision === 'planned') {
     return setupResult(context, 'planned', transaction.actions, {
-      changed: transaction.actions.length > 0,
+      changed: false,
       skillPackagePath: context.paths.skillPackagePath,
     })
   }
@@ -484,7 +484,7 @@ async function persistSetupState(
   })
   if (decision === 'planned') {
     return setupResult(context, 'planned', transaction.actions, {
-      changed: transaction.actions.length > 0,
+      changed: false,
       skillPackagePath: context.paths.skillPackagePath,
     })
   }

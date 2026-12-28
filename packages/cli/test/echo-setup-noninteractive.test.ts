@@ -568,7 +568,7 @@ describe('non-interactive aata echo setup', () => {
       actions: unknown[]
     }
     expect(payload.status).toBe('planned')
-    expect(payload.changed).toBe(true)
+    expect(payload.changed).toBe(false)
     expect(payload.actions.length).toBeGreaterThan(0)
     expect(readFileSync(configPath, 'utf8')).toBe(before)
   })

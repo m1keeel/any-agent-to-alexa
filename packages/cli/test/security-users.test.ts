@@ -237,6 +237,51 @@ describe('aata security users', () => {
     expect(readFileSync(configPath, 'utf8')).toBe(beforeLast)
   })
 
+  it('emits changed: false for --dry-run plans while keeping needs_confirmation semantics', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      allowedUserIds: ['amzn1.ask.account.one'],
+    })
+    const before = readFileSync(configPath, 'utf8')
+
+    const dryRun = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        dryRun: true,
+        json: true,
+        io: dryRun.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const planned = parseJson(dryRun.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(planned.status).toBe('planned')
+    expect(planned.changed).toBe(false)
+    expect(planned.actions.length).toBeGreaterThan(0)
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+
+    const needsConfirm = captureIo()
+    expect(
+      await runSecurityUsersAdd('amzn1.ask.account.two', {
+        configPath,
+        json: true,
+        io: needsConfirm.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    // needs_confirmation intentionally previews whether applying the plan would
+    // change state; the changed: false guarantee is scoped to --dry-run plans.
+    expect(parseJson(needsConfirm.out)).toMatchObject({
+      status: 'needs_confirmation',
+      changed: true,
+    })
+    expect(readFileSync(configPath, 'utf8')).toBe(before)
+  })
+
   it('omits --config from restart next steps for the default path', () => {
     expect(restartNextSteps([], '/custom/path/config.json')).toEqual([
       "Restart 'aata --config /custom/path/config.json start' for the changes to take effect.",
@@ -434,6 +479,8 @@ describe('aata security users', () => {
         interactive: false,
       }),
     ).toBe(1)
+    // Established contract: needs_confirmation keeps changed: true when a write
+    // would be required; only --dry-run plans guarantee changed: false.
     expect(parseJson(needsConfirm.out)).toMatchObject({
       status: 'needs_confirmation',
       changed: true,

@@ -191,7 +191,7 @@ export async function runSetupInit(
         {
           status: 'planned',
           actions: plan.actions,
-          changed: plan.actions.length > 0,
+          changed: false,
           configPath: context.paths.configPath,
           skillPackagePath: context.paths.skillPackagePath,
         },

@@ -426,7 +426,7 @@ export async function runEditableMutation(
       {
         status: 'planned',
         actions: plan.actions,
-        changed: plan.actions.length > 0,
+        changed: false,
         configPath: ctx.paths.configPath,
         ...(options.skillPackagePath !== undefined
           ? { skillPackagePath: options.skillPackagePath }
@@ -444,6 +444,8 @@ export async function runEditableMutation(
         {
           status: 'needs_confirmation',
           actions: plan.actions,
+          // Established CLI contract: needs_confirmation previews whether
+          // applying the plan would change state; only --dry-run promises false.
           changed: plan.actions.length > 0,
           configPath: ctx.paths.configPath,
           ...(options.skillPackagePath !== undefined
