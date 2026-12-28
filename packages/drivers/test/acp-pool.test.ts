@@ -171,6 +171,33 @@ describe('AcpDriver keep-alive pool', () => {
     expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(3)
   })
 
+  it('never reuses a process across deferReadOnlyExecuteStub changes', async () => {
+    const dir = tempDir()
+    const logPath = join(dir, 'acp.log')
+    const driver = makeDriver()
+    const env = { ACP_POOL_LOG: logPath }
+    const first = await runTurn(
+      driver,
+      'first',
+      { keepAliveMs: 5000, env, deferReadOnlyExecuteStub: false },
+      { securityMode: 'read-only' },
+    )
+    await runTurn(
+      driver,
+      'second',
+      { keepAliveMs: 5000, env, deferReadOnlyExecuteStub: true },
+      {
+        ...(first.sessionId !== undefined
+          ? { externalSessionId: first.sessionId }
+          : {}),
+        securityMode: 'read-only',
+      },
+    )
+    const log = readLog(logPath)
+    expect(log.filter((entry) => entry.event === 'spawn')).toHaveLength(2)
+    expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(2)
+  })
+
   it('disables pooling when keepAliveMs is 0', async () => {
     const dir = tempDir()
     const logPath = join(dir, 'acp.log')

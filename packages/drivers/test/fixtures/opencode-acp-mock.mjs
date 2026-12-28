@@ -84,7 +84,7 @@ function finishPrompt(text, stopReason = 'end_turn') {
   pendingPromptId = null
 }
 
-function requestPermission(kind, label) {
+function requestPermission(kind, label, toolCall = {}) {
   return new Promise((resolve) => {
     permissionResolver = resolve
     send({
@@ -93,7 +93,7 @@ function requestPermission(kind, label) {
       method: 'session/request_permission',
       params: {
         sessionId: activeSessionId,
-        toolCall: { toolCallId: 'tool-oc2', kind, title: label },
+        toolCall: { toolCallId: 'tool-oc2', kind, title: label, ...toolCall },
         options: [
           { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
@@ -101,6 +101,53 @@ function requestPermission(kind, label) {
       },
     })
   })
+}
+
+function mockWorkspace() {
+  return (
+    process.env.OPENCODE_ACP_MOCK_WORKSPACE ??
+    '/Users/mikel/any-agent-alexa-voice-lab'
+  )
+}
+
+async function runGatedSafeShell(toolCallId) {
+  const workspace = mockWorkspace()
+  notification('session/update', {
+    sessionId: activeSessionId,
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      name: 'shell',
+      title: 'shell',
+      kind: 'execute',
+      status: 'pending',
+      locations: [{ path: workspace }],
+      rawInput: { cwd: workspace },
+    },
+  })
+  notification('session/update', {
+    sessionId: activeSessionId,
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      status: 'in_progress',
+      rawInput: { command: 'ls -la', cwd: workspace },
+    },
+  })
+  const decision = await requestPermission('execute', 'shell', {
+    toolCallId,
+    name: 'shell',
+    rawInput: { command: 'ls -la', cwd: workspace },
+  })
+  notification('session/update', {
+    sessionId: activeSessionId,
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      status: 'completed',
+    },
+  })
+  finishPrompt(`OpenCode gated shell ${decision}`)
 }
 
 lines.on('line', async (line) => {
@@ -301,15 +348,14 @@ lines.on('line', async (line) => {
       finishPrompt('Tool sequence done')
       return
     }
-    if (text.includes('readonly shell cwd')) {
-      const workspace =
-        process.env.OPENCODE_ACP_MOCK_WORKSPACE ??
-        '/Users/mikel/any-agent-alexa-voice-lab'
+    if (text.includes('readonly shell permission')) {
+      const workspace = mockWorkspace()
+      const toolCallId = 'call-shell-permission'
       notification('session/update', {
         sessionId: activeSessionId,
         update: {
           sessionUpdate: 'tool_call',
-          toolCallId: 'call-shell-cwd-leak',
+          toolCallId,
           name: 'shell',
           title: 'shell',
           kind: 'execute',
@@ -318,6 +364,59 @@ lines.on('line', async (line) => {
           rawInput: { cwd: workspace },
         },
       })
+      const decision = await requestPermission('execute', 'shell', {
+        toolCallId,
+        name: 'shell',
+        rawInput: { command: 'ls -la', cwd: workspace },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'completed',
+        },
+      })
+      finishPrompt(`OpenCode gated shell ${decision}`)
+      return
+    }
+    if (text.includes('readonly shell unsafe')) {
+      const workspace = mockWorkspace()
+      const command = process.env.OPENCODE_ACP_MOCK_COMMAND ?? 'cat .env'
+      const cwd = process.env.OPENCODE_ACP_MOCK_CWD ?? workspace
+      const toolCallId = 'call-shell-unsafe'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'in_progress',
+          rawInput: { command, cwd },
+        },
+      })
+      const decision = await requestPermission('execute', 'shell', {
+        toolCallId,
+        name: 'shell',
+        rawInput: { command, cwd },
+      })
+      finishPrompt(`OpenCode gated shell ${decision}`)
+      return
+    }
+    if (text.includes('readonly shell cwd')) {
+      await runGatedSafeShell('call-shell-cwd')
       return
     }
     if (text.includes('readonly write')) {
@@ -334,18 +433,36 @@ lines.on('line', async (line) => {
       })
       return
     }
-    if (text.includes('readonly shell')) {
+    if (text.includes('readonly delete')) {
       notification('session/update', {
         sessionId: activeSessionId,
         update: {
           sessionUpdate: 'tool_call',
-          toolCallId: 'call-shell',
-          name: 'shell',
-          title: 'shell',
-          kind: 'execute',
+          toolCallId: 'call-delete',
+          name: 'delete',
+          title: 'Delete file',
+          kind: 'delete',
           status: 'pending',
         },
       })
+      return
+    }
+    if (text.includes('readonly move')) {
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-move',
+          name: 'rename',
+          title: 'Move file',
+          kind: 'move',
+          status: 'pending',
+        },
+      })
+      return
+    }
+    if (text.includes('readonly shell')) {
+      await runGatedSafeShell('call-shell')
       return
     }
     if (text.includes('write')) {

@@ -13,6 +13,7 @@ export interface AcpPoolKeyInput {
   effort?: string
   requireMidRunPin?: boolean
   antigravityDialect?: boolean
+  deferReadOnlyExecuteStub?: boolean
   env?: Record<string, string>
   mcpServers?: readonly unknown[]
   sessionId: string
@@ -39,6 +40,7 @@ export function buildAcpPoolKey(input: AcpPoolKeyInput): string {
     effort: input.effort ?? null,
     requireMidRunPin: input.requireMidRunPin === true,
     antigravityDialect: input.antigravityDialect === true,
+    deferReadOnlyExecuteStub: input.deferReadOnlyExecuteStub === true,
     env: sortedEnv,
     mcpServers: input.mcpServers ?? [],
     sessionId: input.sessionId,

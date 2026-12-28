@@ -135,6 +135,66 @@ describe('AcpDriver', () => {
     },
   )
 
+  it('defers an execute stub only when deferReadOnlyExecuteStub is enabled', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      const handle = await driver.startRun(
+        input('readonly shell'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          deferReadOnlyExecuteStub: true,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() => events.some((event) => event.type === 'progress'))
+      expect(events.find((event) => event.type === 'progress')).toMatchObject({
+        toolName: 'shell',
+        summary: 'shell',
+      })
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      await handle.cancel()
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
+  it('still fails closed immediately on read-only edit stubs when deferral is enabled', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('readonly edit'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          deferReadOnlyExecuteStub: true,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-guard',
+        summary: 'Write file',
+      })
+      expect(events.some((event) => event.type === 'progress')).toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
   it('fails closed when only rawName identifies a write tool', async () => {
     const driver = new AcpDriver()
     const { events } = await collect(driver, 'readonly raw name')

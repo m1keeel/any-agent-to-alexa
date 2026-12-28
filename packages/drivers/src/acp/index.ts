@@ -65,6 +65,11 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
     /** Internal dialect flag set by AntigravityDriver so its errors stay scoped. */
     antigravityDialect: z.boolean().optional(),
     /**
+     * Internal flag set by OpenCodeDriver for read-only OpenCode 2.x runs where
+     * OPENCODE_CONFIG_CONTENT gates shell with `ask` and edit with `deny`.
+     */
+    deferReadOnlyExecuteStub: z.boolean().default(false),
+    /**
      * When true, write/execute permission requests received while running in
      * `confirm-write` are held for a mid-run verbal PIN instead of being
      * auto-allowed after the pre-flight PIN.
@@ -530,6 +535,29 @@ function extractAcpToolCallInfo(
 
 const ACP_WRITE_TOOL_NAME_PATTERN =
   /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file)$/
+const ACP_FILE_MUTATION_TOOL_NAME_PATTERN =
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file)$/
+
+function isFileMutationAcpTool(
+  kind?: string,
+  toolName?: string,
+  rawName?: string,
+): boolean {
+  const normalizedKind = kind?.toLowerCase()
+  if (
+    normalizedKind === 'edit' ||
+    normalizedKind === 'write' ||
+    normalizedKind === 'delete' ||
+    normalizedKind === 'move'
+  ) {
+    return true
+  }
+  return [toolName, rawName].some(
+    (candidate) =>
+      candidate !== undefined &&
+      ACP_FILE_MUTATION_TOOL_NAME_PATTERN.test(candidate.toLowerCase()),
+  )
+}
 
 function isWriteOrExecuteAcpTool(
   kind?: string,
@@ -1101,6 +1129,7 @@ export class AcpDriver implements AgentDriver {
       ...(config.antigravityDialect !== undefined
         ? { antigravityDialect: config.antigravityDialect }
         : {}),
+      deferReadOnlyExecuteStub: config.deferReadOnlyExecuteStub,
       env: envRecord,
       mcpServers: config.mcpServers,
     }
@@ -1171,6 +1200,7 @@ export class AcpDriver implements AgentDriver {
         targetKind?: ProgressTargetKind
         emittedCount: number
         safeExecute: boolean
+        awaitingExecuteCommand: boolean
       }
     >()
     let cancelPromise: Promise<void> | null = null
@@ -1289,11 +1319,30 @@ export class AcpDriver implements AgentDriver {
         const rawCommand = extractRawExecuteCommand(toolCall)
         if (
           isExecuteAcpTool(toolKind, permissionToolName, permissionRawName) &&
+          !isFileMutationAcpTool(
+            toolKind,
+            permissionToolName,
+            permissionRawName,
+          ) &&
           rawCommand !== undefined &&
           isSafeReadOnlyShellCommand(rawCommand, input.cwd) &&
           hasSafePayloadWorkingDirectory(toolCall, input.cwd) &&
           allowOption !== undefined
         ) {
+          const permissionToolCallId = firstNonEmptyString(
+            toolCall?.['toolCallId'],
+            toolCall?.['id'],
+          )
+          if (permissionToolCallId !== undefined) {
+            const state = toolCalls.get(permissionToolCallId)
+            if (state !== undefined) {
+              toolCalls.set(permissionToolCallId, {
+                ...state,
+                safeExecute: true,
+                awaitingExecuteCommand: false,
+              })
+            }
+          }
           selectOption(allowOption)
           return
         }
@@ -1387,13 +1436,14 @@ export class AcpDriver implements AgentDriver {
             : (info.toolName ?? previous?.toolName)
         const effectiveRawName = info.rawName ?? previous?.rawName
         const effectiveKind = info.kind ?? previous?.kind
-        const effectiveSummary =
+        let effectiveSummary =
           (info.hasExplicitMetadata ? info.summary : undefined) ??
           previous?.summary ??
           'Running tool'
         const effectiveTarget = info.target ?? previous?.target
         const effectiveTargetKind = info.targetKind ?? previous?.targetKind
         let safeExecute = previous?.safeExecute ?? false
+        let awaitingExecuteCommand = previous?.awaitingExecuteCommand ?? false
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -1416,24 +1466,20 @@ export class AcpDriver implements AgentDriver {
             summary: effectiveSummary,
             emittedCount,
             safeExecute,
+            awaitingExecuteCommand,
           })
         }
 
-        // Completion/failure is a status transition, not a new tool step.
-        if (
-          updateType === 'tool_call_update' &&
-          previous !== undefined &&
-          (info.status === 'completed' ||
-            info.status === 'failed' ||
-            info.status === 'cancelled')
-        ) {
-          saveState(previous.emittedCount)
-          return
-        }
+        const terminalToolStatus =
+          info.status === 'completed' ||
+          info.status === 'failed' ||
+          info.status === 'cancelled'
 
         // Ask for approval (and fail closed) before any write/execute tool can
         // run in read-only mode. OpenCode 2.x does not emit
-        // session/request_permission for these tools by default.
+        // session/request_permission for these tools by default. When
+        // OpenCodeDriver enables the verified read-only permission gate, an
+        // execute stub with only cwd is deferred until its command arrives.
         if (
           input.securityMode === 'read-only' &&
           isWriteOrExecuteAcpTool(
@@ -1447,17 +1493,54 @@ export class AcpDriver implements AgentDriver {
             effectiveToolName,
             effectiveRawName,
           )
+          const fileMutationTool = isFileMutationAcpTool(
+            effectiveKind,
+            effectiveToolName,
+            effectiveRawName,
+          )
           const rawCommand = extractRawInputExecuteCommand(update)
+          const safePayloadCwd = hasSafePayloadWorkingDirectory(
+            update,
+            input.cwd,
+          )
           const commandAllowed =
             executeTool &&
-            hasSafePayloadWorkingDirectory(update, input.cwd) &&
+            !fileMutationTool &&
+            safePayloadCwd &&
             ((rawCommand !== undefined &&
               isSafeReadOnlyShellCommand(rawCommand, input.cwd)) ||
               (rawCommand === undefined && safeExecute))
           if (commandAllowed) {
             safeExecute = true
+            awaitingExecuteCommand = false
+            if (
+              info.rawTitle === undefined &&
+              info.inputPreview !== undefined
+            ) {
+              effectiveSummary = sanitizeProgressSummary(
+                info.inputPreview,
+                input.cwd,
+              )
+            }
+          } else if (
+            config.deferReadOnlyExecuteStub &&
+            executeTool &&
+            !fileMutationTool &&
+            rawCommand === undefined &&
+            safePayloadCwd &&
+            !terminalToolStatus
+          ) {
+            safeExecute = false
+            awaitingExecuteCommand = true
           } else {
             safeExecute = false
+            awaitingExecuteCommand = false
+            if (
+              info.rawTitle === undefined &&
+              previous?.summary !== undefined
+            ) {
+              effectiveSummary = previous.summary
+            }
             saveState(previous?.emittedCount ?? 0)
             emitOnce({
               type: 'needs_approval',
@@ -1468,6 +1551,16 @@ export class AcpDriver implements AgentDriver {
             void conn.terminate()
             return
           }
+        }
+
+        // Completion/failure is a status transition, not a new tool step.
+        if (
+          updateType === 'tool_call_update' &&
+          previous !== undefined &&
+          terminalToolStatus
+        ) {
+          saveState(previous.emittedCount)
+          return
         }
 
         // A distinct toolCallId must increment tool_call_count at most once.

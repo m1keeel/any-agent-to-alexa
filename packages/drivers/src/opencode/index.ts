@@ -239,11 +239,13 @@ export class OpenCodeDriver implements AgentDriver {
   private acpEnv(
     config: OpenCodeConfig,
     securityMode?: RunInput['securityMode'],
+    major?: 1 | 2,
   ): Record<string, string> {
     const configuredEnv = config.env ?? {}
+    const readOnlyPermissionGate = securityMode === 'read-only' && major === 2
     return {
       ...configuredEnv,
-      ...(securityMode === 'read-only'
+      ...(readOnlyPermissionGate
         ? {
             OPENCODE_CONFIG_CONTENT: mergeReadOnlyOpenCodeConfig(
               configuredEnv['OPENCODE_CONFIG_CONTENT'],
@@ -259,15 +261,18 @@ export class OpenCodeDriver implements AgentDriver {
   private acpConfig(
     config: OpenCodeConfig,
     securityMode: RunInput['securityMode'],
+    major: 1 | 2,
   ): Record<string, unknown> {
+    const readOnlyPermissionGate = securityMode === 'read-only' && major === 2
     return {
       command: config.opencodeBinary,
       args: ['acp'],
-      env: this.acpEnv(config, securityMode),
+      env: this.acpEnv(config, securityMode, major),
       initTimeoutMs: config.acpInitTimeoutMs,
       requireMidRunPin: config.requireMidRunPin,
       keepAliveMs: config.keepAliveMs,
       ...(securityMode === 'read-only' ? { sessionMode: 'plan' } : {}),
+      ...(readOnlyPermissionGate ? { deferReadOnlyExecuteStub: true } : {}),
     }
   }
 
@@ -389,7 +394,7 @@ export class OpenCodeDriver implements AgentDriver {
       // from the project/global opencode.json.
       return await this.acpDriver.startRun(
         input,
-        this.acpConfig(config, input.securityMode),
+        this.acpConfig(config, input.securityMode, selection.major),
         emit,
       )
     }
