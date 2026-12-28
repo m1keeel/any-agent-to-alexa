@@ -435,7 +435,16 @@ function validateGrep(args: readonly string[], workspaceCwd?: string): boolean {
       if (GREP_FORBIDDEN_FLAGS.has(flag)) {
         return false
       }
-      if (GREP_NO_VALUE_LONG_FLAGS.has(arg) || flag === '--color') {
+      if (flag === '--color') {
+        if (
+          equalsIndex > 0 &&
+          !isSafeArgument(arg.slice(equalsIndex + 1), workspaceCwd)
+        ) {
+          return false
+        }
+        continue
+      }
+      if (GREP_NO_VALUE_LONG_FLAGS.has(arg)) {
         if (flag === '--files' && equalsIndex < 0) {
           filesMode = true
         }

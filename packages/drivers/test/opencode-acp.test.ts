@@ -482,6 +482,59 @@ describe('OpenCode 2.x over ACP', () => {
     }
   })
 
+  it.each(['read-only', 'auto'] as const)(
+    'clamps top-level permissions in read-only mode but preserves them in auto (%s)',
+    async (securityMode) => {
+      const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-env-'))
+      try {
+        const envLogPath = join(dir, 'env.log')
+        const userConfig = JSON.stringify({
+          permissions: {
+            shell: 'allow',
+            edit: 'allow',
+            read: 'allow',
+          },
+        })
+        const { events } = await collect(
+          'hello',
+          { securityMode },
+          {
+            env: {
+              OPENCODE_ACP_MOCK_ENV_LOG: envLogPath,
+              OPENCODE_CONFIG_CONTENT: userConfig,
+            },
+          },
+        )
+        await waitFor(() => events.some(settled))
+        expect(events.some((event) => event.type === 'error')).toBe(false)
+
+        const entries = readFileSync(envLogPath, 'utf8')
+          .split('\n')
+          .filter((line) => line.trim() !== '')
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+        const envEntry = entries.find((entry) => entry['event'] === 'env')
+        if (securityMode === 'read-only') {
+          const merged = JSON.parse(
+            envEntry?.['OPENCODE_CONFIG_CONTENT'] as string,
+          ) as Record<string, unknown>
+          expect(merged['permissions']).toMatchObject({
+            shell: 'ask',
+            edit: 'deny',
+            read: 'allow',
+          })
+          expect(merged['permission']).toMatchObject({
+            shell: 'ask',
+            edit: 'deny',
+          })
+        } else {
+          expect(envEntry?.['OPENCODE_CONFIG_CONTENT']).toBe(userConfig)
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('replaces malformed user OPENCODE_CONFIG_CONTENT with read-only rules in read-only mode', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-env-'))
     try {

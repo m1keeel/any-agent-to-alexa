@@ -130,6 +130,9 @@ function mergeReadOnlyOpenCodeConfig(raw: string | undefined): string {
     }
   }
   base['permission'] = applyReadOnlyOpenCodePermission(base['permission'])
+  if (base['permissions'] !== undefined) {
+    base['permissions'] = applyReadOnlyOpenCodePermission(base['permissions'])
+  }
   const agent = base['agent']
   if (isPlainRecord(agent)) {
     const plan = agent['plan']
