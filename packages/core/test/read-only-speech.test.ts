@@ -183,11 +183,11 @@ describe('read-only denial speech', () => {
     })
 
     const expected =
-      'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.'
+      'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: cambia al proyecto dev, para trabajar con permisos de escritura.'
     expect(result.outcome).toBe('error')
     expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
     expect(result.speechText).toBe(expected)
-    expect(result.speechText).toContain('usa el proyecto dev')
+    expect(result.speechText).toContain('cambia al proyecto dev')
     expect(result.speechText).not.toContain('/srv/lab')
     expect(result.speechText).not.toContain('/srv/dev')
 
@@ -214,9 +214,9 @@ describe('read-only denial speech', () => {
     })
 
     expect(result.speechText).toBe(
-      'The agent tried to modify files in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+      'The agent tried to modify files in Lab, which is read-only. Say: switch to project dev, to work with write permissions.',
     )
-    expect(result.speechText).toContain('use project dev')
+    expect(result.speechText).toContain('switch to project dev')
   })
 
   it('speaks only the workspace notice when no writable alternative exists', async () => {
@@ -236,7 +236,7 @@ describe('read-only denial speech', () => {
     expect(result.speechText).toBe(
       'El agente intentó modificar archivos en Lab, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.',
     )
-    expect(result.speechText).not.toContain('usa el proyecto')
+    expect(result.speechText).not.toContain('cambia al proyecto')
   })
 
   it('ranks confirm-write above auto when both alternatives exist', async () => {
@@ -256,8 +256,8 @@ describe('read-only denial speech', () => {
       query: 'write a file',
     })
 
-    expect(result.speechText).toContain('usa el proyecto dev,')
-    expect(result.speechText).not.toContain('usa el proyecto auto,')
+    expect(result.speechText).toContain('cambia al proyecto dev,')
+    expect(result.speechText).not.toContain('cambia al proyecto auto,')
   })
 
   it('never suggests the current workspace or read-only alternatives', async () => {
@@ -277,7 +277,7 @@ describe('read-only denial speech', () => {
     expect(result.speechText).toBe(
       'The agent tried to modify files in Lab, which is read-only. Change the security mode of this project or use another project with write permissions.',
     )
-    expect(result.speechText).not.toContain('use project')
+    expect(result.speechText).not.toContain('switch to project')
     expect(result.speechText).not.toContain('Docs')
   })
 
@@ -300,7 +300,7 @@ describe('read-only denial speech', () => {
     expect(result.speechText).not.toContain('/private/workspaces')
     expect(result.speechText).not.toContain('lab-dir')
     expect(result.speechText).not.toContain('dev-dir')
-    expect(result.speechText).toContain('use project dev')
+    expect(result.speechText).toContain('switch to project dev')
   })
 
   it('keeps the generic denial when the job has no workspace context', async () => {
@@ -326,7 +326,7 @@ describe('read-only denial speech', () => {
 
     const status = await manager.getStatus('u1', 'es-ES', job.id)
     expect(status.speechText).toBe(GENERIC_ES)
-    expect(status.speechText).not.toContain('usa el proyecto')
+    expect(status.speechText).not.toContain('cambia al proyecto')
 
     const result = await manager.getResult('u1', 'es-ES', job.id)
     expect(result.speechText).toBe(GENERIC_ES)
@@ -353,8 +353,8 @@ describe('read-only denial speech', () => {
       query: 'write a file',
     })
 
-    expect(result.speechText).toContain('usa el proyecto deploy,')
-    expect(result.speechText).not.toContain('usa el proyecto prod,')
+    expect(result.speechText).toContain('cambia al proyecto deploy,')
+    expect(result.speechText).not.toContain('cambia al proyecto prod,')
   })
 
   it('falls back to the display name when the suggestion has no alias', async () => {
@@ -373,7 +373,7 @@ describe('read-only denial speech', () => {
       query: 'write a file',
     })
 
-    expect(result.speechText).toContain('use project Alt Workspace,')
+    expect(result.speechText).toContain('switch to project Alt Workspace,')
   })
 
   it('returns the same workspace-aware speech from ask, getStatus and getResult', async () => {
@@ -400,7 +400,7 @@ describe('read-only denial speech', () => {
     const status = await manager.getStatus('u1', 'es-ES', ask.jobId)
     const result = await manager.getResult('u1', 'es-ES', ask.jobId)
 
-    expect(ask.speechText).toContain('usa el proyecto dev')
+    expect(ask.speechText).toContain('cambia al proyecto dev')
     expect(status.speechText).toBe(ask.speechText)
     expect(result.speechText).toBe(ask.speechText)
   })
@@ -425,7 +425,7 @@ describe('read-only denial speech', () => {
     expect(result.errorCode).toBe('JOB_TIMEOUT')
     expect(result.speechText).toBe('La tarea tardó demasiado y la he detenido.')
     expect(result.speechText).not.toContain('Lab')
-    expect(result.speechText).not.toContain('usa el proyecto')
+    expect(result.speechText).not.toContain('cambia al proyecto')
 
     const status = await manager.getStatus('u1', 'es-ES', result.jobId)
     expect(status.speechText).toBe(result.speechText)
@@ -448,7 +448,7 @@ describe('read-only denial speech', () => {
 
     const es = await manager.getStatus('u1', 'es-ES', job.id)
     expect(es.speechText).toBe(
-      'El agente intentó ejecutar un comando en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+      'El agente intentó ejecutar un comando en Lab, que está en solo lectura. Di: cambia al proyecto dev, para trabajar con permisos de escritura.',
     )
     expect(es.speechText).not.toContain('/private')
     expect(es.speechText).not.toContain('script.sh')
@@ -457,7 +457,7 @@ describe('read-only denial speech', () => {
 
     const en = await manager.getStatus('u1', 'en-US', job.id)
     expect(en.speechText).toBe(
-      'The agent tried to run a command in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+      'The agent tried to run a command in Lab, which is read-only. Say: switch to project dev, to work with write permissions.',
     )
   })
 
@@ -517,11 +517,11 @@ describe('read-only denial speech', () => {
 
     const es = await manager.getStatus('u1', 'es-ES', job.id)
     expect(es.speechText).toBe(
-      'El agente intentó realizar una acción de escritura en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+      'El agente intentó realizar una acción de escritura en Lab, que está en solo lectura. Di: cambia al proyecto dev, para trabajar con permisos de escritura.',
     )
     const en = await manager.getStatus('u1', 'en-US', job.id)
     expect(en.speechText).toBe(
-      'The agent tried to perform a write action in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+      'The agent tried to perform a write action in Lab, which is read-only. Say: switch to project dev, to work with write permissions.',
     )
   })
 
@@ -596,14 +596,14 @@ describe('read-only denial speech', () => {
 
       const en = await manager.getStatus('u1', 'en-US', job.id)
       expect(en.speechText).toBe(
-        'The agent tried to modify files in Lab, which is read-only. Say: use project dev, to work with write permissions.',
+        'The agent tried to modify files in Lab, which is read-only. Say: switch to project dev, to work with write permissions.',
       )
       expect(en.speechText).not.toContain('run a command')
       expect(en.speechText).not.toContain(leaked)
 
       const es = await manager.getStatus('u1', 'es-ES', job.id)
       expect(es.speechText).toBe(
-        'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: usa el proyecto dev, para trabajar con permisos de escritura.',
+        'El agente intentó modificar archivos en Lab, que está en solo lectura. Di: cambia al proyecto dev, para trabajar con permisos de escritura.',
       )
       expect(es.speechText).not.toContain('ejecutar un comando')
     }

@@ -358,8 +358,14 @@ describe('AlexacliOutboundProvider', () => {
     expect(message).not.toContain('alexacli auth')
   })
 
-  it('classifies connection refused and i/o timeout as network errors', async () => {
-    for (const scenario of ['network-refused', 'network-timeout']) {
+  it('classifies connection refused, timeouts and DNS/network variants as network errors', async () => {
+    for (const scenario of [
+      'network-refused',
+      'network-timeout',
+      'network-deadline',
+      'network-read-tcp',
+      'network-misbehaving',
+    ]) {
       const { provider } = setup(scenario, 2000, networkFixture)
       let caught: unknown
       try {
@@ -371,8 +377,22 @@ describe('AlexacliOutboundProvider', () => {
         code: 'ALEXACLI_FAILED',
         message: expect.stringContaining('alexacli network/DNS error:'),
       })
+      expect((caught as Error).message).not.toContain(
+        'alexacli authentication expired',
+      )
     }
   })
+
+  it.each(['network-deadline', 'network-read-tcp', 'network-misbehaving'])(
+    'reports %s from healthcheck without suggesting auth',
+    async (scenario) => {
+      const { provider } = setup(scenario, 2000, networkFixture)
+      const result = await provider.healthcheck()
+      expect(result.ok).toBe(false)
+      expect(result.detail).toContain('alexacli network/DNS error:')
+      expect(result.detail).not.toContain('alexacli authentication expired')
+    },
+  )
 
   it('keeps genuine auth errors as ALEXACLI_AUTH_EXPIRED', async () => {
     const { provider } = setup('devices-auth-expired')
@@ -400,6 +420,9 @@ describe('looksLikeNetworkFailure', () => {
     'no route to host',
     'i/o timeout',
     'tls handshake timeout',
+    'context deadline exceeded',
+    'read tcp 10.0.0.1:443: connection reset',
+    'server misbehaving',
     'ECONNREFUSED',
     'ENOTFOUND',
     'ETIMEDOUT',

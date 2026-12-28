@@ -27,5 +27,23 @@ if (scenario === 'network-refused') {
 if (scenario === 'network-timeout') {
   exitWith(1, 'Error: read tcp: i/o timeout\n')
 }
+if (scenario === 'network-deadline') {
+  exitWith(
+    1,
+    'Error: authentication token request failed: context deadline exceeded\n',
+  )
+}
+if (scenario === 'network-read-tcp') {
+  exitWith(
+    1,
+    'Error: authentication token refresh failed: read tcp 10.0.0.1:443: connection reset\n',
+  )
+}
+if (scenario === 'network-misbehaving') {
+  exitWith(
+    1,
+    'Error: authentication token exchange failed: server misbehaving\n',
+  )
+}
 process.stdout.write('ok\n')
 process.exit(0)

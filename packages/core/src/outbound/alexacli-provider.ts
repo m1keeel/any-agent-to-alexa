@@ -84,7 +84,7 @@ export function sanitizeTextForAlexacli(text: string): string {
 }
 
 const NETWORK_FAILURE_PATTERN =
-  /no such host|dial tcp|connection refused|network is unreachable|host is unreachable|no route to host|i\/o timeout|tls handshake timeout|econnrefused|enotfound|etimedout|eai_again|econnreset/i
+  /no such host|dial tcp|read tcp|context deadline exceeded|server misbehaving|connection refused|network is unreachable|host is unreachable|no route to host|i\/o timeout|tls handshake timeout|econnrefused|enotfound|etimedout|eai_again|econnreset/i
 
 export function looksLikeNetworkFailure(value: string): boolean {
   return NETWORK_FAILURE_PATTERN.test(value)

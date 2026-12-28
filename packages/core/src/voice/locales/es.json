@@ -50,9 +50,9 @@
     "readOnlyWriteDeniedWorkspace": "El agente intentó realizar una acción de escritura en {workspace}, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.",
     "readOnlyWriteDeniedCommandWorkspace": "El agente intentó ejecutar un comando en {workspace}, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.",
     "readOnlyWriteDeniedFileWorkspace": "El agente intentó modificar archivos en {workspace}, que está en solo lectura. Cambia el modo de seguridad de este proyecto o usa otro proyecto con escritura.",
-    "readOnlyWriteDeniedSuggestWorkspace": "El agente intentó realizar una acción de escritura en {workspace}, que está en solo lectura. Di: usa el proyecto {suggestion}, para trabajar con permisos de escritura.",
-    "readOnlyWriteDeniedCommandSuggestWorkspace": "El agente intentó ejecutar un comando en {workspace}, que está en solo lectura. Di: usa el proyecto {suggestion}, para trabajar con permisos de escritura.",
-    "readOnlyWriteDeniedFileSuggestWorkspace": "El agente intentó modificar archivos en {workspace}, que está en solo lectura. Di: usa el proyecto {suggestion}, para trabajar con permisos de escritura.",
+    "readOnlyWriteDeniedSuggestWorkspace": "El agente intentó realizar una acción de escritura en {workspace}, que está en solo lectura. Di: cambia al proyecto {suggestion}, para trabajar con permisos de escritura.",
+    "readOnlyWriteDeniedCommandSuggestWorkspace": "El agente intentó ejecutar un comando en {workspace}, que está en solo lectura. Di: cambia al proyecto {suggestion}, para trabajar con permisos de escritura.",
+    "readOnlyWriteDeniedFileSuggestWorkspace": "El agente intentó modificar archivos en {workspace}, que está en solo lectura. Di: cambia al proyecto {suggestion}, para trabajar con permisos de escritura.",
     "statusNeedsApproval": "{agent} está esperando tu confirmación con PIN verbal. Di: confirmo con pin, seguido de tu código.",
     "progressiveWorking": "Consultando a {agent}, un momento.",
     "progressTerminal": "{agent} está ejecutando un comando en la terminal",
@@ -101,7 +101,8 @@
     "linkLabel": "un enlace",
     "versionPrefix": "versión",
     "versionSeparator": "punto",
-    "normalizeVersionNumbers": true
+    "normalizeVersionNumbers": true,
+    "readOnlyGuidance": "Este espacio de trabajo es de solo lectura. Usa las herramientas nativas para leer, listar o buscar archivos en lugar de comandos de shell, y no modifiques archivos."
   },
   "dialog": {
     "welcome": "Hola, soy tu puente de agentes. Puedes decir: dile a Claude que revise los tests, o pregunta cuál es el estado.",
@@ -133,7 +134,29 @@
     "newAgentSessionStarted": "Listo, sesión nueva con {agent}. Te escucho.",
     "existingAgentSessionKept": "Perfecto, seguimos con la sesión anterior de {agent}. Te escucho.",
     "stopWaiting": "Vale, dejo la tarea en segundo plano. Pregúntame cuando quieras.",
-    "followupDeclined": "De acuerdo. Dime si necesitas algo más, o di salir para cerrar."
+    "followupDeclined": "De acuerdo. Dime si necesitas algo más, o di salir para cerrar.",
+    "chooseAgentPrompt": "¿A qué agente quieres cambiar? {options}. Dime el nombre o el número.",
+    "chooseWorkspacePrompt": "¿A qué proyecto quieres cambiar? {options}. Dime el nombre o el número.",
+    "chooseAgentNotFoundPrompt": "No reconocí ese agente. Tienes disponibles: {options}. Dime el nombre o el número.",
+    "chooseWorkspaceNotFoundPrompt": "No reconocí ese proyecto. Tienes disponibles: {options}. Dime el nombre o el número.",
+    "chooseContextKindPrompt": "¿Querías cambiar de agente o de proyecto? Di cambia de agente o cambia de proyecto.",
+    "chooseSingleAgentConfirm": "¿Quieres cambiar al agente {target}?",
+    "chooseSingleWorkspaceConfirm": "¿Quieres cambiar al proyecto {target}?",
+    "chooseAlreadyOnlyAgent": "{target} es tu único agente habilitado.",
+    "chooseAlreadyOnlyWorkspace": "{target} es tu único proyecto configurado.",
+    "chooseNoAgents": "No hay ningún agente habilitado en la configuración.",
+    "chooseNoWorkspaces": "Todavía no hay proyectos configurados.",
+    "chooseReprompt": "Dime el nombre o el número: {options}. O di no para cancelar.",
+    "chooseInvalidOption": "No reconocí esa opción. {options}. Dime el nombre o el número.",
+    "confirmActionSwitchAgent": "¿Quisiste cambiar al agente {target}? Di sí o no.",
+    "confirmActionSwitchWorkspace": "¿Quisiste cambiar al proyecto {target}? Di sí o no.",
+    "confirmActionSwitchBoth": "¿Quisiste cambiar a {agent} en {workspace}? Di sí o no.",
+    "confirmActionCancelJob": "¿Quieres cancelar la tarea activa? Di sí o no.",
+    "confirmActionNewConversation": "¿Quieres empezar una conversación nueva? Di sí o no.",
+    "confirmActionReprompt": "Solo dime sí o no.",
+    "confirmActionDeclined": "De acuerdo, no hago ese cambio. Te escucho.",
+    "fallbackContextHint": "No te he entendido. Puedes decir: cambia de agente, cambia de proyecto, cómo va, o haz una pregunta empezando por dime o dile a.",
+    "fallbackWaitingHint": "No te he entendido. La tarea sigue en curso. Puedes decir cómo va, sigue esperando, o cancela la tarea."
   },
   "routing": {
     "leadingNoise": ["a", "al", "con", "para", "que", "oye", "ahora"],
@@ -183,6 +206,73 @@
       "y el agente",
       "con el agente",
       "con agente"
+    ],
+    "switchVerbs": [
+      "cambia",
+      "cambia a",
+      "cambia de",
+      "cambia al",
+      "cambiar",
+      "cambiar a",
+      "cambiar de",
+      "cambiar al",
+      "cambio",
+      "cambio a",
+      "cambio al",
+      "usa",
+      "usar",
+      "trabaja en",
+      "trabajar en"
+    ],
+    "commandLeadingWrappers": [
+      "puedes",
+      "podrias",
+      "por favor",
+      "quiero",
+      "necesito",
+      "dime",
+      "ahora",
+      "oye"
+    ],
+    "statusPhrases": [
+      "como va",
+      "como va la tarea",
+      "como va mi tarea",
+      "cual es el estado",
+      "estado",
+      "estado de la tarea",
+      "ya termino",
+      "que paso con la tarea",
+      "sigue esperando",
+      "espera un poco mas",
+      "revisa si ya termino"
+    ],
+    "resultPhrases": [
+      "el resultado",
+      "resultado",
+      "leeme el resultado",
+      "dime el resultado",
+      "cual es el resultado",
+      "que respondio",
+      "que dijo"
+    ],
+    "cancelPhrases": [
+      "cancela",
+      "cancelar",
+      "cancela la tarea",
+      "cancelar la tarea",
+      "deten la tarea",
+      "detener la tarea",
+      "cancela el trabajo"
+    ],
+    "newConversationPhrases": [
+      "nueva conversacion",
+      "empezar una nueva conversacion",
+      "iniciar una nueva conversacion",
+      "empieza de nuevo",
+      "empezar de nuevo",
+      "empecemos otra vez",
+      "borra la conversacion anterior"
     ]
   },
   "invocation": {

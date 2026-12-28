@@ -61,6 +61,40 @@ const ES: SpeechStrings = {
   genericError: 'Lo siento, ha ocurrido un error al procesar la petición.',
   unauthorized: 'No estás autorizado para usar este skill.',
   statusNoJob: 'Todavía no hay ninguna tarea.',
+  chooseAgentPrompt:
+    '¿A qué agente quieres cambiar? {options}. Dime el nombre o el número.',
+  chooseWorkspacePrompt:
+    '¿A qué proyecto quieres cambiar? {options}. Dime el nombre o el número.',
+  chooseAgentNotFoundPrompt:
+    'No reconocí ese agente. Tienes disponibles: {options}. Dime el nombre o el número.',
+  chooseWorkspaceNotFoundPrompt:
+    'No reconocí ese proyecto. Tienes disponibles: {options}. Dime el nombre o el número.',
+  chooseContextKindPrompt:
+    '¿Querías cambiar de agente o de proyecto? Di cambia de agente o cambia de proyecto.',
+  chooseSingleAgentConfirm: '¿Quieres cambiar al agente {target}?',
+  chooseSingleWorkspaceConfirm: '¿Quieres cambiar al proyecto {target}?',
+  chooseAlreadyOnlyAgent: '{target} es tu único agente habilitado.',
+  chooseAlreadyOnlyWorkspace: '{target} es tu único proyecto configurado.',
+  chooseNoAgents: 'No hay ningún agente habilitado en la configuración.',
+  chooseNoWorkspaces: 'Todavía no hay proyectos configurados.',
+  chooseReprompt:
+    'Dime el nombre o el número: {options}. O di no para cancelar.',
+  chooseInvalidOption:
+    'No reconocí esa opción. {options}. Dime el nombre o el número.',
+  confirmActionSwitchAgent: '¿Quisiste cambiar al agente {target}? Di sí o no.',
+  confirmActionSwitchWorkspace:
+    '¿Quisiste cambiar al proyecto {target}? Di sí o no.',
+  confirmActionSwitchBoth:
+    '¿Quisiste cambiar a {agent} en {workspace}? Di sí o no.',
+  confirmActionCancelJob: '¿Quieres cancelar la tarea activa? Di sí o no.',
+  confirmActionNewConversation:
+    '¿Quieres empezar una conversación nueva? Di sí o no.',
+  confirmActionReprompt: 'Solo dime sí o no.',
+  confirmActionDeclined: 'De acuerdo, no hago ese cambio. Te escucho.',
+  fallbackContextHint:
+    'No te he entendido. Puedes decir: cambia de agente, cambia de proyecto, cómo va, o haz una pregunta empezando por dime o dile a.',
+  fallbackWaitingHint:
+    'No te he entendido. La tarea sigue en curso. Puedes decir cómo va, sigue esperando, o cancela la tarea.',
 }
 
 const EN: SpeechStrings = {
@@ -106,6 +140,41 @@ const EN: SpeechStrings = {
   genericError: 'Sorry, something went wrong while processing the request.',
   unauthorized: 'You are not authorized to use this skill.',
   statusNoJob: 'There is no task yet.',
+  chooseAgentPrompt:
+    'Which agent would you like to switch to? {options}. Say the name or the number.',
+  chooseWorkspacePrompt:
+    'Which project would you like to switch to? {options}. Say the name or the number.',
+  chooseAgentNotFoundPrompt:
+    'I did not recognize that agent. Available agents: {options}. Say the name or the number.',
+  chooseWorkspaceNotFoundPrompt:
+    'I did not recognize that project. Available projects: {options}. Say the name or the number.',
+  chooseContextKindPrompt:
+    'Did you want to switch agents or switch projects? Say switch agent or switch project.',
+  chooseSingleAgentConfirm: 'Do you want to switch to {target}?',
+  chooseSingleWorkspaceConfirm: 'Do you want to switch to project {target}?',
+  chooseAlreadyOnlyAgent: '{target} is your only enabled agent.',
+  chooseAlreadyOnlyWorkspace: '{target} is your only configured project.',
+  chooseNoAgents: 'There are no enabled agents configured.',
+  chooseNoWorkspaces: 'There are no projects configured yet.',
+  chooseReprompt: 'Say the name or number: {options}. Or say no to cancel.',
+  chooseInvalidOption:
+    'I did not match that option. {options}. Say the name or the number.',
+  confirmActionSwitchAgent:
+    'Did you mean to switch to {target}? Say yes or no.',
+  confirmActionSwitchWorkspace:
+    'Did you mean to switch to project {target}? Say yes or no.',
+  confirmActionSwitchBoth:
+    'Did you mean to switch to {agent} in {workspace}? Say yes or no.',
+  confirmActionCancelJob:
+    'Do you want to cancel the active task? Say yes or no.',
+  confirmActionNewConversation:
+    'Do you want to start a new conversation? Say yes or no.',
+  confirmActionReprompt: 'Just say yes or no.',
+  confirmActionDeclined: 'Okay, I will not do that. Go ahead.',
+  fallbackContextHint:
+    'I did not understand. You can say: switch agent, switch project, how is it going, or ask a question starting with tell me or ask.',
+  fallbackWaitingHint:
+    'I did not understand. The task is still running. You can say how is it going, keep waiting, or cancel the task.',
 }
 
 const CASES: Array<[locale: string, expected: SpeechStrings]> = [
