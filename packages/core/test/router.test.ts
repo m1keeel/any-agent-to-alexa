@@ -5,6 +5,7 @@ import {
   damerauLevenshtein,
   matchSpokenEntity,
   normalizeSpokenTerm,
+  splitAtFuzzySeparator,
 } from '../src/index.js'
 import { makeConfig } from './helpers.js'
 
@@ -555,6 +556,65 @@ describe('AgentWorkspaceResolver targetHint', () => {
         targetHint: 'proyecto pin y a la gente agy',
       }),
     ).toEqual({ ok: true, agentId: 'antigravity', workspaceId: 'pin' })
+    store.close()
+  })
+
+  it('does not split hyphenated exact entity names across short separators', () => {
+    const config = makeConfig((input) => {
+      input['agents'] = {
+        work: {
+          driver: 'generic-cli',
+          displayName: 'Work',
+          aliases: ['work'],
+          enabled: true,
+          driverConfig: {},
+        },
+      }
+      input['workspaces'] = {
+        progress: {
+          path: '/tmp/progress',
+          displayName: 'Progress',
+          aliases: ['progress'],
+          defaultAgentId: 'work',
+          securityModeOverrides: {},
+        },
+        'work-in-progress': {
+          path: '/tmp/wip',
+          displayName: 'Work In Progress',
+          aliases: ['work-in-progress', 'work in progress'],
+          defaultAgentId: 'work',
+          securityModeOverrides: {},
+        },
+      }
+    })
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+
+    expect(splitAtFuzzySeparator('work-in-progress', ['in'])).toBeNull()
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'en-US',
+        targetHint: 'work-in-progress',
+      }),
+    ).toEqual({
+      ok: true,
+      agentId: 'work',
+      workspaceId: 'work-in-progress',
+      usedWorkspaceDefaultAgent: true,
+    })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'en-US',
+        targetHint: 'work in progress',
+      }),
+    ).toEqual({
+      ok: true,
+      agentId: 'work',
+      workspaceId: 'work-in-progress',
+      usedWorkspaceDefaultAgent: true,
+    })
     store.close()
   })
 

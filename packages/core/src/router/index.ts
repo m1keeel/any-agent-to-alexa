@@ -413,6 +413,19 @@ export class AgentWorkspaceResolver {
     const agentEntities = this.enabledAgentEntities()
     const workspaceEntities = this.workspaceEntities()
     const protectedEntities = [...agentEntities, ...workspaceEntities]
+    const agentExact = isExactOrCompactEntityMatch(agentEntities, cleaned)
+    const workspaceExact = isExactOrCompactEntityMatch(
+      workspaceEntities,
+      cleaned,
+    )
+    if (agentExact || workspaceExact) {
+      if (agentExact && workspaceExact) {
+        return { ok: false, errorCode: 'AMBIGUOUS_MATCH', hintKind: 'any' }
+      }
+      return agentExact
+        ? { ok: true, agentHint: cleaned }
+        : { ok: true, workspaceHint: cleaned }
+    }
     let compoundFailure: TargetResolution | null = null
     let exactSeparatorMatched = false
 
@@ -465,6 +478,7 @@ export class AgentWorkspaceResolver {
       const compoundSplit = splitAtFuzzySeparator(
         cleaned,
         routing.compoundSeparators,
+        protectedEntities,
       )
       if (compoundSplit !== null) {
         const outcome = this.matchCompoundParts(
@@ -487,6 +501,7 @@ export class AgentWorkspaceResolver {
       const reverseSplit = splitAtFuzzySeparator(
         cleaned,
         routing.reverseCompoundSeparators,
+        protectedEntities,
       )
       if (reverseSplit !== null) {
         const outcome = this.matchCompoundParts(
@@ -562,20 +577,6 @@ export class AgentWorkspaceResolver {
 
     // Unqualified target: prefer a positive exact hit on one side over fuzzy
     // matches on both agents and workspaces.
-    const agentExact = isExactOrCompactEntityMatch(agentEntities, cleaned)
-    const workspaceExact = isExactOrCompactEntityMatch(
-      workspaceEntities,
-      cleaned,
-    )
-    if (agentExact || workspaceExact) {
-      if (agentExact && workspaceExact) {
-        return { ok: false, errorCode: 'AMBIGUOUS_MATCH', hintKind: 'any' }
-      }
-      return agentExact
-        ? { ok: true, agentHint: cleaned }
-        : { ok: true, workspaceHint: cleaned }
-    }
-
     const agentMatch = matchSpokenEntity(agentEntities, cleaned)
     const workspaceMatch = matchSpokenEntity(workspaceEntities, cleaned)
     if (agentMatch.ok && !workspaceMatch.ok) {

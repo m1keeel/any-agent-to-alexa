@@ -257,6 +257,85 @@ describe('classifyRescuedCommand', () => {
     expect(classify('switch to nonexistent', 'en-US', resolver)).toBeNull()
   })
 
+  it('uses resolution hintKind when a compound switch target fails', () => {
+    const { resolver } = setup()
+
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'agente claude y al proyecto inexistente',
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'WORKSPACE_NOT_FOUND',
+      hintKind: 'workspace',
+    })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'proyecto backend y al agente inexistente',
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'agent',
+    })
+
+    expect(
+      classify(
+        'cambia al agente claude y al proyecto inexistente',
+        'es-ES',
+        resolver,
+      ),
+    ).toEqual({
+      kind: 'switch_target',
+      targetKind: 'workspace',
+      targetHint: 'agente claude y al proyecto inexistente',
+    })
+    expect(
+      classify(
+        'cambia al proyecto backend y al agente inexistente',
+        'es-ES',
+        resolver,
+      ),
+    ).toEqual({
+      kind: 'switch_target',
+      targetKind: 'agent',
+      targetHint: 'proyecto backend y al agente inexistente',
+    })
+  })
+
+  it('falls back to the leading switch keyword when hintKind is unavailable', () => {
+    const { resolver } = setup()
+    const withoutHintKind = {
+      enabledAgentEntities: () => resolver.enabledAgentEntities(),
+      workspaceEntities: () => resolver.workspaceEntities(),
+      resolve: (input: Parameters<AgentWorkspaceResolver['resolve']>[0]) => {
+        const result = resolver.resolve(input)
+        if (!result.ok && input.targetHint !== undefined) {
+          return { ok: false as const, errorCode: result.errorCode }
+        }
+        return result
+      },
+    }
+
+    expect(
+      classifyRescuedCommand({
+        query: 'cambia al agente claude y al proyecto inexistente',
+        locale: 'es-ES',
+        userId: 'u1',
+        resolver: withoutHintKind,
+        hasActiveJob: false,
+      }),
+    ).toEqual({
+      kind: 'switch_target',
+      targetKind: 'agent',
+      targetHint: 'agente claude y al proyecto inexistente',
+    })
+  })
+
   it('never intercepts normal coding prompts or PIN utterances', () => {
     const { resolver } = setup()
 

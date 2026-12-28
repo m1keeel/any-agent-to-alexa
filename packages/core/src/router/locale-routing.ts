@@ -315,6 +315,16 @@ export interface FuzzySeparatorSplit {
   right: string
 }
 
+function separatorTokens(
+  input: string,
+): Array<{ normalized: string; start: number; end: number }> {
+  return [...input.matchAll(/\S+/gu)].map((match) => ({
+    normalized: normalizeSpokenTerm(match[0]).replace(/\s+/g, ''),
+    start: match.index,
+    end: match.index + match[0].length,
+  }))
+}
+
 /**
  * Splits a target hint around a compound separator once exact matching failed,
  * tolerating conservative ASR noise in multi-character separator words.
@@ -322,8 +332,15 @@ export interface FuzzySeparatorSplit {
 export function splitAtFuzzySeparator(
   input: string,
   separators: readonly string[],
+  protectedEntities: readonly MatchableEntity[] = [],
 ): FuzzySeparatorSplit | null {
-  const tokens = spokenTokens(input)
+  if (
+    protectedEntities.length > 0 &&
+    isProtectedEntityInput(normalizeSpokenTerm(input), protectedEntities)
+  ) {
+    return null
+  }
+  const tokens = separatorTokens(input)
   if (tokens.length < 2) {
     return null
   }

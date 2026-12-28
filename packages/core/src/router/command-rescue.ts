@@ -252,11 +252,12 @@ export function classifyRescuedCommand(
     return {
       kind: 'switch_target',
       targetKind:
-        agentKeywordPrefix && !workspaceKeywordPrefix
+        resolution.hintKind ??
+        (agentKeywordPrefix && !workspaceKeywordPrefix
           ? 'agent'
           : workspaceKeywordPrefix && !agentKeywordPrefix
             ? 'workspace'
-            : 'any',
+            : 'any'),
       targetHint: remainder,
     }
   }

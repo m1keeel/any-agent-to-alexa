@@ -100,6 +100,30 @@ interface SlotResolution {
   name?: string
 }
 
+interface SlotResolutionCandidate {
+  authority?: string
+  id?: string
+  name?: string
+}
+
+const DYNAMIC_AUTHORITY_PREFIX = 'amzn1.er-authority.echo-sdk.dynamic'
+
+function isDynamicResolutionAuthority(authority: string | undefined): boolean {
+  return (
+    typeof authority === 'string' &&
+    (authority === DYNAMIC_AUTHORITY_PREFIX ||
+      authority.startsWith(`${DYNAMIC_AUTHORITY_PREFIX}.`))
+  )
+}
+
+function slotResolutionScore(candidate: SlotResolutionCandidate): number {
+  return (
+    (isDynamicResolutionAuthority(candidate.authority) ? 4 : 0) +
+    (candidate.id !== undefined ? 2 : 0) +
+    (candidate.name !== undefined ? 1 : 0)
+  )
+}
+
 function slotResolution(input: HandlerInput, name: string): SlotResolution {
   const request = input.requestEnvelope.request
   if (request.type !== 'IntentRequest') {
@@ -109,6 +133,7 @@ function slotResolution(input: HandlerInput, name: string): SlotResolution {
     | {
         resolutions?: {
           resolutionsPerAuthority?: Array<{
+            authority?: string
             status?: { code?: string }
             values?: Array<{
               value?: { id?: string; name?: string }
@@ -118,6 +143,7 @@ function slotResolution(input: HandlerInput, name: string): SlotResolution {
       }
     | undefined
   const authorities = slot?.resolutions?.resolutionsPerAuthority ?? []
+  const candidates: SlotResolutionCandidate[] = []
   for (const authority of authorities) {
     if (
       authority.status?.code !== undefined &&
@@ -125,23 +151,47 @@ function slotResolution(input: HandlerInput, name: string): SlotResolution {
     ) {
       continue
     }
-    const value = authority.values?.[0]?.value
-    const id =
-      typeof value?.id === 'string' && value.id.trim() !== ''
-        ? value.id.trim()
-        : undefined
-    const resolvedName =
-      typeof value?.name === 'string' && value.name.trim() !== ''
-        ? value.name.trim()
-        : undefined
-    if (id !== undefined || resolvedName !== undefined) {
-      return {
-        ...(id !== undefined ? { id } : {}),
-        ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+    for (const entry of authority.values ?? []) {
+      const value = entry.value
+      const id =
+        typeof value?.id === 'string' && value.id.trim() !== ''
+          ? value.id.trim()
+          : undefined
+      const resolvedName =
+        typeof value?.name === 'string' && value.name.trim() !== ''
+          ? value.name.trim()
+          : undefined
+      if (id !== undefined || resolvedName !== undefined) {
+        candidates.push({
+          ...(typeof authority.authority === 'string'
+            ? { authority: authority.authority }
+            : {}),
+          ...(id !== undefined ? { id } : {}),
+          ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+        })
       }
     }
   }
-  return {}
+  if (candidates.length === 0) {
+    return {}
+  }
+  let best = candidates[0]!
+  let bestScore = slotResolutionScore(best)
+  for (const candidate of candidates.slice(1)) {
+    const score = slotResolutionScore(candidate)
+    if (score > bestScore) {
+      best = candidate
+      bestScore = score
+    }
+  }
+  const fallbackName = candidates.find(
+    (candidate) => candidate.name !== undefined,
+  )?.name
+  const resolvedName = best.name ?? fallbackName
+  return {
+    ...(best.id !== undefined ? { id: best.id } : {}),
+    ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+  }
 }
 
 function localeOf(input: HandlerInput, fallback: string): string {
@@ -542,6 +592,13 @@ function selectTargetOption(
       )
       if (option !== undefined) {
         return option
+      }
+      if (action.kind === 'any' || action.kind === parsed.kind) {
+        return {
+          kind: parsed.kind,
+          id: parsed.id,
+          displayName: targetEntity ?? parsed.id,
+        }
       }
     }
     const normalized = normalizeOptionText(targetEntity)
@@ -1560,6 +1617,19 @@ export function createSkillHandlers(
       const strings = stringsForLocale(locale)
       const userId = userIdOf(input)
       const action = pendingActionOf(input)
+      const status = await gateway.getStatus(userId, locale)
+      if (status.found && status.status === 'needs_approval') {
+        if (action !== undefined) {
+          setPendingAction(input, action)
+        }
+        return respond(
+          input,
+          message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+          strings.confirmPinReprompt,
+        )
+      }
       if (action?.type === 'select_target') {
         const options = formatOptionList(action.options)
         const speech = dialogMessage(locale, 'chooseReprompt', { options })
@@ -1574,16 +1644,6 @@ export function createSkillHandlers(
         const speech = dialogMessage(locale, 'confirmActionReprompt')
         setPendingAction(input, action)
         return respond(input, speech, speech)
-      }
-      const status = await gateway.getStatus(userId, locale)
-      if (status.found && status.status === 'needs_approval') {
-        return respond(
-          input,
-          message(locale, 'statusNeedsApproval', {
-            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
-          }),
-          strings.confirmPinReprompt,
-        )
       }
       if (
         status.found &&

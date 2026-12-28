@@ -27,39 +27,59 @@ function loadFixture(locale: string, key: string): Envelope {
   return structuredClone(all[key]!)
 }
 
+interface ResolutionAuthorityInput {
+  authority?: string
+  statusCode?: string
+  values: Array<{ id?: string; name?: string }>
+}
+
 interface SlotInput {
   name: string
   value: string
   resolutionId?: string
   resolutionName?: string
+  authorities?: ResolutionAuthorityInput[]
 }
 
 function slot(input: SlotInput): Record<string, unknown> {
+  const authorities =
+    input.authorities ??
+    (input.resolutionId !== undefined || input.resolutionName !== undefined
+      ? [
+          {
+            authority: 'amzn1.er-authority.echo-sdk.test',
+            values: [
+              {
+                ...(input.resolutionId !== undefined
+                  ? { id: input.resolutionId }
+                  : {}),
+                ...(input.resolutionName !== undefined
+                  ? { name: input.resolutionName }
+                  : {}),
+              },
+            ],
+          },
+        ]
+      : [])
   return {
     name: input.name,
     value: input.value,
     confirmationStatus: 'NONE',
-    ...(input.resolutionId !== undefined || input.resolutionName !== undefined
+    ...(authorities.length > 0
       ? {
           resolutions: {
-            resolutionsPerAuthority: [
-              {
-                authority: 'amzn1.er-authority.echo-sdk.test',
-                status: { code: 'ER_SUCCESS_MATCH' },
-                values: [
-                  {
-                    value: {
-                      ...(input.resolutionId !== undefined
-                        ? { id: input.resolutionId }
-                        : {}),
-                      ...(input.resolutionName !== undefined
-                        ? { name: input.resolutionName }
-                        : {}),
-                    },
-                  },
-                ],
-              },
-            ],
+            resolutionsPerAuthority: authorities.map((authority) => ({
+              ...(authority.authority !== undefined
+                ? { authority: authority.authority }
+                : {}),
+              status: { code: authority.statusCode ?? 'ER_SUCCESS_MATCH' },
+              values: authority.values.map((value) => ({
+                value: {
+                  ...(value.id !== undefined ? { id: value.id } : {}),
+                  ...(value.name !== undefined ? { name: value.name } : {}),
+                },
+              })),
+            })),
           },
         }
       : {}),
@@ -569,6 +589,66 @@ describe('StartSwitchIntent and guided selector', () => {
     })
   })
 
+  it('accepts a published dynamic entity beyond the top five selections', async () => {
+    const agents = [
+      { id: 'claude', displayName: 'Claude Code', aliases: ['claude'] },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `agent-${String(index + 2)}`,
+        displayName: `Agent ${String(index + 2)}`,
+        aliases: [],
+      })),
+    ]
+    const spies = createGateway({
+      listSwitchOptions: async () =>
+        defaultSnapshot({ activeAgentId: 'claude', agents }),
+    })
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: 'en-US' })
+    const startResponse = await skill.invoke(
+      intentEnvelope('en-US', 'StartSwitchIntent', {
+        slots: {
+          contextKind: {
+            name: 'contextKind',
+            value: 'agent',
+            resolutionId: 'agent',
+          },
+        },
+      }),
+    )
+    const pendingAction = attributesOf(startResponse)['pendingAction'] as {
+      type: string
+      options: Array<{ id: string }>
+    }
+    expect(pendingAction.type).toBe('select_target')
+    expect(pendingAction.options.map((option) => option.id)).toEqual([
+      'agent-2',
+      'agent-3',
+      'agent-4',
+      'agent-5',
+      'agent-6',
+    ])
+    const selection = await skill.invoke(
+      intentEnvelope('en-US', 'SelectOptionIntent', {
+        attributes: { pendingAction },
+        slots: {
+          targetEntity: {
+            name: 'targetEntity',
+            value: 'Agent 7',
+            resolutionId: 'agent:agent-7',
+            resolutionName: 'Agent 7',
+          },
+        },
+      }),
+    )
+    expect(spies.switchContext).toHaveBeenCalledWith({
+      userId: 'amzn1.ask.account.test',
+      locale: 'en-US',
+      agentHint: 'agent-7',
+    })
+    expect(attributesOf(selection)['pendingAction']).toEqual({
+      type: 'agent_followup',
+    })
+  })
+
   it('caps options at five and prioritizes non-active alternatives', async () => {
     const agents = [
       { id: 'claude', displayName: 'Claude Code', aliases: ['claude'] },
@@ -898,6 +978,105 @@ describe('SelectOptionIntent', () => {
       type: 'agent_followup',
     })
   })
+
+  it.each(['static-first', 'dynamic-first'] as const)(
+    'prefers the dynamic resolution for an agent alias outside selection mode (%s)',
+    async (order) => {
+      const staticAuthority = {
+        authority: 'amzn1.er-authority.echo-sdk.test.AATA_TARGET_ENTITY',
+        values: [{ name: 'claude' }],
+      }
+      const dynamicAuthority = {
+        authority: 'amzn1.er-authority.echo-sdk.dynamic.AATA_TARGET_ENTITY',
+        values: [{ id: 'agent:my-claude', name: 'Anthropic Assistant' }],
+      }
+      const authorities =
+        order === 'static-first'
+          ? [staticAuthority, dynamicAuthority]
+          : [dynamicAuthority, staticAuthority]
+      const spies = createGateway()
+      const skill = createBridgeSkill(spies.gateway, {
+        defaultLocale: locale,
+      })
+      const response = await skill.invoke(
+        intentEnvelope(locale, 'SelectOptionIntent', {
+          slots: {
+            targetEntity: {
+              name: 'targetEntity',
+              value: 'claude',
+              authorities,
+            },
+          },
+        }),
+      )
+      expect(speechOf(response)).toBe(
+        dialogMessage(locale, 'confirmActionSwitchAgent', {
+          target: 'Anthropic Assistant',
+        }),
+      )
+      expect(attributesOf(response)['pendingAction']).toEqual({
+        type: 'confirm_action',
+        action: 'switch_agent',
+        agentId: 'my-claude',
+      })
+      expect(spies.switchContext).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['static-first', 'dynamic-first'] as const)(
+    'selects an agent alias inside select_target via the dynamic resolution (%s)',
+    async (order) => {
+      const staticAuthority = {
+        authority: 'amzn1.er-authority.echo-sdk.test.AATA_TARGET_ENTITY',
+        values: [{ name: 'claude' }],
+      }
+      const dynamicAuthority = {
+        authority: 'amzn1.er-authority.echo-sdk.dynamic.AATA_TARGET_ENTITY',
+        values: [{ id: 'agent:my-claude', name: 'Anthropic Assistant' }],
+      }
+      const authorities =
+        order === 'static-first'
+          ? [staticAuthority, dynamicAuthority]
+          : [dynamicAuthority, staticAuthority]
+      const spies = createGateway()
+      const skill = createBridgeSkill(spies.gateway, {
+        defaultLocale: locale,
+      })
+      const response = await skill.invoke(
+        intentEnvelope(locale, 'SelectOptionIntent', {
+          attributes: {
+            pendingAction: {
+              type: 'select_target',
+              kind: 'agent',
+              options: [
+                {
+                  kind: 'agent',
+                  id: 'my-claude',
+                  displayName: 'Anthropic Assistant',
+                },
+                { kind: 'agent', id: 'opencode', displayName: 'OpenCode' },
+              ],
+            },
+          },
+          slots: {
+            targetEntity: {
+              name: 'targetEntity',
+              value: 'claude',
+              authorities,
+            },
+          },
+        }),
+      )
+      expect(spies.switchContext).toHaveBeenCalledWith({
+        userId: 'amzn1.ask.account.test',
+        locale,
+        agentHint: 'my-claude',
+      })
+      expect(attributesOf(response)['pendingAction']).toEqual({
+        type: 'agent_followup',
+      })
+    },
+  )
 
   it('falls back with contextual guidance outside selection mode', async () => {
     const spies = createGateway()
@@ -1281,7 +1460,7 @@ describe('Yes/No and FallbackIntent state handling', () => {
     )
     expect(attributesOf(selectResponse)['pendingAction']).toEqual(pendingSelect)
     expect(directivesOf(selectResponse)).toHaveLength(1)
-    expect(spies.getStatus).not.toHaveBeenCalled()
+    expect(spies.getStatus).toHaveBeenCalledTimes(1)
 
     const confirmAction = {
       type: 'confirm_action',
@@ -1316,7 +1495,61 @@ describe('Yes/No and FallbackIntent state handling', () => {
     expect(attributesOf(sessionResponse)['pendingAction']).toEqual(
       confirmSession,
     )
-    expect(spies.getStatus).not.toHaveBeenCalled()
+    expect(spies.getStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('prioritizes needs_approval over pending selection and confirmation prompts', async () => {
+    const spies = createGateway({
+      listSwitchOptions: async () => defaultSnapshot(),
+      getStatus: async () => ({
+        found: true,
+        jobId: 'job-1',
+        status: 'needs_approval',
+        agentDisplayName: 'Claude Code',
+        speechText: 'ignored',
+      }),
+    })
+    const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+    const pendingSelect = {
+      type: 'select_target',
+      kind: 'agent',
+      options: [
+        { kind: 'agent', id: 'claude', displayName: 'Claude Code' },
+        { kind: 'agent', id: 'opencode', displayName: 'OpenCode' },
+      ],
+    }
+    const selectResponse = await skill.invoke(
+      intentEnvelope(locale, 'AMAZON.FallbackIntent', {
+        attributes: { pendingAction: pendingSelect },
+      }),
+    )
+    expect(speechOf(selectResponse)).toBe(
+      message(locale, 'statusNeedsApproval', { agent: 'Claude Code' }),
+    )
+    expect(repromptOf(selectResponse)).toBe(strings.confirmPinReprompt)
+    expect(attributesOf(selectResponse)['pendingAction']).toEqual(pendingSelect)
+    expect(directivesOf(selectResponse)).toEqual([])
+    expect(spies.switchContext).not.toHaveBeenCalled()
+    expect(spies.confirmPin).not.toHaveBeenCalled()
+
+    const pendingConfirm = {
+      type: 'confirm_action',
+      action: 'cancel_job',
+    }
+    const confirmResponse = await skill.invoke(
+      intentEnvelope(locale, 'AMAZON.FallbackIntent', {
+        attributes: { pendingAction: pendingConfirm },
+      }),
+    )
+    expect(speechOf(confirmResponse)).toBe(
+      message(locale, 'statusNeedsApproval', { agent: 'Claude Code' }),
+    )
+    expect(repromptOf(confirmResponse)).toBe(strings.confirmPinReprompt)
+    expect(attributesOf(confirmResponse)['pendingAction']).toEqual(
+      pendingConfirm,
+    )
+    expect(spies.cancel).not.toHaveBeenCalled()
+    expect(spies.confirmPin).not.toHaveBeenCalled()
   })
 
   it('gives state-aware guidance from gateway status', async () => {
