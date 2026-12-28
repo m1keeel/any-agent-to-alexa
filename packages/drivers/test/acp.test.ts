@@ -166,6 +166,42 @@ describe('AcpDriver', () => {
     }
   })
 
+  it.each([
+    ['readonly reuse pending', 'call-pending'],
+    ['readonly reuse pending read update', 'call-pending-read'],
+  ])(
+    'fails closed when a tool call reuses a pending execute toolCallId (%s)',
+    async (query, approvalId) => {
+      const driver = new AcpDriver()
+      try {
+        const events: NormalizedEvent[] = []
+        await driver.startRun(
+          input(query),
+          {
+            command: fixture,
+            initTimeoutMs: 3000,
+            deferReadOnlyExecuteStub: true,
+          },
+          (event) => events.push(event),
+        )
+        await waitFor(() =>
+          events.some((event) => event.type === 'needs_approval'),
+        )
+        expect(events.find((event) => event.type === 'needs_approval')).toEqual(
+          {
+            type: 'needs_approval',
+            approvalId,
+            summary: 'shell',
+          },
+        )
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(events.some(settled)).toBe(false)
+      } finally {
+        await driver.shutdown()
+      }
+    },
+  )
+
   it('does not inherit safeExecute when a new tool_call reuses a toolCallId', async () => {
     const driver = new AcpDriver()
     try {

@@ -226,6 +226,48 @@ lines.on('line', async (line) => {
       return
     }
 
+    if (text.includes('readonly reuse pending read update')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending-read',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-pending-read',
+        status: 'completed',
+        kind: 'read',
+        name: 'read',
+        title: 'read',
+        rawInput: { path: 'README.md' },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly reuse pending')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending',
+        kind: 'read',
+        name: 'read',
+        title: 'read',
+        status: 'pending',
+        rawInput: { path: 'README.md' },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
     if (text.includes('readonly reuse call')) {
       toolUpdate({
         sessionUpdate: 'tool_call',

@@ -1472,13 +1472,29 @@ export class AcpDriver implements AgentDriver {
           'Running tool'
         const effectiveTarget = info.target ?? previous?.target
         const effectiveTargetKind = info.targetKind ?? previous?.targetKind
-        const inheritsToolState = updateType === 'tool_call_update'
-        let safeExecute = inheritsToolState
-          ? (previous?.safeExecute ?? false)
-          : false
-        let awaitingExecuteCommand = inheritsToolState
-          ? (previous?.awaitingExecuteCommand ?? false)
-          : false
+        let safeExecute =
+          updateType === 'tool_call_update'
+            ? (previous?.safeExecute ?? false)
+            : false
+        let awaitingExecuteCommand = previous?.awaitingExecuteCommand ?? false
+
+        if (
+          updateType === 'tool_call' &&
+          previous?.awaitingExecuteCommand === true
+        ) {
+          cleanCompletion = false
+          emitOnce({
+            type: 'needs_approval',
+            approvalId: info.toolCallId ?? 'acp-readonly-violation',
+            summary: sanitizeProgressSummary(
+              previous.summary ?? 'shell',
+              input.cwd,
+            ),
+          })
+          settled = true
+          void conn.terminate()
+          return
+        }
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -1498,7 +1514,9 @@ export class AcpDriver implements AgentDriver {
             ...(effectiveTargetKind !== undefined
               ? { targetKind: effectiveTargetKind }
               : {}),
-            summary: effectiveSummary,
+            summary: awaitingExecuteCommand
+              ? (previous?.summary ?? effectiveSummary)
+              : effectiveSummary,
             emittedCount,
             safeExecute,
             awaitingExecuteCommand,
