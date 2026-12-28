@@ -62,6 +62,8 @@ type JsonRecord = Record<string, unknown>
 const REQUIRED_INTENTS = [
   'AskAgentIntent',
   'SwitchContextIntent',
+  'StartSwitchIntent',
+  'SelectOptionIntent',
   'NewConversationIntent',
   'StatusIntent',
   'ResultIntent',

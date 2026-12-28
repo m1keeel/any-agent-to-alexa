@@ -162,8 +162,8 @@ PIN. `sessions.ttlMs` lazily expires idle sessions at ask time and disposes any
 pooled driver process for that session.
 
 Ephemeral conversational state (`pendingAction`: `confirm_new_session`,
-`waiting_for_job`, or `agent_followup`) lives only in Alexa
-`sessionAttributes`, never in SQLite. Switching agents preserves each agent's
+`waiting_for_job`, `agent_followup`, `select_target`, or `confirm_action`) lives
+only in Alexa `sessionAttributes`, never in SQLite. Switching agents preserves each agent's
 session independently; `SwitchContextIntent` asks whether to start a new session
 when the target already has one and only clears that agent on `Yes`. Switching
 agents never copies or summarizes history between agents.
@@ -437,6 +437,13 @@ instalada"_ or _"check the tests again"_ route to the same agent and its stored
 session without repeating `"dile a <agent>"` / `"ask <agent>"`. Resumed sessions
 send the clean user prompt to the driver without re-injecting the prompt
 instruction, saving tokens and latency.
+
+You can switch context with guided two-step phrases such as _"cambia de agente"_ /
+_"cambia de proyecto"_ (Spanish) or _"switch agent"_ / _"switch project"_
+(English). AATA lists up to five numbered options (for example _"1, Claude; 2,
+OpenCode"_) and accepts either the number (_"option 2"_ / _"opción 2"_) or the
+name. When only one alternative exists, it asks for a yes/no confirmation; an
+unrecognized target also falls back to the numbered list instead of a dead end.
 
 `voice.dialogStyle` selects the launch behavior:
 

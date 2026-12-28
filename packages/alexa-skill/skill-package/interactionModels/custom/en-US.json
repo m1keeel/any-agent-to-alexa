@@ -42,7 +42,45 @@
             "switch to project {target}",
             "use project {target}",
             "use agent {target}",
-            "work on {target}"
+            "work on {target}",
+            "switch to workspace {target}",
+            "work on project {target}"
+          ]
+        },
+        {
+          "name": "StartSwitchIntent",
+          "slots": [
+            {
+              "name": "contextKind",
+              "type": "AATA_CONTEXT_KIND"
+            }
+          ],
+          "samples": [
+            "switch {contextKind}",
+            "change {contextKind}",
+            "switch the {contextKind}",
+            "i want to switch {contextKind}",
+            "what {contextKind} do i have",
+            "list {contextKind}"
+          ]
+        },
+        {
+          "name": "SelectOptionIntent",
+          "slots": [
+            {
+              "name": "optionNumber",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "targetEntity",
+              "type": "AATA_TARGET_ENTITY"
+            }
+          ],
+          "samples": [
+            "{optionNumber}",
+            "option {optionNumber}",
+            "number {optionNumber}",
+            "{targetEntity}"
           ]
         },
         {
@@ -126,7 +164,41 @@
           "samples": []
         }
       ],
-      "types": []
+      "types": [
+        {
+          "name": "AATA_CONTEXT_KIND",
+          "values": [
+            {
+              "id": "agent",
+              "name": {
+                "value": "agent",
+                "synonyms": ["agents", "the agent"]
+              }
+            },
+            {
+              "id": "workspace",
+              "name": {
+                "value": "project",
+                "synonyms": [
+                  "projects",
+                  "workspace",
+                  "workspaces",
+                  "repository",
+                  "repo"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "AATA_TARGET_ENTITY",
+          "values": [
+            { "name": { "value": "claude" } },
+            { "name": { "value": "backend" } },
+            { "name": { "value": "default" } }
+          ]
+        }
+      ]
     }
   }
 }

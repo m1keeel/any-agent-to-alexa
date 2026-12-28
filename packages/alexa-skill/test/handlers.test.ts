@@ -211,6 +211,7 @@ const GATEWAY_KEYS = new Set([
   'status',
   'result',
   'cancel',
+  'fallback',
 ])
 
 describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(

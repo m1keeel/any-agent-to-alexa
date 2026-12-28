@@ -707,7 +707,7 @@ export async function inspectSkillStatus(
       drift.push({
         kind: 'interactionModel',
         locale,
-        message: `Interaction model for ${locale} is missing remotely; run "aata skill deploy" to upload it.`,
+        message: `Interaction model for ${locale} is missing remotely.`,
       })
     }
     if (remoteLanguageModel !== undefined) {
@@ -721,7 +721,7 @@ export async function inspectSkillStatus(
           drift.push({
             kind: 'interactionModel',
             locale,
-            message: `Interaction model for ${locale} is out of sync (${summary}); run "aata skill deploy" to update it.`,
+            message: `Interaction model for ${locale} is out of sync (${summary}).`,
           })
         }
       }
