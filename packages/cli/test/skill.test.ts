@@ -959,6 +959,7 @@ describe('aata skill deploy', () => {
     expect(code).toBe(0)
     expect(parseJson(capture.out)).toMatchObject({
       status: 'planned',
+      changed: false,
       data: {
         action: 'update',
         skillId: 'amzn1.ask.skill.fake',
@@ -1899,6 +1900,60 @@ describe('aata skill status', () => {
     expect(next).toContain(`"aata --config '${configPath}' skill status"`)
     expect(next).toContain(`"aata --config '${configPath}' skill deploy"`)
     expect(next).not.toContain("'aata --config")
+  })
+
+  it('emits clean drift messages and --config-aware next steps for skill status --json', async () => {
+    const dir = testDir()
+    const customDir = join(dir, 'custom')
+    mkdirSync(customDir)
+    const configPath = writeCliConfig(customDir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const publisher = fakePublisher({
+      getInteractionModelInvocationName: async () => undefined,
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillPublisherFactory: () => publisher,
+    })
+    expect(code).toBe(0)
+    const payload = parseJson(capture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+      configPath: string
+      data: {
+        inSync: boolean
+        report: {
+          drift: Array<{ kind: string; locale?: string; message: string }>
+        }
+      }
+      nextSteps: string[]
+    }
+    expect(payload.status).toBe('ready')
+    expect(payload.changed).toBe(false)
+    expect(payload.actions).toEqual([])
+    expect(payload.configPath).toBe(configPath)
+    expect(payload.data.inSync).toBe(false)
+    const drift = payload.data.report.drift.find(
+      (item) => item.kind === 'interactionModel' && item.locale === 'en-US',
+    )
+    expect(drift?.message).toBe(
+      'Interaction model for en-US is missing remotely.',
+    )
+    expect(drift?.message).not.toContain('aata skill deploy')
+    expect(payload.nextSteps[0]).toBe(
+      `Run "aata --config ${configPath} skill deploy" to sync the remote skill with local settings.`,
+    )
+    expect(payload.nextSteps.join('\n')).not.toContain(
+      'run "aata skill deploy"',
+    )
   })
 
   it('requires an applicationId', async () => {

@@ -20,7 +20,7 @@ export type AlexaSslCertificateType = z.infer<
   typeof AlexaSslCertificateTypeSchema
 >
 
-export const AlexaPublishingConfigSchema = z.object({
+export const AlexaPublishingConfigSchema = z.strictObject({
   provider: z.literal('ask-cli').default('ask-cli'),
   binary: z.string().trim().min(1).default('ask'),
   profile: z.string().trim().min(1).default('default'),
@@ -230,7 +230,7 @@ type InvocationNamesShape = Record<
 >
 
 export const InvocationNamesSchema = z
-  .object(
+  .strictObject(
     Object.fromEntries(
       LOCALE_MANIFEST.map((entry) => [
         entry.locale,

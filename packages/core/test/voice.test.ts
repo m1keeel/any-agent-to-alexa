@@ -276,6 +276,14 @@ function placeholderTokens(value: string): string[] {
 }
 
 describe('voice locale catalogs', () => {
+  it('keeps ASR homophones out of the literal locale catalogs', () => {
+    for (const file of LOCALE_FILES) {
+      const raw = readFileSync(new URL(file, LOCALES_DIR), 'utf8')
+      expect(raw.toLowerCase()).not.toContain('la gente')
+      expect(raw.toLowerCase()).not.toContain('woke space')
+    }
+  })
+
   it('registers English and Spanish as built-in locales', () => {
     expect(getRegisteredLocales()).toEqual(expect.arrayContaining(['en', 'es']))
   })

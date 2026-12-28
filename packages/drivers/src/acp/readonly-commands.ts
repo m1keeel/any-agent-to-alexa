@@ -86,7 +86,7 @@ const GREP_FORBIDDEN_FLAGS = new Set([
   '--search-zip',
   '--files-from',
 ])
-const GREP_VALUE_SHORT_FLAGS = new Set(['A', 'B', 'C', 'm', 'g', 't'])
+const GREP_VALUE_SHORT_FLAGS = new Set(['A', 'B', 'C', 'e', 'm', 'g', 't'])
 const GREP_NO_VALUE_SHORT_FLAGS = new Set([
   'n',
   'i',
@@ -101,7 +101,7 @@ const GREP_NO_VALUE_SHORT_FLAGS = new Set([
   'E',
   'v',
 ])
-const GREP_VALUE_LONG_FLAGS = new Set(['--glob', '--type'])
+const GREP_VALUE_LONG_FLAGS = new Set(['--glob', '--regexp', '--type'])
 const GREP_NO_VALUE_LONG_FLAGS = new Set([
   '--files',
   '--hidden',
@@ -329,7 +329,7 @@ function areArgumentsSafe(
 }
 
 function isAllowedLsFlag(arg: string): boolean {
-  if (/^-[a1hlRrStFd]+$/.test(arg)) {
+  if (/^-[aA1hlRrStFd]+$/.test(arg)) {
     return true
   }
   if (
@@ -389,14 +389,33 @@ function validateFind(args: readonly string[]): boolean {
   return true
 }
 
-function validateGrep(args: readonly string[]): boolean {
+function isSafeGrepPattern(rawValue: string): boolean {
+  return rawValue !== '' && !rawValue.includes('\0') && !rawValue.includes('\\')
+}
+
+function validateGrepFlagValue(
+  flag: string,
+  value: string,
+  workspaceCwd?: string,
+): boolean {
+  if (flag === 'e' || flag === '--regexp') {
+    return isSafeGrepPattern(value)
+  }
+  return isSafeArgument(value, workspaceCwd)
+}
+
+function validateGrep(args: readonly string[], workspaceCwd?: string): boolean {
   let optionsEnded = false
+  let explicitPattern = false
+  let filesMode = false
+  const positional: string[] = []
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === undefined) {
       continue
     }
     if (optionsEnded) {
+      positional.push(arg)
       continue
     }
     if (arg === '--') {
@@ -404,6 +423,7 @@ function validateGrep(args: readonly string[]): boolean {
       continue
     }
     if (arg === '-' || !arg.startsWith('-')) {
+      positional.push(arg)
       continue
     }
     if (GREP_FORBIDDEN_FLAGS.has(arg)) {
@@ -415,15 +435,44 @@ function validateGrep(args: readonly string[]): boolean {
       if (GREP_FORBIDDEN_FLAGS.has(flag)) {
         return false
       }
-      if (GREP_NO_VALUE_LONG_FLAGS.has(arg) || flag === '--color') {
+      if (flag === '--color') {
+        if (
+          equalsIndex > 0 &&
+          !isSafeArgument(arg.slice(equalsIndex + 1), workspaceCwd)
+        ) {
+          return false
+        }
         continue
+      }
+      if (GREP_NO_VALUE_LONG_FLAGS.has(arg)) {
+        if (flag === '--files' && equalsIndex < 0) {
+          filesMode = true
+        }
+        continue
+      }
+      if (GREP_NO_VALUE_LONG_FLAGS.has(flag)) {
+        return false
       }
       if (GREP_VALUE_LONG_FLAGS.has(flag)) {
         if (equalsIndex > 0) {
+          const value = arg.slice(equalsIndex + 1)
+          if (!validateGrepFlagValue(flag, value, workspaceCwd)) {
+            return false
+          }
+          if (flag === '--regexp') {
+            explicitPattern = true
+          }
           continue
         }
-        if (args[index + 1] === undefined) {
+        const value = args[index + 1]
+        if (value === undefined) {
           return false
+        }
+        if (!validateGrepFlagValue(flag, value, workspaceCwd)) {
+          return false
+        }
+        if (flag === '--regexp') {
+          explicitPattern = true
         }
         index += 1
         continue
@@ -444,19 +493,37 @@ function validateGrep(args: readonly string[]): boolean {
         continue
       }
       if (GREP_VALUE_SHORT_FLAGS.has(letter)) {
-        if (clusterIndex < cluster.length - 1) {
-          break
-        }
-        if (args[index + 1] === undefined) {
+        const attachedValue =
+          clusterIndex < cluster.length - 1
+            ? cluster.slice(clusterIndex + 1)
+            : undefined
+        const value = attachedValue ?? args[index + 1]
+        if (value === undefined) {
           return false
         }
-        index += 1
+        if (!validateGrepFlagValue(letter, value, workspaceCwd)) {
+          return false
+        }
+        if (letter === 'e') {
+          explicitPattern = true
+        }
+        if (attachedValue === undefined) {
+          index += 1
+        }
         break
       }
       return false
     }
   }
-  return true
+
+  if (explicitPattern || filesMode) {
+    return positional.every((arg) => isSafeArgument(arg, workspaceCwd))
+  }
+  const pattern = positional[0]
+  if (pattern !== undefined && !isSafeGrepPattern(pattern)) {
+    return false
+  }
+  return positional.slice(1).every((arg) => isSafeArgument(arg, workspaceCwd))
 }
 
 function isForbiddenGitFlag(arg: string): boolean {
@@ -489,24 +556,51 @@ function isForbiddenGitFlag(arg: string): boolean {
   return false
 }
 
-function validateGit(args: readonly string[]): boolean {
-  const subcommand = args[0]
+function validateGit(args: readonly string[], workspaceCwd?: string): boolean {
+  let index = 0
+  while (index < args.length) {
+    const arg = args[index]
+    if (arg === undefined) {
+      return false
+    }
+    if (arg === '--no-pager') {
+      index += 1
+      continue
+    }
+    if (arg === '-C') {
+      const dir = args[index + 1]
+      if (
+        dir === undefined ||
+        !isSafeReadOnlyWorkingDirectory(dir, workspaceCwd)
+      ) {
+        return false
+      }
+      index += 2
+      continue
+    }
+    if (arg.startsWith('-')) {
+      return false
+    }
+    break
+  }
+  const subcommand = args[index]
   if (subcommand === undefined || !GIT_READ_ONLY_SUBCOMMANDS.has(subcommand)) {
     return false
   }
-  for (const arg of args.slice(1)) {
+  const rest = args.slice(index + 1)
+  for (const arg of rest) {
     if (isForbiddenGitFlag(arg)) {
       return false
     }
   }
   if (subcommand === 'branch') {
-    return args.slice(1).every((arg) => GIT_BRANCH_LISTING_FLAGS.has(arg))
+    return rest.every((arg) => GIT_BRANCH_LISTING_FLAGS.has(arg))
   }
   if (subcommand === 'tag') {
-    return args.slice(1).every((arg) => arg === '-l' || arg === '--list')
+    return rest.every((arg) => arg === '-l' || arg === '--list')
   }
   if (subcommand === 'remote') {
-    return args.slice(1).every((arg) => arg === '-v' || arg === '--verbose')
+    return rest.every((arg) => arg === '-v' || arg === '--verbose')
   }
   return true
 }
@@ -588,8 +682,10 @@ export function isSafeReadOnlyShellCommand(
     return false
   }
   const args = tokens.slice(1)
-  if (!areArgumentsSafe(args, workspaceCwd)) {
-    return false
+  if (executable !== 'grep' && executable !== 'rg') {
+    if (!areArgumentsSafe(args, workspaceCwd)) {
+      return false
+    }
   }
   switch (executable) {
     case 'ls':
@@ -598,9 +694,9 @@ export function isSafeReadOnlyShellCommand(
       return validateFind(args)
     case 'grep':
     case 'rg':
-      return validateGrep(args)
+      return validateGrep(args, workspaceCwd)
     case 'git':
-      return validateGit(args)
+      return validateGit(args, workspaceCwd)
     case 'cat':
     case 'head':
     case 'tail':

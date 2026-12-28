@@ -3,11 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  AlexaEchoChannelConfigSchema,
   AlexaEndpointUrlSchema,
+  AlexaPublishingConfigSchema,
   BridgeConfigSchema,
   ConfigError,
   InvocationNameSchema,
   InvocationNamesSchema,
+  NotificationsConfigSchema,
+  WebhookChannelConfigSchema,
   expandHome,
   enabledLocalesOf,
   invocationNameOf,
@@ -424,6 +428,315 @@ describe('BridgeConfigSchema', () => {
     ]) {
       expect(AlexaEndpointUrlSchema.safeParse(value).success, value).toBe(false)
     }
+  })
+})
+
+function configValidationFailure(input: unknown): ConfigError {
+  try {
+    parseConfig(input, {})
+  } catch (error) {
+    expect(error).toBeInstanceOf(ConfigError)
+    return error as ConfigError
+  }
+  throw new Error('expected configuration to be rejected')
+}
+
+describe('strict config validation (#85)', () => {
+  it('fails closed with CONFIG_VALIDATION_FAILED for typo keys', () => {
+    const cases: Array<{
+      label: string
+      patch: (input: Record<string, unknown>) => void
+      key: string
+    }> = [
+      {
+        label: 'storage.sqlitePath',
+        patch: (input) => {
+          input['storage'] = { sqlitePath: '/tmp/bridge.db' }
+        },
+        key: 'sqlitePath',
+      },
+      {
+        label: 'workspaces.<id>.securityMode',
+        patch: (input) => {
+          input['workspaces'] = {
+            repo: {
+              path: '/tmp/repo',
+              displayName: 'Repo',
+              securityMode: 'auto',
+            },
+          }
+        },
+        key: 'securityMode',
+      },
+      {
+        label: 'alexa.invocationName',
+        patch: (input) => {
+          ;(input['alexa'] as Record<string, unknown>)['invocationName'] =
+            'my agent'
+        },
+        key: 'invocationName',
+      },
+      {
+        label: 'unknown top-level key',
+        patch: (input) => {
+          input['unexpectedRootKey'] = true
+        },
+        key: 'unexpectedRootKey',
+      },
+      {
+        label: 'alexa unknown key',
+        patch: (input) => {
+          ;(input['alexa'] as Record<string, unknown>)['unexpectedAlexaKey'] =
+            true
+        },
+        key: 'unexpectedAlexaKey',
+      },
+      {
+        label: 'alexa.progressiveResponse unknown key',
+        patch: (input) => {
+          ;(input['alexa'] as Record<string, unknown>)['progressiveResponse'] =
+            { unexpectedProgressKey: true }
+        },
+        key: 'unexpectedProgressKey',
+      },
+      {
+        label: 'alexa.publishing unknown key',
+        patch: (input) => {
+          ;(input['alexa'] as Record<string, unknown>)['publishing'] = {
+            profile: 'aata',
+            unexpectedPublishingKey: true,
+          }
+        },
+        key: 'unexpectedPublishingKey',
+      },
+      {
+        label: 'alexa.invocationNames unknown locale',
+        patch: (input) => {
+          ;(input['alexa'] as Record<string, unknown>)['invocationNames'] = {
+            'fr-FR': 'mon agent',
+          }
+        },
+        key: 'fr-FR',
+      },
+      {
+        label: 'server unknown key',
+        patch: (input) => {
+          input['server'] = { unexpectedServerKey: true }
+        },
+        key: 'unexpectedServerKey',
+      },
+      {
+        label: 'localApi unknown key',
+        patch: (input) => {
+          input['localApi'] = { unexpectedLocalApiKey: true }
+        },
+        key: 'unexpectedLocalApiKey',
+      },
+      {
+        label: 'agents.<id> unknown key',
+        patch: (input) => {
+          const agents = input['agents'] as Record<
+            string,
+            Record<string, unknown>
+          >
+          ;(agents['claude'] as Record<string, unknown>)['unexpectedAgentKey'] =
+            true
+        },
+        key: 'unexpectedAgentKey',
+      },
+      {
+        label: 'defaults unknown key',
+        patch: (input) => {
+          input['defaults'] = { unexpectedDefaultsKey: true }
+        },
+        key: 'unexpectedDefaultsKey',
+      },
+      {
+        label: 'voice unknown key',
+        patch: (input) => {
+          input['voice'] = { unexpectedVoiceKey: true }
+        },
+        key: 'unexpectedVoiceKey',
+      },
+      {
+        label: 'voice.llmSummarizer unknown key',
+        patch: (input) => {
+          input['voice'] = {
+            llmSummarizer: { unexpectedSummarizerKey: true },
+          }
+        },
+        key: 'unexpectedSummarizerKey',
+      },
+      {
+        label: 'sessions unknown key',
+        patch: (input) => {
+          input['sessions'] = { unexpectedSessionsKey: true }
+        },
+        key: 'unexpectedSessionsKey',
+      },
+      {
+        label: 'security unknown key',
+        patch: (input) => {
+          input['security'] = { unexpectedSecurityKey: true }
+        },
+        key: 'unexpectedSecurityKey',
+      },
+      {
+        label: 'outbound unknown key',
+        patch: (input) => {
+          input['outbound'] = {
+            alexa: {},
+            unexpectedOutboundKey: true,
+          }
+        },
+        key: 'unexpectedOutboundKey',
+      },
+      {
+        label: 'outbound.alexa unknown key',
+        patch: (input) => {
+          input['outbound'] = {
+            alexa: { unexpectedOutboundAlexaKey: true },
+          }
+        },
+        key: 'unexpectedOutboundAlexaKey',
+      },
+      {
+        label: 'outbound.alexa.quietHours unknown key',
+        patch: (input) => {
+          input['outbound'] = {
+            alexa: {
+              quietHours: { unexpectedQuietHoursKey: true },
+            },
+          }
+        },
+        key: 'unexpectedQuietHoursKey',
+      },
+      {
+        label: 'notifications unknown key',
+        patch: (input) => {
+          input['notifications'] = { unexpectedNotificationsKey: true }
+        },
+        key: 'unexpectedNotificationsKey',
+      },
+      {
+        label: 'notifications.progress unknown key',
+        patch: (input) => {
+          input['notifications'] = {
+            progress: { unexpectedNotificationProgressKey: true },
+          }
+        },
+        key: 'unexpectedNotificationProgressKey',
+      },
+      {
+        label: 'notifications.channels[] alexa-echo unknown key',
+        patch: (input) => {
+          input['notifications'] = {
+            channels: [
+              {
+                id: 'echo',
+                type: 'alexa-echo',
+                unexpectedChannelKey: true,
+              },
+            ],
+          }
+        },
+        key: 'unexpectedChannelKey',
+      },
+      {
+        label: 'notifications.channels[] webhook unknown key',
+        patch: (input) => {
+          input['notifications'] = {
+            channels: [
+              {
+                id: 'hook',
+                type: 'webhook',
+                url: 'https://example.test/hook',
+                unexpectedChannelKey: true,
+              },
+            ],
+          }
+        },
+        key: 'unexpectedChannelKey',
+      },
+    ]
+
+    for (const { label, patch, key } of cases) {
+      const input = baseConfigInput()
+      patch(input)
+      const error = configValidationFailure(input)
+      expect(error.code, label).toBe('CONFIG_VALIDATION_FAILED')
+      expect(error.message, label).toContain('Unrecognized key')
+      expect(error.message, label).toContain(key)
+    }
+  })
+
+  it('rejects unknown config keys through loadConfig', () => {
+    const input = baseConfigInput()
+    input['storage'] = { sqlitePath: '/tmp/other.db' }
+    const path = writeConfig(input)
+    try {
+      loadConfig({ path, env: {} })
+      expect.unreachable('expected unknown config keys to fail')
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError)
+      expect((error as ConfigError).code).toBe('CONFIG_VALIDATION_FAILED')
+      expect((error as ConfigError).message).toContain('sqlitePath')
+    }
+  })
+
+  it('keeps extended notification channel schemas strict', () => {
+    expect(
+      AlexaEchoChannelConfigSchema.safeParse({
+        id: 'echo',
+        type: 'alexa-echo',
+      }).success,
+    ).toBe(true)
+    expect(
+      AlexaEchoChannelConfigSchema.safeParse({
+        id: 'echo',
+        type: 'alexa-echo',
+        unexpected: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      WebhookChannelConfigSchema.safeParse({
+        id: 'hook',
+        type: 'webhook',
+        url: 'https://example.test/hook',
+      }).success,
+    ).toBe(true)
+    expect(
+      WebhookChannelConfigSchema.safeParse({
+        id: 'hook',
+        type: 'webhook',
+        url: 'https://example.test/hook',
+        unexpected: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      NotificationsConfigSchema.safeParse({ progress: { unexpected: true } })
+        .success,
+    ).toBe(false)
+    expect(
+      AlexaPublishingConfigSchema.safeParse({ unexpected: true }).success,
+    ).toBe(false)
+    expect(
+      InvocationNamesSchema.safeParse({ 'fr-FR': 'mon agent' }).success,
+    ).toBe(false)
+  })
+
+  it('keeps agents.<id>.driverConfig open for driver-specific keys', () => {
+    const input = baseConfigInput()
+    const agents = input['agents'] as Record<string, Record<string, unknown>>
+    ;(agents['claude'] as Record<string, unknown>)['driverConfig'] = {
+      arbitraryDriverKey: true,
+      nested: { allowed: [1, 2, 3] },
+    }
+    const config = parseConfig(input, {})
+    expect(config.agents['claude']?.driverConfig).toEqual({
+      arbitraryDriverKey: true,
+      nested: { allowed: [1, 2, 3] },
+    })
   })
 })
 

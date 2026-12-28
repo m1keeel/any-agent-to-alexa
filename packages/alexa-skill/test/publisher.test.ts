@@ -1307,6 +1307,11 @@ describe('inspectSkillStatus', () => {
     })
     expect(report.inSync).toBe(false)
     expect(report.drift.map((item) => item.kind)).toContain('interactionModel')
+    const item = report.drift.find((entry) => entry.kind === 'interactionModel')
+    expect(item?.message).toBe(
+      'Interaction model for en-US is missing remotely.',
+    )
+    expect(item?.message).not.toContain('aata skill deploy')
   })
 
   it('detects missing local locales', async () => {
@@ -1393,6 +1398,7 @@ describe('interaction model drift detection', () => {
       description: 'Amazon-managed metadata',
       _links: { self: { href: 'https://example.test/model' } },
       intents: remoteIntents,
+      types: local.types,
     } as unknown as RemoteLanguageModel
     const report = await inspectSkillStatus(
       stubPublisher({
@@ -1445,7 +1451,8 @@ describe('interaction model drift detection', () => {
     expect(item?.message).toContain(
       `AskAgentIntent samples: 4 remote vs ${String(localSamples.length)} local`,
     )
-    expect(item?.message).toContain('run "aata skill deploy" to update it.')
+    expect(item?.message).not.toContain('aata skill deploy')
+    expect(item?.message).toMatch(/out of sync \(.+\)\.$/)
   })
 
   it('detects slot type mismatches and custom type drift', async () => {

@@ -47,7 +47,7 @@ export const DriverKindSchema = z.enum([
   'http-agent',
 ])
 
-export const AgentConfigSchema = z.object({
+export const AgentConfigSchema = z.strictObject({
   driver: DriverKindSchema,
   displayName: z.string().min(1),
   aliases: z.array(z.string()).default([]),
@@ -56,7 +56,7 @@ export const AgentConfigSchema = z.object({
   driverConfig: z.record(z.string(), z.unknown()).default({}),
 })
 
-export const WorkspaceConfigSchema = z.object({
+export const WorkspaceConfigSchema = z.strictObject({
   path: z.string().min(1),
   displayName: z.string().min(1),
   aliases: z.array(z.string()).default([]),
@@ -64,12 +64,12 @@ export const WorkspaceConfigSchema = z.object({
   securityModeOverrides: z.record(z.string(), SecurityModeSchema).default({}),
 })
 
-const ServerConfigSchema = z.object({
+const ServerConfigSchema = z.strictObject({
   host: z.string().min(1).default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(3456),
 })
 
-const LocalApiConfigSchema = z.object({
+const LocalApiConfigSchema = z.strictObject({
   enabled: z.boolean().default(true),
   host: z
     .string()
@@ -82,7 +82,7 @@ const LocalApiConfigSchema = z.object({
   token: z.string().min(16).optional(),
 })
 
-export const ProgressiveResponseConfigSchema = z.object({
+export const ProgressiveResponseConfigSchema = z.strictObject({
   enabled: z.boolean().default(true),
   delayMs: z.number().int().min(300).max(4000).default(1200),
   timeoutMs: z.number().int().min(300).max(3000).default(1500),
@@ -103,7 +103,7 @@ function isValidIanaTimezone(timezone: string): boolean {
 }
 
 export const QuietHoursConfigSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().default(false),
     start: z
       .string()
@@ -126,7 +126,7 @@ export const QuietHoursConfigSchema = z
   })
 
 export const OutboundAlexaConfigSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().default(false),
     provider: z.enum(['alexacli']).default('alexacli'),
     binary: z.string().min(1).default('alexacli'),
@@ -153,7 +153,7 @@ export const OutboundAlexaConfigSchema = z
   })
 
 export const OutboundConfigSchema = z
-  .object({
+  .strictObject({
     alexa: OutboundAlexaConfigSchema.prefault({}),
   })
   .prefault({})
@@ -167,7 +167,7 @@ export const NotificationEventTypeSchema = z.enum([
 
 const NotificationEventsSchema = z.array(NotificationEventTypeSchema).min(1)
 
-const NotificationChannelBaseSchema = z.object({
+const NotificationChannelBaseSchema = z.strictObject({
   id: z.string().min(1),
   enabled: z.boolean().default(true),
   events: NotificationEventsSchema.optional(),
@@ -221,7 +221,7 @@ export const NotificationChannelConfigSchema = z.discriminatedUnion('type', [
 ])
 
 export const NotificationsConfigSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().default(false),
     events: NotificationEventsSchema.default([
       'job.completed',
@@ -231,7 +231,7 @@ export const NotificationsConfigSchema = z
     includeResultText: z.boolean().default(true),
     maxSpokenChars: z.number().int().min(80).max(500).default(300),
     progress: z
-      .object({
+      .strictObject({
         enabled: z.boolean().default(false),
         minIntervalMs: z.number().int().min(5000).max(120000).default(20000),
         onlyOnPhaseChange: z.boolean().default(true),
@@ -255,7 +255,7 @@ export const NotificationsConfigSchema = z
   })
 
 export const SecurityConfigSchema = z
-  .object({
+  .strictObject({
     /** Hex-encoded scrypt hash of the verbal PIN. */
     pinHash: z
       .string()
@@ -281,7 +281,7 @@ export const SecurityConfigSchema = z
     }
   })
 
-export const LlmSummarizerConfigSchema = z.object({
+export const LlmSummarizerConfigSchema = z.strictObject({
   enabled: z.boolean().default(false),
   baseUrl: z.url().default('https://api.openai.com/v1'),
   /** Direct key; falls back to `apiKeyEnv` when omitted. */
@@ -293,7 +293,7 @@ export const LlmSummarizerConfigSchema = z.object({
 })
 
 export const AlexaConfigSchema = z
-  .object({
+  .strictObject({
     applicationId: z
       .string()
       .trim()
@@ -346,18 +346,18 @@ export const AlexaConfigSchema = z
     }
   })
 
-const StorageConfigSchema = z.object({
+const StorageConfigSchema = z.strictObject({
   dbPath: z.string().min(1).default('~/.any-agent-alexa/bridge.db'),
 })
 
-const DefaultsConfigSchema = z.object({
+const DefaultsConfigSchema = z.strictObject({
   agentId: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),
   securityMode: SecurityModeSchema.default('read-only'),
   jobTimeoutMs: z.number().int().min(5000).max(1800000).default(300000),
 })
 
-const VoiceConfigSchema = z.object({
+const VoiceConfigSchema = z.strictObject({
   maxSpokenChars: z.number().int().min(100).max(2000).default(600),
   maxSentences: z.number().int().min(1).max(10).default(3),
   includePromptHint: z.boolean().default(true),
@@ -368,7 +368,7 @@ const VoiceConfigSchema = z.object({
 
 export const SESSIONS_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000
 
-export const SessionsConfigSchema = z.object({
+export const SessionsConfigSchema = z.strictObject({
   /**
    * Clears the user's stored agent sessions on `LaunchRequest` when no active
    * job is in flight. Defaults to `false` so re-opening the skill continues
@@ -383,7 +383,7 @@ export const SessionsConfigSchema = z.object({
 })
 
 export const BridgeConfigSchema = z
-  .object({
+  .strictObject({
     version: z.literal(1),
     server: ServerConfigSchema.prefault({}),
     localApi: LocalApiConfigSchema.prefault({}),

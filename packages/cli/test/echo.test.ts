@@ -445,7 +445,7 @@ describe('aata echo setup', () => {
       actions: unknown[]
     }
     expect(payload.status).toBe('planned')
-    expect(payload.changed).toBe(true)
+    expect(payload.changed).toBe(false)
     expect(payload.actions.length).toBeGreaterThan(0)
     expect(readFileSync(configPath, 'utf8')).toBe(before)
   })
@@ -908,7 +908,7 @@ describe('aata echo --dry-run', () => {
       actions: unknown[]
     }
     expect(payload.status).toBe('planned')
-    expect(payload.changed).toBe(true)
+    expect(payload.changed).toBe(false)
     expect(payload.actions.length).toBeGreaterThan(0)
     expect(calls).toEqual({
       listDevices: 0,
@@ -949,7 +949,10 @@ describe('aata echo --dry-run', () => {
         provider,
       }),
     ).toBe(0)
-    expect(parseJson(capture.out)).toMatchObject({ status: 'planned' })
+    expect(parseJson(capture.out)).toMatchObject({
+      status: 'planned',
+      changed: false,
+    })
     expect(calls.listDevices).toBe(0)
     expect(readFileSync(configPath, 'utf8')).toBe(before)
   })

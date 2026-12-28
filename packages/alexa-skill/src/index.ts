@@ -22,9 +22,15 @@ export {
   createSkillErrorHandler,
   createSkillHandlers,
   type PendingSessionAction,
+  type SelectableTargetOption,
   type SkillHandlerOptions,
   type SkillProgressConfig,
 } from './handlers/index.js'
+export {
+  MAX_DYNAMIC_ENTITY_VALUES,
+  TARGET_ENTITY_SLOT_TYPE,
+  buildDynamicTargetEntitiesDirective,
+} from './dynamic-entities.js'
 export { stringsForLocale, type SpeechStrings } from './i18n.js'
 export { getSkillPackageDir } from './skill-package-path.js'
 export {

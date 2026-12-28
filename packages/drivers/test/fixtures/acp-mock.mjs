@@ -226,6 +226,68 @@ lines.on('line', async (line) => {
       return
     }
 
+    if (text.includes('readonly reuse pending read update')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending-read',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-pending-read',
+        status: 'completed',
+        kind: 'read',
+        name: 'read',
+        title: 'read',
+        rawInput: { path: 'README.md' },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly reuse pending')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-pending',
+        kind: 'read',
+        name: 'read',
+        title: 'read',
+        status: 'pending',
+        rawInput: { path: 'README.md' },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly reuse call')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-reuse',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-reuse',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      return
+    }
     if (text.includes('readonly raw name')) {
       notification('session/update', {
         sessionId: activeSessionId,
@@ -538,6 +600,29 @@ lines.on('line', async (line) => {
         rawInput: { command: 'ls -la', cwd: '/tmp/aata-opencode-probe' },
       })
       finishPrompt('Shell target done')
+      return
+    }
+    if (text.includes('readonly shell cwd leak')) {
+      const workspace = process.env.ACP_MOCK_WORKSPACE ?? '/ws'
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-before-cwd-leak',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', cwd: workspace },
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-shell-cwd-leak',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        locations: [{ path: workspace }],
+        rawInput: { cwd: workspace },
+      })
       return
     }
     if (text.includes('readonly edit') || text.includes('readonly shell')) {

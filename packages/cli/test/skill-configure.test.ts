@@ -357,7 +357,7 @@ describe('aata skill configure', () => {
       actions: unknown[]
     }
     expect(payload.status).toBe('planned')
-    expect(payload.changed).toBe(true)
+    expect(payload.changed).toBe(false)
     expect(payload.actions.length).toBeGreaterThan(0)
     expect(readFileSync(join(dir, 'setup.json'), 'utf8')).toBe(beforeSetup)
     expect(readFileSync(join(dir, 'skill-package', 'skill.json'), 'utf8')).toBe(

@@ -65,6 +65,11 @@ export const AcpConfigSchema = rejectLegacyPauseOnWriteKey(
     /** Internal dialect flag set by AntigravityDriver so its errors stay scoped. */
     antigravityDialect: z.boolean().optional(),
     /**
+     * Internal flag set by OpenCodeDriver for read-only OpenCode 2.x runs where
+     * OPENCODE_CONFIG_CONTENT gates shell with `ask` and edit with `deny`.
+     */
+    deferReadOnlyExecuteStub: z.boolean().default(false),
+    /**
      * When true, write/execute permission requests received while running in
      * `confirm-write` are held for a mid-run verbal PIN instead of being
      * auto-allowed after the pre-flight PIN.
@@ -416,14 +421,33 @@ function extractAcpToolCallInfo(
     toolName = rawTitle
   }
 
+  const executeTool = isExecuteAcpTool(kind, toolName, rawName)
+  const rawInputCommand = firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
+  const rawInputFilePath = firstRawInputValue(rawInput, ACP_RAW_FILE_PATH_KEYS)
+  const rawInputUrl = firstRawInputValue(rawInput, ['url', 'Url'])
+  const rawInputCwd = firstRawInputValue(rawInput, ACP_RAW_CWD_KEYS)
+  const locationMatchesWorkingDirectory =
+    firstLocationPath !== undefined &&
+    ((rawInputCwd !== undefined &&
+      sameAcpPath(firstLocationPath, rawInputCwd)) ||
+      (workspaceCwd !== undefined &&
+        sameAcpPath(firstLocationPath, workspaceCwd)))
+  const usableLocationPath =
+    executeTool && locationMatchesWorkingDirectory
+      ? undefined
+      : firstLocationPath
+  const executeWithoutCommand = executeTool && rawInputCommand === undefined
+
   const inputPreview =
     rawTitle === undefined || rawTitle === rawName || rawTitle === kind
-      ? firstNonEmptyString(
-          firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS),
-          firstRawInputValue(rawInput, ACP_RAW_PATH_KEYS),
-          firstRawInputValue(rawInput, ACP_RAW_SEARCH_KEYS),
-          firstLocationPath,
-        )?.slice(0, 120)
+      ? executeWithoutCommand
+        ? undefined
+        : firstNonEmptyString(
+            rawInputCommand,
+            firstRawInputValue(rawInput, ACP_RAW_PATH_KEYS),
+            firstRawInputValue(rawInput, ACP_RAW_SEARCH_KEYS),
+            firstLocationPath,
+          )?.slice(0, 120)
       : undefined
 
   let summary =
@@ -440,22 +464,6 @@ function extractAcpToolCallInfo(
   if (summary === undefined) {
     summary = rawTitle ?? toolName ?? 'Running tool'
   }
-
-  const executeTool = isExecuteAcpTool(kind, toolName, rawName)
-  const rawInputCommand = firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
-  const rawInputFilePath = firstRawInputValue(rawInput, ACP_RAW_FILE_PATH_KEYS)
-  const rawInputUrl = firstRawInputValue(rawInput, ['url', 'Url'])
-  const rawInputCwd = firstRawInputValue(rawInput, ['cwd', 'Cwd'])
-  const locationMatchesWorkingDirectory =
-    firstLocationPath !== undefined &&
-    ((rawInputCwd !== undefined &&
-      sameAcpPath(firstLocationPath, rawInputCwd)) ||
-      (workspaceCwd !== undefined &&
-        sameAcpPath(firstLocationPath, workspaceCwd)))
-  const usableLocationPath =
-    executeTool && locationMatchesWorkingDirectory
-      ? undefined
-      : firstLocationPath
 
   let rawTarget: string | undefined
   let rawTargetKind: ProgressTargetKind | undefined
@@ -527,6 +535,29 @@ function extractAcpToolCallInfo(
 
 const ACP_WRITE_TOOL_NAME_PATTERN =
   /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|shell|bash|sh|zsh|cmd|powershell|pwsh|terminal|exec|run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file)$/
+const ACP_FILE_MUTATION_TOOL_NAME_PATTERN =
+  /^(?:write|edit|patch|multi_edit|apply_diff|create_file|delete|remove|move|rename|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file)$/
+
+function isFileMutationAcpTool(
+  kind?: string,
+  toolName?: string,
+  rawName?: string,
+): boolean {
+  const normalizedKind = kind?.toLowerCase()
+  if (
+    normalizedKind === 'edit' ||
+    normalizedKind === 'write' ||
+    normalizedKind === 'delete' ||
+    normalizedKind === 'move'
+  ) {
+    return true
+  }
+  return [toolName, rawName].some(
+    (candidate) =>
+      candidate !== undefined &&
+      ACP_FILE_MUTATION_TOOL_NAME_PATTERN.test(candidate.toLowerCase()),
+  )
+}
 
 function isWriteOrExecuteAcpTool(
   kind?: string,
@@ -1098,6 +1129,7 @@ export class AcpDriver implements AgentDriver {
       ...(config.antigravityDialect !== undefined
         ? { antigravityDialect: config.antigravityDialect }
         : {}),
+      deferReadOnlyExecuteStub: config.deferReadOnlyExecuteStub,
       env: envRecord,
       mcpServers: config.mcpServers,
     }
@@ -1168,6 +1200,7 @@ export class AcpDriver implements AgentDriver {
         targetKind?: ProgressTargetKind
         emittedCount: number
         safeExecute: boolean
+        awaitingExecuteCommand: boolean
       }
     >()
     let cancelPromise: Promise<void> | null = null
@@ -1186,8 +1219,38 @@ export class AcpDriver implements AgentDriver {
       settled = true
     }
 
+    const findUnresolvedExecuteStub = ():
+      readonly [string, { summary?: string }] | undefined => {
+      for (const [toolCallId, state] of toolCalls) {
+        if (state.awaitingExecuteCommand) {
+          return [toolCallId, state] as const
+        }
+      }
+      return undefined
+    }
+
+    const failUnresolvedExecuteStub = (): boolean => {
+      const unresolved = findUnresolvedExecuteStub()
+      if (unresolved === undefined) {
+        return false
+      }
+      const [toolCallId, state] = unresolved
+      emitOnce({
+        type: 'needs_approval',
+        approvalId: toolCallId !== '' ? toolCallId : 'acp-readonly-violation',
+        summary: sanitizeProgressSummary(state.summary ?? 'shell', input.cwd),
+      })
+      cleanCompletion = false
+      settled = true
+      void conn.terminate()
+      return true
+    }
+
     const completeTurn = (rawText: string): void => {
       if (settled || cancelled) {
+        return
+      }
+      if (failUnresolvedExecuteStub()) {
         return
       }
       emit({ type: 'completed', rawText })
@@ -1286,11 +1349,30 @@ export class AcpDriver implements AgentDriver {
         const rawCommand = extractRawExecuteCommand(toolCall)
         if (
           isExecuteAcpTool(toolKind, permissionToolName, permissionRawName) &&
+          !isFileMutationAcpTool(
+            toolKind,
+            permissionToolName,
+            permissionRawName,
+          ) &&
           rawCommand !== undefined &&
           isSafeReadOnlyShellCommand(rawCommand, input.cwd) &&
           hasSafePayloadWorkingDirectory(toolCall, input.cwd) &&
           allowOption !== undefined
         ) {
+          const permissionToolCallId = firstNonEmptyString(
+            toolCall?.['toolCallId'],
+            toolCall?.['id'],
+          )
+          if (permissionToolCallId !== undefined) {
+            const state = toolCalls.get(permissionToolCallId)
+            if (state !== undefined) {
+              toolCalls.set(permissionToolCallId, {
+                ...state,
+                safeExecute: true,
+                awaitingExecuteCommand: false,
+              })
+            }
+          }
           selectOption(allowOption)
           return
         }
@@ -1384,13 +1466,35 @@ export class AcpDriver implements AgentDriver {
             : (info.toolName ?? previous?.toolName)
         const effectiveRawName = info.rawName ?? previous?.rawName
         const effectiveKind = info.kind ?? previous?.kind
-        const effectiveSummary =
+        let effectiveSummary =
           (info.hasExplicitMetadata ? info.summary : undefined) ??
           previous?.summary ??
           'Running tool'
         const effectiveTarget = info.target ?? previous?.target
         const effectiveTargetKind = info.targetKind ?? previous?.targetKind
-        let safeExecute = previous?.safeExecute ?? false
+        let safeExecute =
+          updateType === 'tool_call_update'
+            ? (previous?.safeExecute ?? false)
+            : false
+        let awaitingExecuteCommand = previous?.awaitingExecuteCommand ?? false
+
+        if (
+          updateType === 'tool_call' &&
+          previous?.awaitingExecuteCommand === true
+        ) {
+          cleanCompletion = false
+          emitOnce({
+            type: 'needs_approval',
+            approvalId: info.toolCallId ?? 'acp-readonly-violation',
+            summary: sanitizeProgressSummary(
+              previous.summary ?? 'shell',
+              input.cwd,
+            ),
+          })
+          settled = true
+          void conn.terminate()
+          return
+        }
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -1410,27 +1514,25 @@ export class AcpDriver implements AgentDriver {
             ...(effectiveTargetKind !== undefined
               ? { targetKind: effectiveTargetKind }
               : {}),
-            summary: effectiveSummary,
+            summary: awaitingExecuteCommand
+              ? (previous?.summary ?? effectiveSummary)
+              : effectiveSummary,
             emittedCount,
             safeExecute,
+            awaitingExecuteCommand,
           })
         }
 
-        // Completion/failure is a status transition, not a new tool step.
-        if (
-          updateType === 'tool_call_update' &&
-          previous !== undefined &&
-          (info.status === 'completed' ||
-            info.status === 'failed' ||
-            info.status === 'cancelled')
-        ) {
-          saveState(previous.emittedCount)
-          return
-        }
+        const terminalToolStatus =
+          info.status === 'completed' ||
+          info.status === 'failed' ||
+          info.status === 'cancelled'
 
         // Ask for approval (and fail closed) before any write/execute tool can
         // run in read-only mode. OpenCode 2.x does not emit
-        // session/request_permission for these tools by default.
+        // session/request_permission for these tools by default. When
+        // OpenCodeDriver enables the verified read-only permission gate, an
+        // execute stub with only cwd is deferred until its command arrives.
         if (
           input.securityMode === 'read-only' &&
           isWriteOrExecuteAcpTool(
@@ -1444,17 +1546,59 @@ export class AcpDriver implements AgentDriver {
             effectiveToolName,
             effectiveRawName,
           )
+          const fileMutationTool = isFileMutationAcpTool(
+            effectiveKind,
+            effectiveToolName,
+            effectiveRawName,
+          )
           const rawCommand = extractRawInputExecuteCommand(update)
+          const safePayloadCwd = hasSafePayloadWorkingDirectory(
+            update,
+            input.cwd,
+          )
           const commandAllowed =
             executeTool &&
-            hasSafePayloadWorkingDirectory(update, input.cwd) &&
+            !fileMutationTool &&
+            safePayloadCwd &&
             ((rawCommand !== undefined &&
               isSafeReadOnlyShellCommand(rawCommand, input.cwd)) ||
-              (rawCommand === undefined && safeExecute))
+              (rawCommand === undefined &&
+                updateType === 'tool_call_update' &&
+                safeExecute))
           if (commandAllowed) {
             safeExecute = true
+            awaitingExecuteCommand = false
+            if (
+              info.rawTitle === undefined &&
+              info.inputPreview !== undefined
+            ) {
+              effectiveSummary = sanitizeProgressSummary(
+                info.inputPreview,
+                input.cwd,
+              )
+            }
+          } else if (
+            config.deferReadOnlyExecuteStub &&
+            info.toolCallId !== undefined &&
+            executeTool &&
+            !fileMutationTool &&
+            rawCommand === undefined &&
+            safePayloadCwd &&
+            !terminalToolStatus
+          ) {
+            safeExecute = false
+            awaitingExecuteCommand = true
           } else {
             safeExecute = false
+            awaitingExecuteCommand = false
+            if (previous?.awaitingExecuteCommand === true) {
+              effectiveSummary = previous.summary ?? 'shell'
+            } else if (
+              info.rawTitle === undefined &&
+              previous?.summary !== undefined
+            ) {
+              effectiveSummary = previous.summary
+            }
             saveState(previous?.emittedCount ?? 0)
             emitOnce({
               type: 'needs_approval',
@@ -1465,6 +1609,16 @@ export class AcpDriver implements AgentDriver {
             void conn.terminate()
             return
           }
+        }
+
+        // Completion/failure is a status transition, not a new tool step.
+        if (
+          updateType === 'tool_call_update' &&
+          previous !== undefined &&
+          terminalToolStatus
+        ) {
+          saveState(previous.emittedCount)
+          return
         }
 
         // A distinct toolCallId must increment tool_call_count at most once.
@@ -2136,6 +2290,7 @@ export class AcpDriver implements AgentDriver {
         const canRelease =
           keepAliveMs > 0 &&
           cleanCompletion &&
+          findUnresolvedExecuteStub() === undefined &&
           !cancelled &&
           sessionId !== undefined &&
           sessionId !== '' &&

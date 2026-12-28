@@ -1,12 +1,16 @@
 import type { ErrorHandler, HandlerInput, RequestHandler } from 'ask-sdk-core'
-import type { Response } from 'ask-sdk-model'
+import type { Directive, Response } from 'ask-sdk-model'
 import {
   dialogMessage,
   message,
   type AskBridgeResult,
   type BridgeGateway,
   type JobStatusResult,
+  type RescuedCommand,
+  type SwitchContextInput,
+  type SwitchContextResult,
 } from '@any-agent-alexa/core'
+import { buildDynamicTargetEntitiesDirective } from '../dynamic-entities.js'
 import { stringsForLocale } from '../i18n.js'
 import {
   HttpProgressiveResponseClient,
@@ -19,6 +23,12 @@ export interface SkillProgressConfig {
   timeoutMs: number
   maxDirectives?: number
   minUpdateIntervalMs?: number
+}
+
+export interface SelectableTargetOption {
+  kind: 'agent' | 'workspace'
+  id: string
+  displayName: string
 }
 
 export type PendingSessionAction =
@@ -34,6 +44,23 @@ export type PendingSessionAction =
     }
   | {
       type: 'agent_followup'
+    }
+  | {
+      type: 'select_target'
+      kind: 'agent' | 'workspace' | 'any'
+      options: SelectableTargetOption[]
+    }
+  | {
+      type: 'confirm_action'
+      action:
+        | 'switch_agent'
+        | 'switch_workspace'
+        | 'switch_both'
+        | 'cancel_job'
+        | 'new_conversation'
+      agentId?: string
+      workspaceId?: string
+      targetHint?: string
     }
 
 export interface SkillHandlerOptions {
@@ -66,6 +93,105 @@ function slotValue(input: HandlerInput, name: string): string | undefined {
   }
   const value = request.intent.slots?.[name]?.value?.trim()
   return value === undefined || value === '' ? undefined : value
+}
+
+interface SlotResolution {
+  id?: string
+  name?: string
+}
+
+interface SlotResolutionCandidate {
+  authority?: string
+  id?: string
+  name?: string
+}
+
+const DYNAMIC_AUTHORITY_PREFIX = 'amzn1.er-authority.echo-sdk.dynamic'
+
+function isDynamicResolutionAuthority(authority: string | undefined): boolean {
+  return (
+    typeof authority === 'string' &&
+    (authority === DYNAMIC_AUTHORITY_PREFIX ||
+      authority.startsWith(`${DYNAMIC_AUTHORITY_PREFIX}.`))
+  )
+}
+
+function slotResolutionScore(candidate: SlotResolutionCandidate): number {
+  return (
+    (isDynamicResolutionAuthority(candidate.authority) ? 4 : 0) +
+    (candidate.id !== undefined ? 2 : 0) +
+    (candidate.name !== undefined ? 1 : 0)
+  )
+}
+
+function slotResolution(input: HandlerInput, name: string): SlotResolution {
+  const request = input.requestEnvelope.request
+  if (request.type !== 'IntentRequest') {
+    return {}
+  }
+  const slot = request.intent.slots?.[name] as
+    | {
+        resolutions?: {
+          resolutionsPerAuthority?: Array<{
+            authority?: string
+            status?: { code?: string }
+            values?: Array<{
+              value?: { id?: string; name?: string }
+            }>
+          }>
+        }
+      }
+    | undefined
+  const authorities = slot?.resolutions?.resolutionsPerAuthority ?? []
+  const candidates: SlotResolutionCandidate[] = []
+  for (const authority of authorities) {
+    if (
+      authority.status?.code !== undefined &&
+      authority.status.code !== 'ER_SUCCESS_MATCH'
+    ) {
+      continue
+    }
+    for (const entry of authority.values ?? []) {
+      const value = entry.value
+      const id =
+        typeof value?.id === 'string' && value.id.trim() !== ''
+          ? value.id.trim()
+          : undefined
+      const resolvedName =
+        typeof value?.name === 'string' && value.name.trim() !== ''
+          ? value.name.trim()
+          : undefined
+      if (id !== undefined || resolvedName !== undefined) {
+        candidates.push({
+          ...(typeof authority.authority === 'string'
+            ? { authority: authority.authority }
+            : {}),
+          ...(id !== undefined ? { id } : {}),
+          ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+        })
+      }
+    }
+  }
+  if (candidates.length === 0) {
+    return {}
+  }
+  let best = candidates[0]!
+  let bestScore = slotResolutionScore(best)
+  for (const candidate of candidates.slice(1)) {
+    const score = slotResolutionScore(candidate)
+    if (score > bestScore) {
+      best = candidate
+      bestScore = score
+    }
+  }
+  const fallbackName = candidates.find(
+    (candidate) => candidate.name !== undefined,
+  )?.name
+  const resolvedName = best.name ?? fallbackName
+  return {
+    ...(best.id !== undefined ? { id: best.id } : {}),
+    ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+  }
 }
 
 function localeOf(input: HandlerInput, fallback: string): string {
@@ -129,6 +255,66 @@ function pendingActionOf(
           : null,
     }
   }
+  if (record['type'] === 'select_target') {
+    const kind =
+      record['kind'] === 'agent' ||
+      record['kind'] === 'workspace' ||
+      record['kind'] === 'any'
+        ? record['kind']
+        : 'any'
+    const rawOptions = record['options']
+    const options: SelectableTargetOption[] = []
+    if (Array.isArray(rawOptions)) {
+      for (const item of rawOptions) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          continue
+        }
+        const option = item as Record<string, unknown>
+        if (
+          (option['kind'] === 'agent' || option['kind'] === 'workspace') &&
+          typeof option['id'] === 'string' &&
+          option['id'] !== ''
+        ) {
+          options.push({
+            kind: option['kind'],
+            id: option['id'],
+            displayName:
+              typeof option['displayName'] === 'string' &&
+              option['displayName'] !== ''
+                ? option['displayName']
+                : option['id'],
+          })
+        }
+      }
+    }
+    return { type: 'select_target', kind, options }
+  }
+  if (record['type'] === 'confirm_action') {
+    const action = record['action']
+    if (
+      action === 'switch_agent' ||
+      action === 'switch_workspace' ||
+      action === 'switch_both' ||
+      action === 'cancel_job' ||
+      action === 'new_conversation'
+    ) {
+      return {
+        type: 'confirm_action',
+        action,
+        ...(typeof record['agentId'] === 'string' && record['agentId'] !== ''
+          ? { agentId: record['agentId'] }
+          : {}),
+        ...(typeof record['workspaceId'] === 'string' &&
+        record['workspaceId'] !== ''
+          ? { workspaceId: record['workspaceId'] }
+          : {}),
+        ...(typeof record['targetHint'] === 'string' &&
+        record['targetHint'] !== ''
+          ? { targetHint: record['targetHint'] }
+          : {}),
+      }
+    }
+  }
   return undefined
 }
 
@@ -150,6 +336,7 @@ function respond(
   speech: string,
   reprompt?: string,
   endSession = false,
+  directives?: Directive[],
 ): Response {
   let builder = input.responseBuilder.speak(speech)
   if (!endSession) {
@@ -157,7 +344,294 @@ function respond(
   } else if (reprompt !== undefined) {
     builder = builder.reprompt(reprompt)
   }
-  return builder.withShouldEndSession(endSession).getResponse()
+  const response = builder.withShouldEndSession(endSession).getResponse()
+  if (
+    response.shouldEndSession === false &&
+    directives !== undefined &&
+    directives.length > 0
+  ) {
+    response.directives = [...(response.directives ?? []), ...directives]
+  }
+  return response
+}
+
+function formatOptionList(options: readonly SelectableTargetOption[]): string {
+  return options
+    .map((option, index) => `${String(index + 1)}, ${option.displayName}`)
+    .join('; ')
+}
+
+async function switchOptionsDirectives(
+  gateway: BridgeGateway,
+  userId: string,
+): Promise<Directive[] | undefined> {
+  if (typeof gateway.listSwitchOptions !== 'function') {
+    return undefined
+  }
+  try {
+    const snapshot = await gateway.listSwitchOptions(userId)
+    const directive = buildDynamicTargetEntitiesDirective(snapshot)
+    return directive === undefined ? undefined : [directive]
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeOptionText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseDynamicTargetId(
+  id: string | undefined,
+): { kind: 'agent' | 'workspace'; id: string } | undefined {
+  if (id === undefined) {
+    return undefined
+  }
+  if (id.startsWith('agent:')) {
+    const value = id.slice('agent:'.length).trim()
+    return value === '' ? undefined : { kind: 'agent', id: value }
+  }
+  if (id.startsWith('workspace:')) {
+    const value = id.slice('workspace:'.length).trim()
+    return value === '' ? undefined : { kind: 'workspace', id: value }
+  }
+  return undefined
+}
+
+function applySwitchContextResult(
+  input: HandlerInput,
+  strings: ReturnType<typeof stringsForLocale>,
+  result: SwitchContextResult,
+): Response {
+  if (!result.ok) {
+    setPendingAction(input, undefined)
+    return respond(input, result.speechText, strings.liveReprompt)
+  }
+  if (result.hasExistingSession === true) {
+    const agentId = result.agentId ?? ''
+    const agentDisplayName = result.agentDisplayName ?? result.agentId ?? ''
+    setPendingAction(input, {
+      type: 'confirm_new_session',
+      agentId,
+      agentDisplayName,
+      workspaceId: result.workspaceId ?? null,
+    })
+    return respond(input, result.speechText, strings.confirmNewSessionReprompt)
+  }
+  setPendingAction(input, { type: 'agent_followup' })
+  return respond(input, result.speechText, strings.liveReprompt)
+}
+
+async function presentSwitchSelector(
+  input: HandlerInput,
+  gateway: BridgeGateway,
+  locale: string,
+  kind: 'agent' | 'workspace' | 'any',
+  notFound: boolean,
+): Promise<Response> {
+  const strings = stringsForLocale(locale)
+  if (typeof gateway.listSwitchOptions !== 'function') {
+    setPendingAction(input, undefined)
+    return respond(input, strings.switchEmpty, strings.switchEmptyReprompt)
+  }
+  let snapshot
+  try {
+    snapshot = await gateway.listSwitchOptions(userIdOf(input))
+  } catch {
+    setPendingAction(input, undefined)
+    return respond(input, strings.switchEmpty, strings.switchEmptyReprompt)
+  }
+
+  let resolvedKind: 'agent' | 'workspace'
+  if (kind === 'any') {
+    if (snapshot.agents.length > 1 || snapshot.workspaces.length > 0) {
+      setPendingAction(input, undefined)
+      return respond(
+        input,
+        dialogMessage(locale, 'chooseContextKindPrompt'),
+        strings.liveReprompt,
+      )
+    }
+    if (snapshot.agents.length === 0) {
+      setPendingAction(input, undefined)
+      return respond(
+        input,
+        dialogMessage(locale, 'chooseNoAgents'),
+        strings.liveReprompt,
+      )
+    }
+    resolvedKind = 'agent'
+  } else {
+    resolvedKind = kind
+  }
+
+  const items: SelectableTargetOption[] =
+    resolvedKind === 'agent'
+      ? snapshot.agents.map((agent) => ({
+          kind: 'agent' as const,
+          id: agent.id,
+          displayName: agent.displayName,
+        }))
+      : snapshot.workspaces.map((workspace) => ({
+          kind: 'workspace' as const,
+          id: workspace.id,
+          displayName: workspace.displayName,
+        }))
+  const activeId =
+    resolvedKind === 'agent'
+      ? snapshot.activeAgentId
+      : (snapshot.activeWorkspaceId ?? undefined)
+
+  if (items.length === 0) {
+    setPendingAction(input, undefined)
+    return respond(
+      input,
+      dialogMessage(
+        locale,
+        resolvedKind === 'agent' ? 'chooseNoAgents' : 'chooseNoWorkspaces',
+      ),
+      strings.liveReprompt,
+    )
+  }
+  if (items.length === 1 && items[0]!.id === activeId) {
+    setPendingAction(input, undefined)
+    return respond(
+      input,
+      dialogMessage(
+        locale,
+        resolvedKind === 'agent'
+          ? 'chooseAlreadyOnlyAgent'
+          : 'chooseAlreadyOnlyWorkspace',
+        { target: items[0]!.displayName },
+      ),
+      strings.liveReprompt,
+    )
+  }
+
+  const alternatives = items.filter((item) => item.id !== activeId)
+  if (!notFound && alternatives.length === 1) {
+    const option = alternatives[0]!
+    setPendingAction(input, {
+      type: 'confirm_action',
+      action: resolvedKind === 'agent' ? 'switch_agent' : 'switch_workspace',
+      ...(resolvedKind === 'agent'
+        ? { agentId: option.id }
+        : { workspaceId: option.id }),
+    })
+    return respond(
+      input,
+      dialogMessage(
+        locale,
+        resolvedKind === 'agent'
+          ? 'chooseSingleAgentConfirm'
+          : 'chooseSingleWorkspaceConfirm',
+        { target: option.displayName },
+      ),
+      dialogMessage(locale, 'confirmActionReprompt'),
+    )
+  }
+
+  const ordered =
+    items.length > 5
+      ? [
+          ...items.filter((item) => item.id !== activeId),
+          ...items.filter((item) => item.id === activeId),
+        ]
+      : items
+  const options = ordered.slice(0, 5)
+  const optionList = formatOptionList(options)
+  setPendingAction(input, {
+    type: 'select_target',
+    kind: resolvedKind,
+    options,
+  })
+  const speechKey = notFound
+    ? resolvedKind === 'agent'
+      ? 'chooseAgentNotFoundPrompt'
+      : 'chooseWorkspaceNotFoundPrompt'
+    : resolvedKind === 'agent'
+      ? 'chooseAgentPrompt'
+      : 'chooseWorkspacePrompt'
+  const directive = buildDynamicTargetEntitiesDirective(snapshot)
+  return respond(
+    input,
+    dialogMessage(locale, speechKey, { options: optionList }),
+    dialogMessage(locale, 'chooseReprompt', { options: optionList }),
+    false,
+    directive !== undefined ? [directive] : undefined,
+  )
+}
+
+function selectTargetOption(
+  action: Extract<PendingSessionAction, { type: 'select_target' }>,
+  optionNumber: string | undefined,
+  targetEntity: string | undefined,
+  resolutionId: string | undefined,
+): SelectableTargetOption | undefined {
+  if (optionNumber !== undefined) {
+    const match = /^(\d+)$/.exec(optionNumber)
+    if (match !== null) {
+      const index = Number.parseInt(match[1]!, 10)
+      if (index >= 1 && index <= action.options.length) {
+        return action.options[index - 1]
+      }
+    }
+  }
+  if (targetEntity !== undefined) {
+    const parsed = parseDynamicTargetId(resolutionId)
+    if (parsed !== undefined) {
+      const option = action.options.find(
+        (candidate) =>
+          candidate.kind === parsed.kind && candidate.id === parsed.id,
+      )
+      if (option !== undefined) {
+        return option
+      }
+      if (action.kind === 'any' || action.kind === parsed.kind) {
+        return {
+          kind: parsed.kind,
+          id: parsed.id,
+          displayName: targetEntity ?? parsed.id,
+        }
+      }
+    }
+    const normalized = normalizeOptionText(targetEntity)
+    if (normalized !== '') {
+      const matches = action.options.filter(
+        (candidate) =>
+          normalizeOptionText(candidate.id) === normalized ||
+          normalizeOptionText(candidate.displayName) === normalized,
+      )
+      if (matches.length === 1) {
+        return matches[0]
+      }
+    }
+  }
+  return undefined
+}
+
+function switchContextInputForAction(
+  action: Extract<PendingSessionAction, { type: 'confirm_action' }>,
+  userId: string,
+  locale: string,
+): SwitchContextInput {
+  return {
+    userId,
+    locale,
+    ...(action.agentId !== undefined ? { agentHint: action.agentId } : {}),
+    ...(action.workspaceId !== undefined
+      ? { workspaceHint: action.workspaceId }
+      : {}),
+    ...(action.targetHint !== undefined
+      ? { targetHint: action.targetHint }
+      : {}),
+  }
 }
 
 interface ProgressiveTurn {
@@ -442,6 +916,23 @@ async function handleYesNo(
   const strings = stringsForLocale(locale)
   const userId = userIdOf(input)
   const action = pendingActionOf(input)
+  const status = await gateway.getStatus(userId, locale)
+  const activeRunning =
+    status.found && (status.status === 'queued' || status.status === 'running')
+  const awaitingApproval = status.found && status.status === 'needs_approval'
+
+  if (awaitingApproval) {
+    setPendingAction(input, undefined)
+    return respond(
+      input,
+      status.speechText.trim() !== ''
+        ? status.speechText
+        : message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+      strings.confirmPinReprompt,
+    )
+  }
 
   if (action?.type === 'confirm_new_session') {
     const agentName = action.agentDisplayName || action.agentId
@@ -466,24 +957,54 @@ async function handleYesNo(
     )
   }
 
-  const status = await gateway.getStatus(userId, locale)
-  const activeRunning =
-    status.found && (status.status === 'queued' || status.status === 'running')
-  const awaitingApproval = status.found && status.status === 'needs_approval'
-
-  if (action?.type === 'waiting_for_job' || activeRunning) {
-    if (awaitingApproval) {
+  if (action?.type === 'confirm_action') {
+    if (!yes) {
       setPendingAction(input, undefined)
       return respond(
         input,
-        status.speechText.trim() !== ''
-          ? status.speechText
-          : message(locale, 'statusNeedsApproval', {
-              agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
-            }),
-        strings.confirmPinReprompt,
+        dialogMessage(locale, 'confirmActionDeclined'),
+        strings.liveReprompt,
       )
     }
+    switch (action.action) {
+      case 'cancel_job': {
+        const result = await gateway.cancel(userId, locale)
+        setPendingAction(input, undefined)
+        return respond(input, result.speechText, strings.liveReprompt)
+      }
+      case 'new_conversation': {
+        await gateway.newConversation(userId)
+        setPendingAction(input, undefined)
+        return respond(input, strings.newConversation, strings.liveReprompt)
+      }
+      case 'switch_agent':
+      case 'switch_workspace':
+      case 'switch_both': {
+        const result = await gateway.switchContext(
+          switchContextInputForAction(action, userId, locale),
+        )
+        return applySwitchContextResult(input, strings, result)
+      }
+    }
+  }
+
+  if (action?.type === 'select_target') {
+    if (!yes) {
+      setPendingAction(input, undefined)
+      return respond(
+        input,
+        dialogMessage(locale, 'confirmActionDeclined'),
+        strings.liveReprompt,
+      )
+    }
+    const reprompt = dialogMessage(locale, 'chooseReprompt', {
+      options: formatOptionList(action.options),
+    })
+    setPendingAction(input, action)
+    return respond(input, reprompt, reprompt)
+  }
+
+  if (action?.type === 'waiting_for_job' || activeRunning) {
     if (yes) {
       const jobId =
         action?.type === 'waiting_for_job' ? action.jobId : status.jobId
@@ -542,19 +1063,6 @@ async function handleYesNo(
     return respond(input, dialogMessage(locale, 'stopWaiting'), undefined, true)
   }
 
-  if (awaitingApproval) {
-    setPendingAction(input, undefined)
-    return respond(
-      input,
-      status.speechText.trim() !== ''
-        ? status.speechText
-        : message(locale, 'statusNeedsApproval', {
-            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
-          }),
-      strings.confirmPinReprompt,
-    )
-  }
-
   if (action?.type === 'agent_followup') {
     if (!yes) {
       setPendingAction(input, undefined)
@@ -570,6 +1078,110 @@ async function handleYesNo(
   }
 
   return respond(input, strings.liveReprompt, strings.liveReprompt)
+}
+
+async function handleRescuedCommand(
+  input: HandlerInput,
+  gateway: BridgeGateway,
+  defaultLocale: string,
+  options: SkillHandlerOptions,
+  rescued: RescuedCommand,
+): Promise<Response> {
+  const locale = localeOf(input, defaultLocale)
+  const reprompt = dialogMessage(locale, 'confirmActionReprompt')
+  switch (rescued.kind) {
+    case 'status':
+    case 'result':
+      return await waitOnStatus(input, gateway, defaultLocale, options)
+    case 'cancel_job':
+      setPendingAction(input, {
+        type: 'confirm_action',
+        action: 'cancel_job',
+      })
+      return respond(
+        input,
+        dialogMessage(locale, 'confirmActionCancelJob'),
+        reprompt,
+      )
+    case 'new_conversation':
+      setPendingAction(input, {
+        type: 'confirm_action',
+        action: 'new_conversation',
+      })
+      return respond(
+        input,
+        dialogMessage(locale, 'confirmActionNewConversation'),
+        reprompt,
+      )
+    case 'start_switch':
+      return await presentSwitchSelector(
+        input,
+        gateway,
+        locale,
+        rescued.targetKind,
+        false,
+      )
+    case 'switch_target': {
+      const resolved = rescued.resolved
+      if (resolved !== undefined) {
+        const hasAgent = resolved.agentId !== undefined
+        const hasWorkspace = resolved.workspaceId !== undefined
+        if (hasAgent && hasWorkspace) {
+          setPendingAction(input, {
+            type: 'confirm_action',
+            action: 'switch_both',
+            agentId: resolved.agentId!,
+            workspaceId: resolved.workspaceId!,
+          })
+          return respond(
+            input,
+            dialogMessage(locale, 'confirmActionSwitchBoth', {
+              agent: resolved.agentDisplayName ?? resolved.agentId ?? '',
+              workspace:
+                resolved.workspaceDisplayName ?? resolved.workspaceId ?? '',
+            }),
+            reprompt,
+          )
+        }
+        if (hasAgent) {
+          setPendingAction(input, {
+            type: 'confirm_action',
+            action: 'switch_agent',
+            agentId: resolved.agentId!,
+          })
+          return respond(
+            input,
+            dialogMessage(locale, 'confirmActionSwitchAgent', {
+              target: resolved.agentDisplayName ?? resolved.agentId ?? '',
+            }),
+            reprompt,
+          )
+        }
+        if (hasWorkspace) {
+          setPendingAction(input, {
+            type: 'confirm_action',
+            action: 'switch_workspace',
+            workspaceId: resolved.workspaceId!,
+          })
+          return respond(
+            input,
+            dialogMessage(locale, 'confirmActionSwitchWorkspace', {
+              target:
+                resolved.workspaceDisplayName ?? resolved.workspaceId ?? '',
+            }),
+            reprompt,
+          )
+        }
+      }
+      return await presentSwitchSelector(
+        input,
+        gateway,
+        locale,
+        rescued.targetKind,
+        true,
+      )
+    }
+  }
 }
 
 /**
@@ -591,6 +1203,7 @@ export function createSkillHandlers(
       const locale = localeOf(input, defaultLocale)
       const strings = stringsForLocale(locale)
       const userId = userIdOf(input)
+      const directive = await switchOptionsDirectives(gateway, userId)
       await gateway.startConversation(userId)
       const status = await gateway.getStatus(userId, locale)
       if (
@@ -601,7 +1214,13 @@ export function createSkillHandlers(
       ) {
         if (status.status === 'needs_approval') {
           setPendingAction(input, undefined)
-          return respond(input, status.speechText, strings.confirmPinReprompt)
+          return respond(
+            input,
+            status.speechText,
+            strings.confirmPinReprompt,
+            false,
+            directive,
+          )
         }
         if (status.jobId !== undefined) {
           setPendingAction(input, {
@@ -611,12 +1230,24 @@ export function createSkillHandlers(
         } else {
           setPendingAction(input, undefined)
         }
-        return respond(input, status.speechText, strings.waitingReprompt)
+        return respond(
+          input,
+          status.speechText,
+          strings.waitingReprompt,
+          false,
+          directive,
+        )
       }
 
       setPendingAction(input, undefined)
       if (dialogStyle === 'guided') {
-        return respond(input, strings.welcome, strings.welcomeReprompt)
+        return respond(
+          input,
+          strings.welcome,
+          strings.welcomeReprompt,
+          false,
+          directive,
+        )
       }
       const active = await gateway.getActiveContext(userId)
       const agentName = active.agentDisplayName ?? active.agentId
@@ -625,12 +1256,16 @@ export function createSkillHandlers(
           input,
           dialogMessage(locale, 'welcomeLiveAgent', { agent: agentName }),
           strings.liveReprompt,
+          false,
+          directive,
         )
       }
       return respond(
         input,
         strings.welcomeLiveNoAgent,
         strings.welcomeLiveNoAgentReprompt,
+        false,
+        directive,
       )
     },
   }
@@ -644,6 +1279,23 @@ export function createSkillHandlers(
       if (query === undefined) {
         const strings = stringsForLocale(localeOf(input, defaultLocale))
         return respond(input, strings.askEmpty, strings.askEmptyReprompt)
+      }
+      if (typeof gateway.classifyAskCommand === 'function') {
+        const locale = localeOf(input, defaultLocale)
+        const rescued = await gateway.classifyAskCommand({
+          userId: userIdOf(input),
+          locale,
+          query,
+        })
+        if (rescued !== null) {
+          return await handleRescuedCommand(
+            input,
+            gateway,
+            defaultLocale,
+            options,
+            rescued,
+          )
+        }
       }
       return await executeAsk(input, gateway, defaultLocale, options, query)
     },
@@ -666,26 +1318,162 @@ export function createSkillHandlers(
         targetHint,
       })
       if (!result.ok) {
+        if (
+          typeof gateway.listSwitchOptions === 'function' &&
+          (result.errorCode === 'AGENT_NOT_FOUND' ||
+            result.errorCode === 'WORKSPACE_NOT_FOUND' ||
+            result.errorCode === 'AMBIGUOUS_MATCH')
+        ) {
+          const derivedKind =
+            result.hintKind ??
+            (result.errorCode === 'AGENT_NOT_FOUND'
+              ? 'agent'
+              : result.errorCode === 'WORKSPACE_NOT_FOUND'
+                ? 'workspace'
+                : 'any')
+          return await presentSwitchSelector(
+            input,
+            gateway,
+            locale,
+            derivedKind,
+            true,
+          )
+        }
         setPendingAction(input, undefined)
         return respond(input, result.speechText, strings.liveReprompt)
       }
-      if (result.hasExistingSession === true) {
-        const agentId = result.agentId ?? ''
-        const agentDisplayName = result.agentDisplayName ?? result.agentId ?? ''
-        setPendingAction(input, {
-          type: 'confirm_new_session',
-          agentId,
-          agentDisplayName,
-          workspaceId: result.workspaceId ?? null,
-        })
+      return applySwitchContextResult(input, strings, result)
+    },
+  }
+
+  const startSwitchHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === 'StartSwitchIntent'
+    },
+    async handle(input): Promise<Response> {
+      const locale = localeOf(input, defaultLocale)
+      const strings = stringsForLocale(locale)
+      const userId = userIdOf(input)
+      const status = await gateway.getStatus(userId, locale)
+      if (status.found && status.status === 'needs_approval') {
+        setPendingAction(input, undefined)
         return respond(
           input,
-          result.speechText,
-          strings.confirmNewSessionReprompt,
+          message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+          strings.confirmPinReprompt,
         )
       }
-      setPendingAction(input, { type: 'agent_followup' })
-      return respond(input, result.speechText, strings.liveReprompt)
+      const resolution = slotResolution(input, 'contextKind')
+      const kind =
+        resolution.id === 'agent' || resolution.id === 'workspace'
+          ? resolution.id
+          : undefined
+      if (kind === undefined) {
+        setPendingAction(input, undefined)
+        return respond(
+          input,
+          dialogMessage(locale, 'chooseContextKindPrompt'),
+          strings.liveReprompt,
+        )
+      }
+      return await presentSwitchSelector(input, gateway, locale, kind, false)
+    },
+  }
+
+  const selectOptionHandler: RequestHandler = {
+    canHandle(input): boolean {
+      return intentName(input) === 'SelectOptionIntent'
+    },
+    async handle(input): Promise<Response> {
+      const locale = localeOf(input, defaultLocale)
+      const strings = stringsForLocale(locale)
+      const userId = userIdOf(input)
+      const status = await gateway.getStatus(userId, locale)
+      if (status.found && status.status === 'needs_approval') {
+        setPendingAction(input, undefined)
+        return respond(
+          input,
+          message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+          strings.confirmPinReprompt,
+        )
+      }
+      const action = pendingActionOf(input)
+      const optionNumber = slotValue(input, 'optionNumber')
+      const targetEntity = slotValue(input, 'targetEntity')
+      const resolution = slotResolution(input, 'targetEntity')
+
+      if (action?.type === 'select_target') {
+        const selected = selectTargetOption(
+          action,
+          optionNumber,
+          targetEntity,
+          resolution.id,
+        )
+        if (selected !== undefined) {
+          const result = await gateway.switchContext({
+            userId,
+            locale,
+            ...(selected.kind === 'agent'
+              ? { agentHint: selected.id }
+              : { workspaceHint: selected.id }),
+          })
+          return applySwitchContextResult(input, strings, result)
+        }
+        const optionList = formatOptionList(action.options)
+        setPendingAction(input, action)
+        return respond(
+          input,
+          dialogMessage(locale, 'chooseInvalidOption', {
+            options: optionList,
+          }),
+          dialogMessage(locale, 'chooseReprompt', { options: optionList }),
+        )
+      }
+
+      if (targetEntity !== undefined) {
+        const parsed = parseDynamicTargetId(resolution.id)
+        if (parsed !== undefined) {
+          const targetName = resolution.name ?? targetEntity
+          if (parsed.kind === 'agent') {
+            setPendingAction(input, {
+              type: 'confirm_action',
+              action: 'switch_agent',
+              agentId: parsed.id,
+            })
+            return respond(
+              input,
+              dialogMessage(locale, 'confirmActionSwitchAgent', {
+                target: targetName,
+              }),
+              dialogMessage(locale, 'confirmActionReprompt'),
+            )
+          }
+          setPendingAction(input, {
+            type: 'confirm_action',
+            action: 'switch_workspace',
+            workspaceId: parsed.id,
+          })
+          return respond(
+            input,
+            dialogMessage(locale, 'confirmActionSwitchWorkspace', {
+              target: targetName,
+            }),
+            dialogMessage(locale, 'confirmActionReprompt'),
+          )
+        }
+      }
+      if (action !== undefined) {
+        setPendingAction(input, action)
+      }
+      return respond(
+        input,
+        dialogMessage(locale, 'fallbackContextHint'),
+        strings.fallbackReprompt,
+      )
     },
   }
 
@@ -836,9 +1624,54 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return intentName(input) === 'AMAZON.FallbackIntent'
     },
-    handle(input): Response {
-      const strings = stringsForLocale(localeOf(input, defaultLocale))
-      return respond(input, strings.fallback, strings.fallbackReprompt)
+    async handle(input): Promise<Response> {
+      const locale = localeOf(input, defaultLocale)
+      const strings = stringsForLocale(locale)
+      const userId = userIdOf(input)
+      const action = pendingActionOf(input)
+      const status = await gateway.getStatus(userId, locale)
+      if (status.found && status.status === 'needs_approval') {
+        if (action !== undefined) {
+          setPendingAction(input, action)
+        }
+        return respond(
+          input,
+          message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+          strings.confirmPinReprompt,
+        )
+      }
+      if (action?.type === 'select_target') {
+        const options = formatOptionList(action.options)
+        const speech = dialogMessage(locale, 'chooseReprompt', { options })
+        const directive = await switchOptionsDirectives(gateway, userId)
+        setPendingAction(input, action)
+        return respond(input, speech, speech, false, directive)
+      }
+      if (
+        action?.type === 'confirm_action' ||
+        action?.type === 'confirm_new_session'
+      ) {
+        const speech = dialogMessage(locale, 'confirmActionReprompt')
+        setPendingAction(input, action)
+        return respond(input, speech, speech)
+      }
+      if (
+        status.found &&
+        (status.status === 'queued' || status.status === 'running')
+      ) {
+        return respond(
+          input,
+          dialogMessage(locale, 'fallbackWaitingHint'),
+          strings.waitingReprompt,
+        )
+      }
+      return respond(
+        input,
+        dialogMessage(locale, 'fallbackContextHint'),
+        strings.fallbackReprompt,
+      )
     },
   }
 
@@ -860,6 +1693,8 @@ export function createSkillHandlers(
     launchHandler,
     askHandler,
     switchHandler,
+    startSwitchHandler,
+    selectOptionHandler,
     newConversationHandler,
     statusHandler,
     resultHandler,

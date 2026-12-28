@@ -135,6 +135,128 @@ describe('AcpDriver', () => {
     },
   )
 
+  it('defers an execute stub only when deferReadOnlyExecuteStub is enabled', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      const handle = await driver.startRun(
+        input('readonly shell'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          deferReadOnlyExecuteStub: true,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() => events.some((event) => event.type === 'progress'))
+      expect(events.find((event) => event.type === 'progress')).toMatchObject({
+        toolName: 'shell',
+        summary: 'shell',
+      })
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some((event) => event.type === 'needs_approval')).toBe(
+        false,
+      )
+      await handle.cancel()
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
+  it.each([
+    ['readonly reuse pending', 'call-pending'],
+    ['readonly reuse pending read update', 'call-pending-read'],
+  ])(
+    'fails closed when a tool call reuses a pending execute toolCallId (%s)',
+    async (query, approvalId) => {
+      const driver = new AcpDriver()
+      try {
+        const events: NormalizedEvent[] = []
+        await driver.startRun(
+          input(query),
+          {
+            command: fixture,
+            initTimeoutMs: 3000,
+            deferReadOnlyExecuteStub: true,
+          },
+          (event) => events.push(event),
+        )
+        await waitFor(() =>
+          events.some((event) => event.type === 'needs_approval'),
+        )
+        expect(events.find((event) => event.type === 'needs_approval')).toEqual(
+          {
+            type: 'needs_approval',
+            approvalId,
+            summary: 'shell',
+          },
+        )
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(events.some(settled)).toBe(false)
+      } finally {
+        await driver.shutdown()
+      }
+    },
+  )
+
+  it('does not inherit safeExecute when a new tool_call reuses a toolCallId', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('readonly reuse call'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-reuse',
+        summary: 'shell',
+      })
+      expect(events.some((event) => event.type === 'completed')).toBe(false)
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
+  it('still fails closed immediately on read-only edit stubs when deferral is enabled', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('readonly edit'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+          deferReadOnlyExecuteStub: true,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-guard',
+        summary: 'Write file',
+      })
+      expect(events.some((event) => event.type === 'progress')).toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
   it('fails closed when only rawName identifies a write tool', async () => {
     const driver = new AcpDriver()
     const { events } = await collect(driver, 'readonly raw name')
@@ -756,6 +878,56 @@ describe('AcpDriver', () => {
         } finally {
           await driver.shutdown()
         }
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('does not leak the raw cwd path in read-only progress or approval summaries', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-leak-'))
+    try {
+      const driver = new AcpDriver()
+      try {
+        const events: NormalizedEvent[] = []
+        await driver.startRun(
+          input('readonly shell cwd leak', {
+            cwd: workspace,
+            securityMode: 'read-only',
+          }),
+          {
+            command: fixture,
+            initTimeoutMs: 3000,
+            env: { ACP_MOCK_WORKSPACE: workspace },
+          },
+          (event) => events.push(event),
+        )
+        await waitFor(() =>
+          events.some((event) => event.type === 'needs_approval'),
+        )
+
+        const progress = events.filter(
+          (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+            event.type === 'progress',
+        )
+        expect(progress.length).toBeGreaterThan(0)
+        for (const event of progress) {
+          expect(event.summary).not.toContain(workspace)
+        }
+        const approval = events.find(
+          (
+            event,
+          ): event is Extract<NormalizedEvent, { type: 'needs_approval' }> =>
+            event.type === 'needs_approval',
+        )
+        expect(approval).toEqual({
+          type: 'needs_approval',
+          approvalId: 'call-shell-cwd-leak',
+          summary: 'shell',
+        })
+        expect(JSON.stringify(events)).not.toContain(workspace)
+      } finally {
+        await driver.shutdown()
       }
     } finally {
       rmSync(workspace, { recursive: true, force: true })

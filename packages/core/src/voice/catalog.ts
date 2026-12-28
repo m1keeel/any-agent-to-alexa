@@ -35,6 +35,12 @@ export interface VoiceRoutingCatalog {
   workspaceKeywords: string[]
   compoundSeparators: string[]
   reverseCompoundSeparators: string[]
+  switchVerbs: string[]
+  commandLeadingWrappers: string[]
+  statusPhrases: string[]
+  resultPhrases: string[]
+  cancelPhrases: string[]
+  newConversationPhrases: string[]
 }
 
 export interface VoiceInvocationCatalog {
@@ -60,6 +66,12 @@ export interface PartialVoiceRoutingCatalog {
   workspaceKeywords?: string[]
   compoundSeparators?: string[]
   reverseCompoundSeparators?: string[]
+  switchVerbs?: string[]
+  commandLeadingWrappers?: string[]
+  statusPhrases?: string[]
+  resultPhrases?: string[]
+  cancelPhrases?: string[]
+  newConversationPhrases?: string[]
 }
 
 export interface PartialVoiceInvocationCatalog {

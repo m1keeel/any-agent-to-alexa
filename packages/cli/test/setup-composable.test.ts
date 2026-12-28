@@ -762,7 +762,14 @@ describe('aata setup init', () => {
         interactive: false,
       }),
     ).toBe(0)
-    expect(parseJson(dryCapture.out)).toMatchObject({ status: 'planned' })
+    const dryPayload = parseJson(dryCapture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(dryPayload.status).toBe('planned')
+    expect(dryPayload.changed).toBe(false)
+    expect(dryPayload.actions.length).toBeGreaterThan(0)
     expect(existsSync(join(dryDir, 'setup.json'))).toBe(false)
     expect(existsSync(join(dryDir, 'skill-package'))).toBe(false)
 
@@ -1339,7 +1346,11 @@ describe('Commander routing for setup root and subcommands', () => {
       '--json',
     ])
     expect(dry.code).toBe(0)
-    expect(dry.payload).toMatchObject({ status: 'planned' })
+    expect(dry.payload).toMatchObject({
+      status: 'planned',
+      changed: false,
+    })
+    expect((dry.payload['actions'] as unknown[]).length).toBeGreaterThan(0)
     expect(existsSync(join(dryDir, 'setup.json'))).toBe(false)
 
     const pair = await runMainJson([
@@ -1507,7 +1518,14 @@ describe('setup --resume non-interactive handoff', () => {
         interactive: false,
       }),
     ).toBe(0)
-    expect(parseJson(dryCapture.out)).toMatchObject({ status: 'planned' })
+    const dryPayload = parseJson(dryCapture.out) as {
+      status: string
+      changed: boolean
+      actions: unknown[]
+    }
+    expect(dryPayload.status).toBe('planned')
+    expect(dryPayload.changed).toBe(false)
+    expect(dryPayload.actions.length).toBeGreaterThan(0)
     expect(existsSync(configPath)).toBe(false)
     expect(readFileSync(join(dir, 'setup.json'), 'utf8')).toBe(beforeSetup)
 

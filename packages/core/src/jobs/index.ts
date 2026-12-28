@@ -25,8 +25,10 @@ import type {
   SecurityMode,
   SwitchContextInput,
   SwitchContextResult,
+  SwitchOptionsSnapshot,
   WaitStatusInput,
 } from '../contracts/index.js'
+import type { RescuedCommand } from '../router/command-rescue.js'
 import { DriverError } from '../errors.js'
 import type {
   NotificationDispatchInput,
@@ -41,6 +43,7 @@ import type {
 import { PolicyEngine, suggestWritableWorkspace } from '../policy/index.js'
 import type { AgentWorkspaceResolver } from '../router/index.js'
 import { extractAgentHint } from '../router/agent-hint.js'
+import { classifyRescuedCommand } from '../router/command-rescue.js'
 import type { SqliteStore } from '../storage/index.js'
 import { VoiceFormatter } from '../voice/index.js'
 import {
@@ -433,7 +436,12 @@ export class JobManager implements BridgeGateway {
     )
     const prompt =
       this.config.voice.includePromptHint && externalSessionId === null
-        ? this.voice.buildPrompt(query, locale, this.config.voice.dialogStyle)
+        ? this.voice.buildPrompt(
+            query,
+            locale,
+            this.config.voice.dialogStyle,
+            securityMode,
+          )
         : query
 
     // Pre-flight confirm-write gate: fail closed without a configured PIN and
@@ -1246,6 +1254,47 @@ export class JobManager implements BridgeGateway {
     return result
   }
 
+  async listSwitchOptions(userId: string): Promise<SwitchOptionsSnapshot> {
+    const active = await this.getActiveContext(userId)
+    const agents = Object.entries(this.config.agents)
+      .filter(([, agent]) => agent.enabled)
+      .map(([id, agent]) => ({
+        id,
+        displayName: agent.displayName,
+        aliases: [...agent.aliases],
+      }))
+    const workspaces = Object.entries(this.config.workspaces).map(
+      ([id, workspace]) => ({
+        id,
+        displayName: workspace.displayName,
+        aliases: [...workspace.aliases],
+      }),
+    )
+    return {
+      ...(active.agentId !== undefined
+        ? { activeAgentId: active.agentId }
+        : {}),
+      activeWorkspaceId: active.workspaceId ?? null,
+      agents,
+      workspaces,
+    }
+  }
+
+  async classifyAskCommand(input: {
+    userId: string
+    locale: string
+    query: string
+  }): Promise<RescuedCommand | null> {
+    const activeJob = this.store.findLatestActiveJob(input.userId)
+    return classifyRescuedCommand({
+      query: input.query,
+      locale: input.locale,
+      userId: input.userId,
+      resolver: this.resolver,
+      hasActiveJob: activeJob !== null,
+    })
+  }
+
   async detachFromVoice(userId: string, jobId?: string): Promise<void> {
     const job =
       jobId !== undefined
@@ -2041,6 +2090,9 @@ export class JobManager implements BridgeGateway {
       return {
         ok: false,
         errorCode: resolution.errorCode,
+        ...(resolution.hintKind !== undefined
+          ? { hintKind: resolution.hintKind }
+          : {}),
         speechText: errorSpeech(locale, resolution.errorCode),
       }
     }

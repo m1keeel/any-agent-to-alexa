@@ -5,6 +5,7 @@ import {
   damerauLevenshtein,
   matchSpokenEntity,
   normalizeSpokenTerm,
+  splitAtFuzzySeparator,
 } from '../src/index.js'
 import { makeConfig } from './helpers.js'
 
@@ -139,6 +140,7 @@ describe('AgentWorkspaceResolver', () => {
     expect(resolver.resolve({ userId: 'u1', agentHint: 'spotify' })).toEqual({
       ok: false,
       errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'agent',
     })
     expect(
       resolver.resolve({
@@ -146,7 +148,11 @@ describe('AgentWorkspaceResolver', () => {
         agentHint: 'claude',
         workspaceHint: 'nowhere',
       }),
-    ).toEqual({ ok: false, errorCode: 'WORKSPACE_NOT_FOUND' })
+    ).toEqual({
+      ok: false,
+      errorCode: 'WORKSPACE_NOT_FOUND',
+      hintKind: 'workspace',
+    })
     store.close()
   })
 
@@ -157,6 +163,7 @@ describe('AgentWorkspaceResolver', () => {
     expect(resolver.resolve({ userId: 'u1', agentHint: 'offline' })).toEqual({
       ok: false,
       errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'agent',
     })
     store.close()
   })
@@ -314,6 +321,7 @@ describe('AgentWorkspaceResolver', () => {
     expect(resolver.resolve({ userId: 'u1' })).toEqual({
       ok: false,
       errorCode: 'AGENT_NOT_SPECIFIED',
+      hintKind: 'any',
     })
     store.close()
   })
@@ -370,7 +378,14 @@ describe('AgentWorkspaceResolver targetHint', () => {
         lab: {
           path: '/tmp/lab',
           displayName: 'Voice Lab',
-          aliases: ['lab'],
+          aliases: ['lab', 'laboratorio'],
+          defaultAgentId: 'claude',
+          securityModeOverrides: {},
+        },
+        pin: {
+          path: '/tmp/pin',
+          displayName: 'Pin',
+          aliases: ['pin'],
           defaultAgentId: 'claude',
           securityModeOverrides: {},
         },
@@ -484,28 +499,151 @@ describe('AgentWorkspaceResolver targetHint', () => {
     expect(resolver.resolve({ userId: 'u1', targetHint: 'backend' })).toEqual({
       ok: false,
       errorCode: 'AMBIGUOUS_MATCH',
+      hintKind: 'any',
     })
     expect(resolver.resolve({ userId: 'u1', targetHint: 'spotify' })).toEqual({
       ok: false,
       errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'any',
     })
     expect(
       resolver.resolve({ userId: 'u1', targetHint: 'proyecto nowhere' }),
     ).toEqual({
       ok: false,
       errorCode: 'WORKSPACE_NOT_FOUND',
+      hintKind: 'workspace',
     })
     expect(
       resolver.resolve({ userId: 'u1', targetHint: 'agente spotify' }),
     ).toEqual({
       ok: false,
       errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'agent',
     })
     expect(
       resolver.resolve({ userId: 'u1', targetHint: 'Claude en nowhere' }),
     ).toEqual({
       ok: false,
       errorCode: 'WORKSPACE_NOT_FOUND',
+      hintKind: 'workspace',
+    })
+    store.close()
+  })
+
+  it('resolves fuzzy keyword and separator speech without homophone lists', () => {
+    const config = targetConfig()
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'la gente AGY y al proyecto laboratorio',
+      }),
+    ).toEqual({ ok: true, agentId: 'antigravity', workspaceId: 'lab' })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'en-US',
+        targetHint: 'woke space lab and agent claude',
+      }),
+    ).toEqual({ ok: true, agentId: 'claude', workspaceId: 'lab' })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'proyecto pin y a la gente agy',
+      }),
+    ).toEqual({ ok: true, agentId: 'antigravity', workspaceId: 'pin' })
+    store.close()
+  })
+
+  it('does not split hyphenated exact entity names across short separators', () => {
+    const config = makeConfig((input) => {
+      input['agents'] = {
+        work: {
+          driver: 'generic-cli',
+          displayName: 'Work',
+          aliases: ['work'],
+          enabled: true,
+          driverConfig: {},
+        },
+      }
+      input['workspaces'] = {
+        progress: {
+          path: '/tmp/progress',
+          displayName: 'Progress',
+          aliases: ['progress'],
+          defaultAgentId: 'work',
+          securityModeOverrides: {},
+        },
+        'work-in-progress': {
+          path: '/tmp/wip',
+          displayName: 'Work In Progress',
+          aliases: ['work-in-progress', 'work in progress'],
+          defaultAgentId: 'work',
+          securityModeOverrides: {},
+        },
+      }
+    })
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+
+    expect(splitAtFuzzySeparator('work-in-progress', ['in'])).toBeNull()
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'en-US',
+        targetHint: 'work-in-progress',
+      }),
+    ).toEqual({
+      ok: true,
+      agentId: 'work',
+      workspaceId: 'work-in-progress',
+      usedWorkspaceDefaultAgent: true,
+    })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'en-US',
+        targetHint: 'work in progress',
+      }),
+    ).toEqual({
+      ok: true,
+      agentId: 'work',
+      workspaceId: 'work-in-progress',
+      usedWorkspaceDefaultAgent: true,
+    })
+    store.close()
+  })
+
+  it('preserves compound failures when prefixed targets fail (#83)', () => {
+    const config = targetConfig()
+    const store = new SqliteStore(':memory:')
+    const resolver = new AgentWorkspaceResolver(config, store)
+
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'al proyecto pin y al agente nonexistent',
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'AGENT_NOT_FOUND',
+      hintKind: 'agent',
+    })
+    expect(
+      resolver.resolve({
+        userId: 'u1',
+        locale: 'es-ES',
+        targetHint: 'al agente claude y al proyecto nonexistent',
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'WORKSPACE_NOT_FOUND',
+      hintKind: 'workspace',
     })
     store.close()
   })

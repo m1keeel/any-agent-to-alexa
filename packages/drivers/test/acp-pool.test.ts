@@ -171,6 +171,147 @@ describe('AcpDriver keep-alive pool', () => {
     expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(3)
   })
 
+  it('never reuses a process across deferReadOnlyExecuteStub changes', async () => {
+    const dir = tempDir()
+    const logPath = join(dir, 'acp.log')
+    const driver = makeDriver()
+    const env = { ACP_POOL_LOG: logPath }
+    const first = await runTurn(
+      driver,
+      'first',
+      { keepAliveMs: 5000, env, deferReadOnlyExecuteStub: false },
+      { securityMode: 'read-only' },
+    )
+    await runTurn(
+      driver,
+      'second',
+      { keepAliveMs: 5000, env, deferReadOnlyExecuteStub: true },
+      {
+        ...(first.sessionId !== undefined
+          ? { externalSessionId: first.sessionId }
+          : {}),
+        securityMode: 'read-only',
+      },
+    )
+    const log = readLog(logPath)
+    expect(log.filter((entry) => entry.event === 'spawn')).toHaveLength(2)
+    expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(2)
+  })
+
+  it('fails closed and does not release an unresolved execute stub to the pool', async () => {
+    const dir = tempDir()
+    const workspace = tempDir()
+    const logPath = join(dir, 'acp.log')
+    const driver = makeDriver()
+    const config = {
+      keepAliveMs: 5000,
+      deferReadOnlyExecuteStub: true,
+      env: { ACP_POOL_LOG: logPath },
+    }
+    const events: NormalizedEvent[] = []
+    await driver.startRun(
+      input('unresolved stub', { cwd: workspace }),
+      { command: fixture, initTimeoutMs: 3000, ...config },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some((event) => event.type === 'needs_approval'))
+    expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+      type: 'needs_approval',
+      approvalId: 'call-unresolved',
+      summary: 'shell',
+    })
+    expect(events.some((event) => event.type === 'completed')).toBe(false)
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+    expect(JSON.stringify(events)).not.toContain(workspace)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const bound = events.find((event) => event.type === 'session_bound')
+    const sessionId =
+      bound?.type === 'session_bound' ? bound.externalSessionId : undefined
+    expect(sessionId).toBeDefined()
+    const second = await runTurn(driver, 'second', config, {
+      cwd: workspace,
+      ...(sessionId !== undefined ? { externalSessionId: sessionId } : {}),
+    })
+    expect(second.events).toContainEqual({
+      type: 'completed',
+      rawText: 'pong second',
+    })
+    const log = readLog(logPath)
+    expect(log.filter((entry) => entry.event === 'spawn')).toHaveLength(2)
+    expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(2)
+  })
+
+  it('fails closed and does not release a reused pending execute toolCallId to the pool', async () => {
+    const dir = tempDir()
+    const workspace = tempDir()
+    const logPath = join(dir, 'acp.log')
+    const driver = makeDriver()
+    const config = {
+      keepAliveMs: 5000,
+      deferReadOnlyExecuteStub: true,
+      env: { ACP_POOL_LOG: logPath },
+    }
+    const events: NormalizedEvent[] = []
+    await driver.startRun(
+      input('reuse pending stub', { cwd: workspace }),
+      { command: fixture, initTimeoutMs: 3000, ...config },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some((event) => event.type === 'needs_approval'))
+    expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+      type: 'needs_approval',
+      approvalId: 'call-pending',
+      summary: 'shell',
+    })
+    expect(events.some((event) => event.type === 'completed')).toBe(false)
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+    expect(JSON.stringify(events)).not.toContain(workspace)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const bound = events.find((event) => event.type === 'session_bound')
+    const sessionId =
+      bound?.type === 'session_bound' ? bound.externalSessionId : undefined
+    expect(sessionId).toBeDefined()
+    const second = await runTurn(driver, 'second', config, {
+      cwd: workspace,
+      ...(sessionId !== undefined ? { externalSessionId: sessionId } : {}),
+    })
+    expect(second.events).toContainEqual({
+      type: 'completed',
+      rawText: 'pong second',
+    })
+    const log = readLog(logPath)
+    expect(log.filter((entry) => entry.event === 'spawn')).toHaveLength(2)
+    expect(log.filter((entry) => entry.event === 'initialize')).toHaveLength(2)
+  })
+
+  it('fails closed for a title-only execute command stub at turn end', async () => {
+    const workspace = tempDir()
+    const driver = makeDriver()
+    const events: NormalizedEvent[] = []
+    await driver.startRun(
+      input('title unresolved stub', { cwd: workspace }),
+      {
+        command: fixture,
+        initTimeoutMs: 3000,
+        keepAliveMs: 5000,
+        deferReadOnlyExecuteStub: true,
+      },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some((event) => event.type === 'needs_approval'))
+    const approval = events.find(
+      (event): event is Extract<NormalizedEvent, { type: 'needs_approval' }> =>
+        event.type === 'needs_approval',
+    )
+    expect(approval).toMatchObject({
+      type: 'needs_approval',
+      approvalId: 'call-title-unresolved',
+    })
+    expect(approval?.summary).not.toContain(workspace)
+    expect(events.some((event) => event.type === 'completed')).toBe(false)
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+  })
+
   it('disables pooling when keepAliveMs is 0', async () => {
     const dir = tempDir()
     const logPath = join(dir, 'acp.log')

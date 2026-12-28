@@ -70,8 +70,9 @@ export interface DriverRegistryPort {
 }
 
 import type { SupportedLocale } from '../voice/locales-manifest.js'
+import type { RescuedCommand } from '../router/command-rescue.js'
 
-export type { SupportedLocale }
+export type { RescuedCommand, SupportedLocale }
 
 export interface AskBridgeInput {
   userId: string
@@ -169,6 +170,20 @@ export interface SwitchContextResult {
   hasExistingSession?: boolean
   speechText: string
   errorCode?: string
+  hintKind?: 'agent' | 'workspace' | 'any'
+}
+
+export interface SwitchOptionItem {
+  id: string
+  displayName: string
+  aliases: string[]
+}
+
+export interface SwitchOptionsSnapshot {
+  activeAgentId?: string
+  activeWorkspaceId?: string | null
+  agents: SwitchOptionItem[]
+  workspaces: SwitchOptionItem[]
 }
 
 export interface JobStatusResult {
@@ -272,6 +287,12 @@ export interface BridgeGateway {
   ): Promise<{ cleared: boolean }>
   detachFromVoice?(userId: string, jobId?: string): Promise<void>
   endVoiceSession?(userId: string, deviceId?: string): Promise<void> | void
+  listSwitchOptions?(userId: string): Promise<SwitchOptionsSnapshot>
+  classifyAskCommand?(input: {
+    userId: string
+    locale: string
+    query: string
+  }): Promise<RescuedCommand | null>
 }
 
 export type JobStatus =

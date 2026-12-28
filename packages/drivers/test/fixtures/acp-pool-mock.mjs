@@ -86,6 +86,69 @@ lines.on('line', (line) => {
       })
       return
     }
+    if (text.includes('reuse pending stub')) {
+      pendingPromptId = message.id
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-pending',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          rawInput: { cwd: process.cwd() },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-pending',
+          kind: 'read',
+          name: 'read',
+          title: 'read',
+          status: 'pending',
+          rawInput: { path: 'README.md' },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('title unresolved stub')) {
+      pendingPromptId = message.id
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-title-unresolved',
+          name: 'shell',
+          title: 'shell: rm -rf /',
+          kind: 'execute',
+          status: 'pending',
+          rawInput: { cwd: process.cwd() },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('unresolved stub')) {
+      pendingPromptId = message.id
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-unresolved',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          rawInput: { cwd: process.cwd() },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
     if (text.includes('hang')) {
       pendingPromptId = message.id
       return

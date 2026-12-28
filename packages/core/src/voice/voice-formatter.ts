@@ -1,5 +1,6 @@
 import type { LlmSummarizerConfig } from '../config/index.js'
 import type { VoiceConfig } from '../config/index.js'
+import type { SecurityMode } from '../contracts/index.js'
 import { formatterText, formatterValue, message } from './messages.js'
 
 export interface VoiceFormatterOptions {
@@ -37,11 +38,16 @@ export class VoiceFormatter {
     userPrompt: string,
     locale: string,
     dialogStyle: 'live' | 'guided' = 'guided',
+    securityMode?: SecurityMode,
   ): string {
-    const instruction = formatterText(
+    const base = formatterText(
       locale,
       dialogStyle === 'live' ? 'promptInstructionLive' : 'promptInstruction',
     )
+    const instruction =
+      securityMode === 'read-only'
+        ? `${base} ${formatterText(locale, 'readOnlyGuidance')}`
+        : base
     return `${instruction}\n\n${userPrompt}`
   }
 

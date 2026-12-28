@@ -97,6 +97,70 @@ function setup(options: {
 }
 
 describe('sticky active agent and prompt optimization', () => {
+  it('appends localized read-only guidance only to initial read-only prompts', async () => {
+    const prompts: string[] = []
+    let runs = 0
+    const driver = fakeDriver(async (input, emit) => {
+      runs += 1
+      prompts.push(input.prompt)
+      emit({ type: 'session_bound', externalSessionId: `session-${runs}` })
+      emit({ type: 'completed', rawText: 'done' })
+      return { cancel: async () => undefined }
+    })
+    const { manager } = setup({ driver })
+
+    await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'check the tests',
+    })
+    expect(prompts[0]).toContain('This workspace is read-only.')
+    expect(prompts[0]).toContain('read, glob, grep, list')
+
+    await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'and now?',
+    })
+    expect(prompts[1]).not.toContain('This workspace is read-only.')
+
+    await manager.ask({
+      userId: 'u2',
+      locale: 'es-ES',
+      query: 'revisa los tests',
+    })
+    expect(prompts[2]).toContain('Este espacio de trabajo es de solo lectura.')
+  })
+
+  it('omits read-only guidance when the resolved security mode is writable', async () => {
+    const prompts: string[] = []
+    const driver = fakeDriver(async (input, emit) => {
+      prompts.push(input.prompt)
+      emit({ type: 'completed', rawText: 'done' })
+      return { cancel: async () => undefined }
+    })
+    const { manager } = setup({
+      driver,
+      configure: (input) => {
+        const agents = input['agents'] as Record<
+          string,
+          Record<string, unknown>
+        >
+        if (agents['claude'] !== undefined) {
+          agents['claude']['securityMode'] = 'auto'
+        }
+      },
+    })
+
+    await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'check the tests',
+    })
+    expect(prompts[0]).toContain('live spoken phone call')
+    expect(prompts[0]).not.toContain('This workspace is read-only.')
+  })
+
   it('keeps the active agent and sends clean prompts on resumed sessions', async () => {
     const prompts: string[] = []
     const seenSessions: Array<string | undefined> = []

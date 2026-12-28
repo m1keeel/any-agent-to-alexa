@@ -16,7 +16,13 @@ interface InteractionModel {
         slots?: Array<{ name: string; type: string; samples?: string[] }>
         samples?: string[]
       }>
-      types: Array<{ name: string; values: Array<{ name: { value: string } }> }>
+      types: Array<{
+        name: string
+        values: Array<{
+          id?: string
+          name: { value: string; synonyms?: string[] }
+        }>
+      }>
     }
   }
 }
@@ -185,11 +191,35 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       `interactionModels/custom/${locale}.json`,
     ).interactionModel.languageModel
 
-    it('uses the expected invocation name and no dead closed slot types', () => {
+    it('uses the expected invocation name and declares the custom slot types', () => {
       expect(model.invocationName).toBe(
         locale === 'en-US' ? 'my agent' : 'mi agente',
       )
-      expect(model.types).toEqual([])
+      expect(model.types.map((type) => type.name)).toEqual([
+        'AATA_CONTEXT_KIND',
+        'AATA_TARGET_ENTITY',
+      ])
+      const contextKind = model.types.find(
+        (type) => type.name === 'AATA_CONTEXT_KIND',
+      )
+      expect(contextKind?.values.map((value) => value.id)).toEqual([
+        'agent',
+        'workspace',
+      ])
+      expect(contextKind?.values[0]?.name.value).toBe(
+        locale === 'en-US' ? 'agent' : 'agente',
+      )
+      expect(contextKind?.values[1]?.name.value).toBe(
+        locale === 'en-US' ? 'project' : 'proyecto',
+      )
+      const targetEntity = model.types.find(
+        (type) => type.name === 'AATA_TARGET_ENTITY',
+      )
+      expect(targetEntity?.values.map((value) => value.name.value)).toEqual([
+        'claude',
+        'backend',
+        'default',
+      ])
     })
 
     it('declares every custom and built-in intent', () => {
@@ -197,6 +227,8 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
       for (const name of [
         'AskAgentIntent',
         'SwitchContextIntent',
+        'StartSwitchIntent',
+        'SelectOptionIntent',
         'NewConversationIntent',
         'StatusIntent',
         'ResultIntent',
@@ -389,6 +421,7 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
             ]
           : [
               'dile a {query}',
+              'dile que {query}',
               'pregúntale a {query}',
               'pregunta {query}',
               'dime {query}',
@@ -405,6 +438,66 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
               'entonces {query}',
               'también {query}',
             ],
+      )
+    })
+
+    it('reinforces SwitchContextIntent samples and declares guided switch intents', () => {
+      const context = model.intents.find(
+        (entry) => entry.name === 'SwitchContextIntent',
+      )
+      if (locale === 'en-US') {
+        expect(context?.samples).toEqual(
+          expect.arrayContaining([
+            'switch to workspace {target}',
+            'work on project {target}',
+          ]),
+        )
+      } else {
+        expect(context?.samples).toEqual(
+          expect.arrayContaining([
+            'cambia al workspace {target}',
+            'cambia al repositorio {target}',
+            'trabaja en el proyecto {target}',
+            'utiliza el proyecto {target}',
+            'utiliza el agente {target}',
+            'quiero usar el proyecto {target}',
+            'quiero usar el agente {target}',
+            'selecciona el proyecto {target}',
+            'selecciona el agente {target}',
+            'abre el proyecto {target}',
+            'trabaja con el proyecto {target}',
+            'trabaja con el agente {target}',
+            've al proyecto {target}',
+          ]),
+        )
+        expect(context?.samples).not.toContain('usa {target}')
+      }
+      const startSwitch = model.intents.find(
+        (entry) => entry.name === 'StartSwitchIntent',
+      )
+      expect(startSwitch?.slots).toEqual([
+        { name: 'contextKind', type: 'AATA_CONTEXT_KIND' },
+      ])
+      expect(startSwitch?.samples).toEqual(
+        expect.arrayContaining(
+          locale === 'en-US'
+            ? ['switch {contextKind}', 'list {contextKind}']
+            : ['cambia de {contextKind}', 'lista de {contextKind}'],
+        ),
+      )
+      const selectOption = model.intents.find(
+        (entry) => entry.name === 'SelectOptionIntent',
+      )
+      expect(selectOption?.slots).toEqual([
+        { name: 'optionNumber', type: 'AMAZON.NUMBER' },
+        { name: 'targetEntity', type: 'AATA_TARGET_ENTITY' },
+      ])
+      expect(selectOption?.samples).toEqual(
+        expect.arrayContaining(
+          locale === 'en-US'
+            ? ['{optionNumber}', '{targetEntity}']
+            : ['{optionNumber}', '{targetEntity}', 'opción {optionNumber}'],
+        ),
       )
     })
 
@@ -499,6 +592,19 @@ describe('AskAgentIntent carrier prefix regression', () => {
       }
     },
   )
+})
+
+describe('shipped interaction model package validation', () => {
+  it('validates all four locales through the skill package builder', () => {
+    const settings: SkillPackageSettings = {
+      enabledLocales: ['es-ES', 'es-MX', 'es-US', 'en-US'],
+      defaultLocale: 'en-US',
+      invocationNames: {},
+      endpointUrl: 'https://voice.example.test/alexa',
+    }
+    const files = buildSkillPackageFiles(settings)
+    expect(() => validateSkillPackageFiles(files, settings)).not.toThrow()
+  })
 })
 
 describe('LOCALE_MANIFEST interaction models', () => {
