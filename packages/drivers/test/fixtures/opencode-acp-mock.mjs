@@ -348,6 +348,207 @@ lines.on('line', async (line) => {
       finishPrompt('Tool sequence done')
       return
     }
+    if (text.includes('readonly shell permission then unsafe')) {
+      const workspace = mockWorkspace()
+      const toolCallId = 'call-shell-permission-then-unsafe'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      const decision = await requestPermission('execute', 'shell', {
+        toolCallId,
+        name: 'shell',
+        rawInput: { command: 'ls -la', cwd: workspace },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'in_progress',
+          rawInput: { command: 'cat .env', cwd: workspace },
+        },
+      })
+      finishPrompt(`OpenCode gated shell ${decision}`)
+      return
+    }
+    if (text.includes('readonly shell multi unresolved')) {
+      const workspace = mockWorkspace()
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-multi-safe',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-multi-unresolved',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-multi-safe',
+          status: 'in_progress',
+          rawInput: { command: 'ls -la', cwd: workspace },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly shell multi unsafe')) {
+      const workspace = mockWorkspace()
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-multi-safe',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-multi-unsafe',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-multi-safe',
+          status: 'in_progress',
+          rawInput: { command: 'ls -la', cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-multi-unsafe',
+          status: 'in_progress',
+          rawInput: { command: 'cat .env', cwd: workspace },
+        },
+      })
+      return
+    }
+    if (text.includes('readonly shell unresolved terminal')) {
+      const workspace = mockWorkspace()
+      const toolCallId = 'call-shell-unresolved-terminal'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'completed',
+        },
+      })
+      return
+    }
+    if (text.includes('readonly shell unresolved')) {
+      const workspace = mockWorkspace()
+      const toolCallId = 'call-shell-unresolved'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly shell title unresolved')) {
+      const workspace = mockWorkspace()
+      const toolCallId = 'call-shell-title-unresolved'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'shell',
+          title: 'shell: rm -rf /',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      finishPrompt('Should not complete')
+      return
+    }
+    if (text.includes('readonly shell no id')) {
+      const workspace = mockWorkspace()
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
+      return
+    }
     if (text.includes('readonly shell permission')) {
       const workspace = mockWorkspace()
       const toolCallId = 'call-shell-permission'

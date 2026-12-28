@@ -408,6 +408,206 @@ describe('OpenCode 2.x over ACP', () => {
     }
   })
 
+  it('fails closed when a deferred execute stub reaches terminal status without a command', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell unresolved terminal',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-shell-unresolved-terminal',
+        summary: 'shell',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when a deferred execute stub ends the turn unresolved', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    const { manager, store } = managerFor2x('read-only', {
+      workspacePath: workspace,
+      env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace },
+    })
+    try {
+      const result = await manager.ask({
+        userId: 'u1',
+        locale: 'en-US',
+        query: 'readonly shell unresolved',
+      })
+      expect(result.outcome).toBe('error')
+      expect(result.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+      const job = store.getJob(result.jobId ?? '')
+      expect(job?.status).toBe('failed')
+      expect(job?.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+      expect(job?.errorMessage).toBe('Write approval denied: shell')
+      expect(job?.errorMessage).not.toContain(workspace)
+      expect(result.speechText).not.toContain(workspace)
+    } finally {
+      await manager.shutdown()
+      store.close()
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when a title-only execute stub ends the turn unresolved', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell title unresolved',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      const approval = events.find(
+        (
+          event,
+        ): event is Extract<NormalizedEvent, { type: 'needs_approval' }> =>
+          event.type === 'needs_approval',
+      )
+      expect(approval).toMatchObject({
+        type: 'needs_approval',
+        approvalId: 'call-shell-title-unresolved',
+      })
+      expect(approval?.summary).not.toContain(workspace)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed immediately for a gated execute stub without a toolCallId', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell no id',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'acp-readonly-violation',
+        summary: 'shell',
+      })
+      expect(events.some((event) => event.type === 'progress')).toBe(false)
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on an unsafe update after a safe permission was approved', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell permission then unsafe',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-shell-permission-then-unsafe',
+        summary: 'shell',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on the unresolved stub among multiple concurrent execute stubs', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell multi unresolved',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-multi-unresolved',
+        summary: 'shell',
+      })
+      const progress = events.filter(
+        (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+          event.type === 'progress',
+      )
+      expect(progress).toContainEqual(
+        expect.objectContaining({
+          summary: 'ls -la',
+          target: 'ls',
+          targetKind: 'command',
+          isUpdate: true,
+        }),
+      )
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on the unsafe stub among multiple concurrent execute stubs', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-gated-'))
+    try {
+      const { events } = await collect(
+        'readonly shell multi unsafe',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-multi-unsafe',
+        summary: 'shell',
+      })
+      const progress = events.filter(
+        (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+          event.type === 'progress',
+      )
+      expect(progress).toContainEqual(
+        expect.objectContaining({
+          summary: 'ls -la',
+          target: 'ls',
+          targetKind: 'command',
+          isUpdate: true,
+        }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(events.some(settled)).toBe(false)
+      expect(JSON.stringify(events)).not.toContain(workspace)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('selects ACP automatically, creates a session and completes', async () => {
     const { events } = await collect('hello')
     await waitFor(() => events.some(settled))

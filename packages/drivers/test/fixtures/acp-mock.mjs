@@ -226,6 +226,26 @@ lines.on('line', async (line) => {
       return
     }
 
+    if (text.includes('readonly reuse call')) {
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-reuse',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la' },
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-reuse',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+      })
+      return
+    }
     if (text.includes('readonly raw name')) {
       notification('session/update', {
         sessionId: activeSessionId,

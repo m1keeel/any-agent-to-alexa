@@ -166,6 +166,32 @@ describe('AcpDriver', () => {
     }
   })
 
+  it('does not inherit safeExecute when a new tool_call reuses a toolCallId', async () => {
+    const driver = new AcpDriver()
+    try {
+      const events: NormalizedEvent[] = []
+      await driver.startRun(
+        input('readonly reuse call'),
+        {
+          command: fixture,
+          initTimeoutMs: 3000,
+        },
+        (event) => events.push(event),
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-reuse',
+        summary: 'shell',
+      })
+      expect(events.some((event) => event.type === 'completed')).toBe(false)
+    } finally {
+      await driver.shutdown()
+    }
+  })
+
   it('still fails closed immediately on read-only edit stubs when deferral is enabled', async () => {
     const driver = new AcpDriver()
     try {

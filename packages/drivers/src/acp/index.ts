@@ -1219,8 +1219,38 @@ export class AcpDriver implements AgentDriver {
       settled = true
     }
 
+    const findUnresolvedExecuteStub = ():
+      readonly [string, { summary?: string }] | undefined => {
+      for (const [toolCallId, state] of toolCalls) {
+        if (state.awaitingExecuteCommand) {
+          return [toolCallId, state] as const
+        }
+      }
+      return undefined
+    }
+
+    const failUnresolvedExecuteStub = (): boolean => {
+      const unresolved = findUnresolvedExecuteStub()
+      if (unresolved === undefined) {
+        return false
+      }
+      const [toolCallId, state] = unresolved
+      emitOnce({
+        type: 'needs_approval',
+        approvalId: toolCallId !== '' ? toolCallId : 'acp-readonly-violation',
+        summary: sanitizeProgressSummary(state.summary ?? 'shell', input.cwd),
+      })
+      cleanCompletion = false
+      settled = true
+      void conn.terminate()
+      return true
+    }
+
     const completeTurn = (rawText: string): void => {
       if (settled || cancelled) {
+        return
+      }
+      if (failUnresolvedExecuteStub()) {
         return
       }
       emit({ type: 'completed', rawText })
@@ -1442,8 +1472,13 @@ export class AcpDriver implements AgentDriver {
           'Running tool'
         const effectiveTarget = info.target ?? previous?.target
         const effectiveTargetKind = info.targetKind ?? previous?.targetKind
-        let safeExecute = previous?.safeExecute ?? false
-        let awaitingExecuteCommand = previous?.awaitingExecuteCommand ?? false
+        const inheritsToolState = updateType === 'tool_call_update'
+        let safeExecute = inheritsToolState
+          ? (previous?.safeExecute ?? false)
+          : false
+        let awaitingExecuteCommand = inheritsToolState
+          ? (previous?.awaitingExecuteCommand ?? false)
+          : false
 
         const saveState = (emittedCount: number): void => {
           if (info.toolCallId === undefined) {
@@ -1509,7 +1544,9 @@ export class AcpDriver implements AgentDriver {
             safePayloadCwd &&
             ((rawCommand !== undefined &&
               isSafeReadOnlyShellCommand(rawCommand, input.cwd)) ||
-              (rawCommand === undefined && safeExecute))
+              (rawCommand === undefined &&
+                updateType === 'tool_call_update' &&
+                safeExecute))
           if (commandAllowed) {
             safeExecute = true
             awaitingExecuteCommand = false
@@ -1524,6 +1561,7 @@ export class AcpDriver implements AgentDriver {
             }
           } else if (
             config.deferReadOnlyExecuteStub &&
+            info.toolCallId !== undefined &&
             executeTool &&
             !fileMutationTool &&
             rawCommand === undefined &&
@@ -1535,7 +1573,9 @@ export class AcpDriver implements AgentDriver {
           } else {
             safeExecute = false
             awaitingExecuteCommand = false
-            if (
+            if (previous?.awaitingExecuteCommand === true) {
+              effectiveSummary = previous.summary ?? 'shell'
+            } else if (
               info.rawTitle === undefined &&
               previous?.summary !== undefined
             ) {
@@ -2232,6 +2272,7 @@ export class AcpDriver implements AgentDriver {
         const canRelease =
           keepAliveMs > 0 &&
           cleanCompletion &&
+          findUnresolvedExecuteStub() === undefined &&
           !cancelled &&
           sessionId !== undefined &&
           sessionId !== '' &&
