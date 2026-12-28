@@ -458,8 +458,19 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
             'cambia al workspace {target}',
             'cambia al repositorio {target}',
             'trabaja en el proyecto {target}',
+            'utiliza el proyecto {target}',
+            'utiliza el agente {target}',
+            'quiero usar el proyecto {target}',
+            'quiero usar el agente {target}',
+            'selecciona el proyecto {target}',
+            'selecciona el agente {target}',
+            'abre el proyecto {target}',
+            'trabaja con el proyecto {target}',
+            'trabaja con el agente {target}',
+            've al proyecto {target}',
           ]),
         )
+        expect(context?.samples).not.toContain('usa {target}')
       }
       const startSwitch = model.intents.find(
         (entry) => entry.name === 'StartSwitchIntent',
@@ -581,6 +592,19 @@ describe('AskAgentIntent carrier prefix regression', () => {
       }
     },
   )
+})
+
+describe('shipped interaction model package validation', () => {
+  it('validates all four locales through the skill package builder', () => {
+    const settings: SkillPackageSettings = {
+      enabledLocales: ['es-ES', 'es-MX', 'es-US', 'en-US'],
+      defaultLocale: 'en-US',
+      invocationNames: {},
+      endpointUrl: 'https://voice.example.test/alexa',
+    }
+    const files = buildSkillPackageFiles(settings)
+    expect(() => validateSkillPackageFiles(files, settings)).not.toThrow()
+  })
 })
 
 describe('LOCALE_MANIFEST interaction models', () => {

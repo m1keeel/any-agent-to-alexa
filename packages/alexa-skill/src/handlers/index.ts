@@ -1353,6 +1353,18 @@ export function createSkillHandlers(
     async handle(input): Promise<Response> {
       const locale = localeOf(input, defaultLocale)
       const strings = stringsForLocale(locale)
+      const userId = userIdOf(input)
+      const status = await gateway.getStatus(userId, locale)
+      if (status.found && status.status === 'needs_approval') {
+        setPendingAction(input, undefined)
+        return respond(
+          input,
+          message(locale, 'statusNeedsApproval', {
+            agent: status.agentDisplayName ?? message(locale, 'genericAgent'),
+          }),
+          strings.confirmPinReprompt,
+        )
+      }
       const resolution = slotResolution(input, 'contextKind')
       const kind =
         resolution.id === 'agent' || resolution.id === 'workspace'

@@ -459,6 +459,69 @@ describe('StartSwitchIntent and guided selector', () => {
     expect(spies.listSwitchOptions).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['fresh launch', {}],
+    [
+      'pending selection',
+      {
+        pendingAction: {
+          type: 'select_target',
+          kind: 'agent',
+          options: [
+            { kind: 'agent', id: 'claude', displayName: 'Claude Code' },
+            { kind: 'agent', id: 'opencode', displayName: 'OpenCode' },
+          ],
+        },
+      },
+    ],
+    [
+      'pending confirmation',
+      {
+        pendingAction: { type: 'confirm_action', action: 'cancel_job' },
+      },
+    ],
+  ])(
+    'refuses StartSwitchIntent while needs_approval is active (%s)',
+    async (_label, attributes) => {
+      const spies = createGateway({
+        listSwitchOptions: async () => defaultSnapshot(),
+        getStatus: async () => ({
+          found: true,
+          jobId: 'job-1',
+          status: 'needs_approval',
+          agentDisplayName: 'Claude Code',
+          speechText: 'ignored',
+        }),
+      })
+      const skill = createBridgeSkill(spies.gateway, {
+        defaultLocale: 'en-US',
+      })
+      const response = await skill.invoke(
+        intentEnvelope('en-US', 'StartSwitchIntent', {
+          attributes,
+          slots: {
+            contextKind: {
+              name: 'contextKind',
+              value: 'agent',
+              resolutionId: 'agent',
+            },
+          },
+        }),
+      )
+      expect(speechOf(response)).toBe(
+        message('en-US', 'statusNeedsApproval', { agent: 'Claude Code' }),
+      )
+      expect(repromptOf(response)).toBe(
+        dialogStrings('en-US').confirmPinReprompt,
+      )
+      expect(attributesOf(response)['pendingAction']).toBeUndefined()
+      expect(directivesOf(response)).toEqual([])
+      expect(spies.listSwitchOptions).not.toHaveBeenCalled()
+      expect(spies.switchContext).not.toHaveBeenCalled()
+      expect(spies.confirmPin).not.toHaveBeenCalled()
+    },
+  )
+
   it('handles empty, only-active and single-alternative edge cases', async () => {
     const locale = 'en-US'
     const strings = dialogStrings(locale)
