@@ -540,6 +540,29 @@ lines.on('line', async (line) => {
       finishPrompt('Shell target done')
       return
     }
+    if (text.includes('readonly shell cwd leak')) {
+      const workspace = process.env.ACP_MOCK_WORKSPACE ?? '/ws'
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-safe-before-cwd-leak',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { CommandLine: 'ls -la', cwd: workspace },
+      })
+      toolUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-shell-cwd-leak',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        locations: [{ path: workspace }],
+        rawInput: { cwd: workspace },
+      })
+      return
+    }
     if (text.includes('readonly edit') || text.includes('readonly shell')) {
       notification('session/update', {
         sessionId: activeSessionId,

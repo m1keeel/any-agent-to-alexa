@@ -762,6 +762,56 @@ describe('AcpDriver', () => {
     }
   })
 
+  it('does not leak the raw cwd path in read-only progress or approval summaries', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-leak-'))
+    try {
+      const driver = new AcpDriver()
+      try {
+        const events: NormalizedEvent[] = []
+        await driver.startRun(
+          input('readonly shell cwd leak', {
+            cwd: workspace,
+            securityMode: 'read-only',
+          }),
+          {
+            command: fixture,
+            initTimeoutMs: 3000,
+            env: { ACP_MOCK_WORKSPACE: workspace },
+          },
+          (event) => events.push(event),
+        )
+        await waitFor(() =>
+          events.some((event) => event.type === 'needs_approval'),
+        )
+
+        const progress = events.filter(
+          (event): event is Extract<NormalizedEvent, { type: 'progress' }> =>
+            event.type === 'progress',
+        )
+        expect(progress.length).toBeGreaterThan(0)
+        for (const event of progress) {
+          expect(event.summary).not.toContain(workspace)
+        }
+        const approval = events.find(
+          (
+            event,
+          ): event is Extract<NormalizedEvent, { type: 'needs_approval' }> =>
+            event.type === 'needs_approval',
+        )
+        expect(approval).toEqual({
+          type: 'needs_approval',
+          approvalId: 'call-shell-cwd-leak',
+          summary: 'shell',
+        })
+        expect(JSON.stringify(events)).not.toContain(workspace)
+      } finally {
+        await driver.shutdown()
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('fails closed on out-of-workspace or sensitive payload working directories', async () => {
     const workspace = mkdtempSync(join(tmpdir(), 'aata-acp-cwd-'))
     try {

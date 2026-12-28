@@ -83,6 +83,69 @@ function truncate(input: string, max = 500): string {
   return input.length <= max ? input : input.slice(input.length - max)
 }
 
+function isPlainRecord(value: unknown): value is JsonRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Verified against OpenCode v2.6.7 in isolated ACP sessions: OPENCODE_CONFIG_CONTENT
+// is accepted without startup validation errors, and plan mode otherwise allows
+// shell execution without emitting session/request_permission.
+const READ_ONLY_OPENCODE_PERMISSION = {
+  shell: 'ask',
+  edit: 'deny',
+} as const
+
+function applyReadOnlyOpenCodePermission(existing: unknown): unknown {
+  if (existing === 'deny') {
+    return existing
+  }
+  if (existing === 'ask') {
+    return {
+      '*': 'ask',
+      ...READ_ONLY_OPENCODE_PERMISSION,
+    }
+  }
+  if (!isPlainRecord(existing)) {
+    return { ...READ_ONLY_OPENCODE_PERMISSION }
+  }
+  const next: JsonRecord = { ...existing }
+  const existingShell = next['shell']
+  delete next['shell']
+  delete next['edit']
+  next['shell'] = existingShell === 'deny' ? 'deny' : 'ask'
+  next['edit'] = 'deny'
+  return next
+}
+
+function mergeReadOnlyOpenCodeConfig(raw: string | undefined): string {
+  let base: JsonRecord = {}
+  if (raw !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (isPlainRecord(parsed)) {
+        base = { ...parsed }
+      }
+    } catch {
+      // Replace malformed user config so the read-only rules are still applied.
+    }
+  }
+  base['permission'] = applyReadOnlyOpenCodePermission(base['permission'])
+  const agent = base['agent']
+  if (isPlainRecord(agent)) {
+    const plan = agent['plan']
+    if (isPlainRecord(plan)) {
+      const nextPlan: JsonRecord = { ...plan }
+      for (const key of ['permission', 'permissions'] as const) {
+        if (nextPlan[key] !== undefined) {
+          nextPlan[key] = applyReadOnlyOpenCodePermission(nextPlan[key])
+        }
+      }
+      base['agent'] = { ...agent, plan: nextPlan }
+    }
+  }
+  return JSON.stringify(base)
+}
+
 function extractToolProgressTarget(part: JsonRecord): {
   target?: string
   targetKind?: ProgressTargetKind
@@ -170,9 +233,20 @@ export class OpenCodeDriver implements AgentDriver {
     })
   }
 
-  private acpEnv(config: OpenCodeConfig): Record<string, string> {
+  private acpEnv(
+    config: OpenCodeConfig,
+    securityMode?: RunInput['securityMode'],
+  ): Record<string, string> {
+    const configuredEnv = config.env ?? {}
     return {
-      ...(config.env ?? {}),
+      ...configuredEnv,
+      ...(securityMode === 'read-only'
+        ? {
+            OPENCODE_CONFIG_CONTENT: mergeReadOnlyOpenCodeConfig(
+              configuredEnv['OPENCODE_CONFIG_CONTENT'],
+            ),
+          }
+        : {}),
       // Mandatory OpenCode ACP environment; user env cannot override it.
       OPENCODE_CLIENT: 'acp',
       OPENCODE_ENABLE_QUESTION_TOOL: 'false',
@@ -186,7 +260,7 @@ export class OpenCodeDriver implements AgentDriver {
     return {
       command: config.opencodeBinary,
       args: ['acp'],
-      env: this.acpEnv(config),
+      env: this.acpEnv(config, securityMode),
       initTimeoutMs: config.acpInitTimeoutMs,
       requireMidRunPin: config.requireMidRunPin,
       keepAliveMs: config.keepAliveMs,

@@ -138,11 +138,10 @@ describe('OpenCode 2.x over ACP', () => {
         event.type === 'progress',
     )
     expect(progress).toHaveLength(2)
-    expect(progress[0]).toMatchObject({ toolName: 'shell' })
+    expect(progress[0]).toMatchObject({ toolName: 'shell', summary: 'shell' })
     expect(progress[0]?.target).toBeUndefined()
-    expect(progress[0]?.summary).toContain(
-      'shell: /Users/mikel/any-agent-alexa-voice-lab',
-    )
+    expect(progress[0]?.summary).not.toContain('/Users/')
+    expect(progress[0]?.summary).not.toContain('any-agent-alexa-voice-lab')
     expect(progress[1]).toMatchObject({
       toolName: 'shell',
       summary: 'ls -la',
@@ -199,7 +198,7 @@ describe('OpenCode 2.x over ACP', () => {
     }
   })
 
-  it.each(['readonly write', 'readonly shell'])(
+  it.each(['readonly write', 'readonly shell', 'readonly shell cwd'])(
     'fails closed with READ_ONLY_WRITE_DENIED for a %s tool call',
     async (query) => {
       const { manager, store } = managerFor2x()
@@ -214,12 +213,40 @@ describe('OpenCode 2.x over ACP', () => {
         const job = store.getJob(result.jobId ?? '')
         expect(job?.status).toBe('failed')
         expect(job?.errorCode).toBe('READ_ONLY_WRITE_DENIED')
+        if (query === 'readonly shell cwd') {
+          expect(job?.errorMessage).toBe('Write approval denied: shell')
+          expect(job?.errorMessage).not.toContain('/Users/')
+          expect(result.speechText).not.toContain('/Users/')
+        }
       } finally {
         await manager.shutdown()
         store.close()
       }
     },
   )
+
+  it('fails closed without leaking the raw cwd in read-only phase-1 shell events', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'aaa-opencode-cwd-'))
+    try {
+      const { events, cancel } = await collect(
+        'readonly shell cwd',
+        { cwd: workspace, securityMode: 'read-only' },
+        { env: { OPENCODE_ACP_MOCK_WORKSPACE: workspace } },
+      )
+      await waitFor(() =>
+        events.some((event) => event.type === 'needs_approval'),
+      )
+      expect(events.find((event) => event.type === 'needs_approval')).toEqual({
+        type: 'needs_approval',
+        approvalId: 'call-shell-cwd-leak',
+        summary: 'shell',
+      })
+      expect(JSON.stringify(events)).not.toContain(workspace)
+      await cancel()
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
 
   it('selects ACP automatically, creates a session and completes', async () => {
     const { events } = await collect('hello')
@@ -363,6 +390,157 @@ describe('OpenCode 2.x over ACP', () => {
     expect(events.find((event) => event.type === 'completed')).toMatchObject({
       rawText: 'OpenCode 2 answer',
     })
+  })
+
+  it.each([
+    ['read-only', true],
+    ['confirm-write', false],
+    ['auto', false],
+  ] as const)(
+    'injects read-only OPENCODE_CONFIG_CONTENT only for read-only 2.x runs (%s)',
+    async (securityMode, expectsReadOnlyConfig) => {
+      const spy = vi
+        .spyOn(AcpDriver.prototype, 'startRun')
+        .mockResolvedValue({ cancel: async () => undefined })
+      try {
+        const driver = driverFor('2.0.14')
+        await driver.startRun(
+          input({ securityMode }),
+          {
+            opencodeBinary: fixture,
+            acpInitTimeoutMs: 3000,
+          },
+          () => undefined,
+        )
+        const config = spy.mock.calls[0]?.[1] as Record<string, unknown>
+        const env = config['env'] as Record<string, string>
+        if (expectsReadOnlyConfig) {
+          expect(typeof env['OPENCODE_CONFIG_CONTENT']).toBe('string')
+          expect(
+            JSON.parse(env['OPENCODE_CONFIG_CONTENT'] ?? ''),
+          ).toMatchObject({
+            permission: { shell: 'ask', edit: 'deny' },
+          })
+        } else {
+          expect(env['OPENCODE_CONFIG_CONTENT']).toBeUndefined()
+        }
+      } finally {
+        spy.mockRestore()
+      }
+    },
+  )
+
+  it('merges read-only OpenCode config into user OPENCODE_CONFIG_CONTENT in the spawned env', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-env-'))
+    try {
+      const envLogPath = join(dir, 'env.log')
+      const userConfig = JSON.stringify({
+        model: 'custom/model',
+        permission: { shell: 'allow', '*': 'allow' },
+        agent: {
+          plan: {
+            permission: { shell: 'allow', edit: 'allow' },
+          },
+        },
+      })
+      const { events } = await collect(
+        'hello',
+        { securityMode: 'read-only' },
+        {
+          env: {
+            OPENCODE_ACP_MOCK_ENV_LOG: envLogPath,
+            OPENCODE_CONFIG_CONTENT: userConfig,
+          },
+        },
+      )
+      await waitFor(() => events.some(settled))
+      expect(events.some((event) => event.type === 'error')).toBe(false)
+
+      const entries = readFileSync(envLogPath, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const envEntry = entries.find((entry) => entry['event'] === 'env')
+      expect(typeof envEntry?.['OPENCODE_CONFIG_CONTENT']).toBe('string')
+      const merged = JSON.parse(
+        envEntry?.['OPENCODE_CONFIG_CONTENT'] as string,
+      ) as Record<string, unknown>
+      expect(merged['model']).toBe('custom/model')
+      expect(merged['permission']).toMatchObject({
+        '*': 'allow',
+        shell: 'ask',
+        edit: 'deny',
+      })
+      const agent = merged['agent'] as Record<string, unknown>
+      const plan = agent['plan'] as Record<string, unknown> | undefined
+      expect(plan?.['permission']).toMatchObject({
+        shell: 'ask',
+        edit: 'deny',
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('replaces malformed user OPENCODE_CONFIG_CONTENT with read-only rules in read-only mode', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-env-'))
+    try {
+      const envLogPath = join(dir, 'env.log')
+      const { events } = await collect(
+        'hello',
+        { securityMode: 'read-only' },
+        {
+          env: {
+            OPENCODE_ACP_MOCK_ENV_LOG: envLogPath,
+            OPENCODE_CONFIG_CONTENT: '{not json',
+          },
+        },
+      )
+      await waitFor(() => events.some(settled))
+
+      const entries = readFileSync(envLogPath, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const envEntry = entries.find((entry) => entry['event'] === 'env')
+      expect(
+        JSON.parse(envEntry?.['OPENCODE_CONFIG_CONTENT'] as string),
+      ).toEqual({
+        permission: { shell: 'ask', edit: 'deny' },
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves auto-mode user OPENCODE_CONFIG_CONTENT in the spawned env', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aaa-opencode-env-'))
+    try {
+      const envLogPath = join(dir, 'env.log')
+      const userConfig = JSON.stringify({
+        permission: { shell: 'allow' },
+      })
+      const { events } = await collect(
+        'hello',
+        { securityMode: 'auto' },
+        {
+          env: {
+            OPENCODE_ACP_MOCK_ENV_LOG: envLogPath,
+            OPENCODE_CONFIG_CONTENT: userConfig,
+          },
+        },
+      )
+      await waitFor(() => events.some(settled))
+
+      const entries = readFileSync(envLogPath, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const envEntry = entries.find((entry) => entry['event'] === 'env')
+      expect(envEntry?.['OPENCODE_CONFIG_CONTENT']).toBe(userConfig)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('forwards keepAliveMs to the ACP driver', async () => {

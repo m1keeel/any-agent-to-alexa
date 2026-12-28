@@ -15,6 +15,21 @@ function log(entry) {
   }
 }
 
+const envLogPath = process.env.OPENCODE_ACP_MOCK_ENV_LOG
+if (envLogPath !== undefined) {
+  try {
+    appendFileSync(
+      envLogPath,
+      `${JSON.stringify({
+        event: 'env',
+        OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null,
+      })}\n`,
+    )
+  } catch {
+    // Logging is best-effort in tests.
+  }
+}
+
 if (process.argv.includes('--version')) {
   process.stdout.write('2.0.14\n')
   process.exit(0)
@@ -284,6 +299,25 @@ lines.on('line', async (line) => {
         },
       })
       finishPrompt('Tool sequence done')
+      return
+    }
+    if (text.includes('readonly shell cwd')) {
+      const workspace =
+        process.env.OPENCODE_ACP_MOCK_WORKSPACE ??
+        '/Users/mikel/any-agent-alexa-voice-lab'
+      notification('session/update', {
+        sessionId: activeSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-shell-cwd-leak',
+          name: 'shell',
+          title: 'shell',
+          kind: 'execute',
+          status: 'pending',
+          locations: [{ path: workspace }],
+          rawInput: { cwd: workspace },
+        },
+      })
       return
     }
     if (text.includes('readonly write')) {

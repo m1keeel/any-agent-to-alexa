@@ -416,14 +416,33 @@ function extractAcpToolCallInfo(
     toolName = rawTitle
   }
 
+  const executeTool = isExecuteAcpTool(kind, toolName, rawName)
+  const rawInputCommand = firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
+  const rawInputFilePath = firstRawInputValue(rawInput, ACP_RAW_FILE_PATH_KEYS)
+  const rawInputUrl = firstRawInputValue(rawInput, ['url', 'Url'])
+  const rawInputCwd = firstRawInputValue(rawInput, ACP_RAW_CWD_KEYS)
+  const locationMatchesWorkingDirectory =
+    firstLocationPath !== undefined &&
+    ((rawInputCwd !== undefined &&
+      sameAcpPath(firstLocationPath, rawInputCwd)) ||
+      (workspaceCwd !== undefined &&
+        sameAcpPath(firstLocationPath, workspaceCwd)))
+  const usableLocationPath =
+    executeTool && locationMatchesWorkingDirectory
+      ? undefined
+      : firstLocationPath
+  const executeWithoutCommand = executeTool && rawInputCommand === undefined
+
   const inputPreview =
     rawTitle === undefined || rawTitle === rawName || rawTitle === kind
-      ? firstNonEmptyString(
-          firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS),
-          firstRawInputValue(rawInput, ACP_RAW_PATH_KEYS),
-          firstRawInputValue(rawInput, ACP_RAW_SEARCH_KEYS),
-          firstLocationPath,
-        )?.slice(0, 120)
+      ? executeWithoutCommand
+        ? undefined
+        : firstNonEmptyString(
+            rawInputCommand,
+            firstRawInputValue(rawInput, ACP_RAW_PATH_KEYS),
+            firstRawInputValue(rawInput, ACP_RAW_SEARCH_KEYS),
+            firstLocationPath,
+          )?.slice(0, 120)
       : undefined
 
   let summary =
@@ -440,22 +459,6 @@ function extractAcpToolCallInfo(
   if (summary === undefined) {
     summary = rawTitle ?? toolName ?? 'Running tool'
   }
-
-  const executeTool = isExecuteAcpTool(kind, toolName, rawName)
-  const rawInputCommand = firstRawInputValue(rawInput, ACP_RAW_COMMAND_KEYS)
-  const rawInputFilePath = firstRawInputValue(rawInput, ACP_RAW_FILE_PATH_KEYS)
-  const rawInputUrl = firstRawInputValue(rawInput, ['url', 'Url'])
-  const rawInputCwd = firstRawInputValue(rawInput, ['cwd', 'Cwd'])
-  const locationMatchesWorkingDirectory =
-    firstLocationPath !== undefined &&
-    ((rawInputCwd !== undefined &&
-      sameAcpPath(firstLocationPath, rawInputCwd)) ||
-      (workspaceCwd !== undefined &&
-        sameAcpPath(firstLocationPath, workspaceCwd)))
-  const usableLocationPath =
-    executeTool && locationMatchesWorkingDirectory
-      ? undefined
-      : firstLocationPath
 
   let rawTarget: string | undefined
   let rawTargetKind: ProgressTargetKind | undefined
