@@ -6,6 +6,7 @@ import {
   AgentWorkspaceResolver,
   DriverError,
   JobManager,
+  PolicyEngine,
   SqliteStore,
   formatSwitchFailureDetail,
   hashPin,
@@ -22,6 +23,23 @@ import { makeConfig } from './helpers.js'
 const managers: JobManager[] = []
 const stores: SqliteStore[] = []
 const tempDirs: string[] = []
+
+function trackPinVerification(): () => Promise<boolean> {
+  const original = PolicyEngine.prototype.verifyUserPin
+  let last: Promise<boolean> | undefined
+  vi.spyOn(PolicyEngine.prototype, 'verifyUserPin').mockImplementation(
+    function (this: PolicyEngine, pin: string) {
+      last = original.call(this, pin)
+      return last
+    },
+  )
+  return () => {
+    if (last === undefined) {
+      throw new Error('verifyUserPin was not called')
+    }
+    return last
+  }
+}
 
 function setup(options: {
   driver: AgentDriver
@@ -415,15 +433,15 @@ describe('JobManager', () => {
     expect(ask.outcome).toBe('needs_approval')
     expect(ask.approvalId).toBeDefined()
 
+    const lastVerify = trackPinVerification()
     const confirmPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
-    const confirmed = await vi.waitFor(() => confirmPromise, {
-      timeout: 5000,
-      interval: 10,
-    })
+    await lastVerify()
+    await vi.advanceTimersByTimeAsync(20)
+    const confirmed = await confirmPromise
     expect(confirmed.outcome).toBe('needs_approval')
     const job = store.getJob(ask.jobId ?? '')
     expect(job?.status).toBe('needs_approval')

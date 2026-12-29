@@ -322,6 +322,7 @@ export class JobManager implements BridgeGateway {
   private readonly voice: VoiceFormatter
   private readonly notifications: NotificationDispatcher | undefined
   private readonly activeRuns = new Map<string, ActiveRun>()
+  private readonly pinTransitions = new Map<string, Promise<void>>()
   private readonly deferredTerminalNotifications = new Map<
     string,
     DeferredTerminalNotification
@@ -691,17 +692,124 @@ export class JobManager implements BridgeGateway {
     }
   }
 
+  private getActivePinLockout(userId: string): {
+    lockedUntil: string
+  } | null {
+    const state = this.store.getPinAttemptState(userId)
+    if (
+      state.lockedUntil !== null &&
+      Date.parse(state.lockedUntil) > Date.now()
+    ) {
+      return { lockedUntil: state.lockedUntil }
+    }
+    return null
+  }
+
+  private lockedOutPinResult(locale: string): ConfirmPinResult {
+    return {
+      outcome: 'locked_out',
+      errorCode: 'PIN_LOCKED_OUT',
+      speechText: message(locale, 'pinLockedOut'),
+    }
+  }
+
+  private async withPinTransitionLock<T>(
+    userId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.pinTransitions.get(userId)
+    if (previous === undefined) {
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      this.pinTransitions.set(userId, gate)
+      try {
+        return await task()
+      } finally {
+        release()
+        if (this.pinTransitions.get(userId) === gate) {
+          this.pinTransitions.delete(userId)
+        }
+      }
+    }
+
+    let releaseNext: () => void = () => undefined
+    const nextGate = new Promise<void>((resolve) => {
+      releaseNext = resolve
+    })
+    const tail = previous.then(() => nextGate)
+    this.pinTransitions.set(userId, tail)
+    await previous
+    try {
+      return await task()
+    } finally {
+      releaseNext()
+      if (this.pinTransitions.get(userId) === tail) {
+        this.pinTransitions.delete(userId)
+      }
+    }
+  }
+
+  private async rejectApprovalForLockout(
+    approval: PendingApprovalRecord,
+  ): Promise<void> {
+    this.store.updatePendingApprovalStatus(approval.id, 'rejected')
+    this.respondHeldApproval(approval, false)
+    const job = this.store.getJob(approval.jobId)
+    if (job !== null && !isTerminal(job.status)) {
+      await this.cancelJobWithCode(
+        job,
+        'ConfirmPinIntent',
+        'PIN_LOCKED_OUT',
+        'Too many incorrect PIN attempts',
+      )
+    }
+  }
+
+  private async expirePendingApproval(
+    approval: PendingApprovalRecord,
+    intentName: string,
+    locale: string,
+  ): Promise<ConfirmPinResult> {
+    this.store.updatePendingApprovalStatus(approval.id, 'expired')
+    this.respondHeldApproval(approval, false)
+    const job = this.store.getJob(approval.jobId)
+    if (job !== null && !isTerminal(job.status)) {
+      await this.cancelJobWithCode(
+        job,
+        intentName,
+        'APPROVAL_EXPIRED',
+        'Approval window expired',
+      )
+    }
+    this.store.insertAuditLog({
+      userId: approval.userId,
+      intentName,
+      agentId: approval.agentId,
+      workspaceId: approval.workspaceId,
+      jobId: approval.jobId,
+      action: 'approval_expired',
+      outcome: 'expired',
+      detail: null,
+    })
+    return {
+      outcome: 'expired',
+      jobId: approval.jobId,
+      approvalId: approval.id,
+      errorCode: 'APPROVAL_EXPIRED',
+      speechText: message(locale, 'approvalExpired'),
+    }
+  }
+
   async confirmPin(input: ConfirmPinInput): Promise<ConfirmPinResult> {
     const locale = input.locale || this.config.alexa.defaultLocale
     const deviceId = input.deviceId?.trim()
     if (deviceId !== undefined && deviceId !== '') {
       this.store.upsertUserContext(input.userId, { lastDeviceId: deviceId })
     }
-    const lockState = this.store.getPinAttemptState(input.userId)
-    if (
-      lockState.lockedUntil !== null &&
-      Date.parse(lockState.lockedUntil) > Date.now()
-    ) {
+    const lockState = this.getActivePinLockout(input.userId)
+    if (lockState !== null) {
       this.store.insertAuditLog({
         userId: input.userId,
         intentName: 'ConfirmPinIntent',
@@ -709,11 +817,7 @@ export class JobManager implements BridgeGateway {
         outcome: 'locked_out',
         detail: lockState.lockedUntil,
       })
-      return {
-        outcome: 'locked_out',
-        errorCode: 'PIN_LOCKED_OUT',
-        speechText: message(locale, 'pinLockedOut'),
-      }
+      return this.lockedOutPinResult(locale)
     }
 
     const approval = this.store.findLatestPendingApprovalForUser(input.userId)
@@ -726,34 +830,11 @@ export class JobManager implements BridgeGateway {
     this.cancelDeferredNotification(approval.jobId)
 
     if (Date.parse(approval.expiresAt) <= Date.now()) {
-      this.store.updatePendingApprovalStatus(approval.id, 'expired')
-      this.respondHeldApproval(approval, false)
-      const job = this.store.getJob(approval.jobId)
-      if (job !== null && !isTerminal(job.status)) {
-        await this.cancelJobWithCode(
-          job,
-          'ConfirmPinIntent',
-          'APPROVAL_EXPIRED',
-          'Approval window expired',
-        )
-      }
-      this.store.insertAuditLog({
-        userId: input.userId,
-        intentName: 'ConfirmPinIntent',
-        agentId: approval.agentId,
-        workspaceId: approval.workspaceId,
-        jobId: approval.jobId,
-        action: 'approval_expired',
-        outcome: 'expired',
-        detail: null,
-      })
-      return {
-        outcome: 'expired',
-        jobId: approval.jobId,
-        approvalId: approval.id,
-        errorCode: 'APPROVAL_EXPIRED',
-        speechText: message(locale, 'approvalExpired'),
-      }
+      return await this.expirePendingApproval(
+        approval,
+        'ConfirmPinIntent',
+        locale,
+      )
     }
 
     if (!this.policy.hasConfiguredPin()) {
@@ -766,73 +847,106 @@ export class JobManager implements BridgeGateway {
       }
     }
 
-    if (!(await this.policy.verifyUserPin(input.pin))) {
-      const attempt = this.store.recordPinFailure(
-        input.userId,
-        this.config.security.maxPinAttempts,
-        this.config.security.lockoutDurationMs,
-      )
-      if (attempt.lockedOut) {
-        this.store.updatePendingApprovalStatus(approval.id, 'rejected')
-        this.respondHeldApproval(approval, false)
-        const job = this.store.getJob(approval.jobId)
-        if (job !== null && !isTerminal(job.status)) {
-          await this.cancelJobWithCode(
-            job,
-            'ConfirmPinIntent',
-            'PIN_LOCKED_OUT',
-            'Too many incorrect PIN attempts',
-          )
+    const pinValid = await this.policy.verifyUserPin(input.pin)
+
+    return await this.withPinTransitionLock(input.userId, async () => {
+      const lockout = this.getActivePinLockout(input.userId)
+      if (lockout !== null) {
+        const currentApproval = this.store.getPendingApproval(approval.id)
+        if (
+          currentApproval !== null &&
+          currentApproval.userId === input.userId &&
+          isPendingApproval(currentApproval)
+        ) {
+          await this.rejectApprovalForLockout(currentApproval)
         }
         this.store.insertAuditLog({
           userId: input.userId,
           intentName: 'ConfirmPinIntent',
-          agentId: approval.agentId,
-          workspaceId: approval.workspaceId,
-          jobId: approval.jobId,
           action: 'pin_verify',
           outcome: 'locked_out',
-          detail: `attempts=${String(attempt.failedAttempts)}`,
+          detail: lockout.lockedUntil,
+        })
+        return this.lockedOutPinResult(locale)
+      }
+
+      const currentApproval = this.store.getPendingApproval(approval.id)
+      if (
+        currentApproval === null ||
+        currentApproval.userId !== input.userId ||
+        !isPendingApproval(currentApproval)
+      ) {
+        return {
+          outcome: 'no_pending_approval',
+          speechText: message(locale, 'noPendingApproval'),
+        }
+      }
+      if (Date.parse(currentApproval.expiresAt) <= Date.now()) {
+        return await this.expirePendingApproval(
+          currentApproval,
+          'ConfirmPinIntent',
+          locale,
+        )
+      }
+
+      if (!pinValid) {
+        const attempt = this.store.recordPinFailure(
+          input.userId,
+          this.config.security.maxPinAttempts,
+          this.config.security.lockoutDurationMs,
+        )
+        if (attempt.lockedOut) {
+          await this.rejectApprovalForLockout(currentApproval)
+          this.store.insertAuditLog({
+            userId: input.userId,
+            intentName: 'ConfirmPinIntent',
+            agentId: currentApproval.agentId,
+            workspaceId: currentApproval.workspaceId,
+            jobId: currentApproval.jobId,
+            action: 'pin_verify',
+            outcome: 'locked_out',
+            detail: `attempts=${String(attempt.failedAttempts)}`,
+          })
+          return {
+            outcome: 'locked_out',
+            jobId: currentApproval.jobId,
+            approvalId: currentApproval.id,
+            remainingAttempts: 0,
+            errorCode: 'PIN_LOCKED_OUT',
+            speechText: message(locale, 'pinLockedOut'),
+          }
+        }
+
+        this.store.insertAuditLog({
+          userId: input.userId,
+          intentName: 'ConfirmPinIntent',
+          agentId: currentApproval.agentId,
+          workspaceId: currentApproval.workspaceId,
+          jobId: currentApproval.jobId,
+          action: 'pin_verify',
+          outcome: 'invalid_pin',
+          detail: `remaining=${String(attempt.remainingAttempts)}`,
         })
         return {
-          outcome: 'locked_out',
-          jobId: approval.jobId,
-          approvalId: approval.id,
-          remainingAttempts: 0,
-          errorCode: 'PIN_LOCKED_OUT',
-          speechText: message(locale, 'pinLockedOut'),
+          outcome: 'invalid_pin',
+          jobId: currentApproval.jobId,
+          approvalId: currentApproval.id,
+          remainingAttempts: attempt.remainingAttempts,
+          errorCode: 'PIN_INVALID',
+          speechText: message(locale, 'pinInvalid', {
+            remaining: String(attempt.remainingAttempts),
+          }),
         }
       }
 
-      this.store.insertAuditLog({
-        userId: input.userId,
-        intentName: 'ConfirmPinIntent',
-        agentId: approval.agentId,
-        workspaceId: approval.workspaceId,
-        jobId: approval.jobId,
-        action: 'pin_verify',
-        outcome: 'invalid_pin',
-        detail: `remaining=${String(attempt.remainingAttempts)}`,
-      })
-      return {
-        outcome: 'invalid_pin',
-        jobId: approval.jobId,
-        approvalId: approval.id,
-        remainingAttempts: attempt.remainingAttempts,
-        errorCode: 'PIN_INVALID',
-        speechText: message(locale, 'pinInvalid', {
-          remaining: String(attempt.remainingAttempts),
-        }),
-      }
-    }
-
-    this.store.resetPinAttempts(input.userId)
-    const result = await this.approveAndWait(
-      approval,
-      locale,
-      'ConfirmPinIntent',
-    )
-    return this.toConfirmPinResult(result)
+      this.store.resetPinAttempts(input.userId)
+      const result = await this.approveAndWait(
+        currentApproval,
+        locale,
+        'ConfirmPinIntent',
+      )
+      return this.toConfirmPinResult(result)
+    })
   }
 
   private toConfirmPinResult(result: AskBridgeResult): ConfirmPinResult {
@@ -981,6 +1095,19 @@ export class JobManager implements BridgeGateway {
     intentName: string,
     maxWaitMs = this.config.alexa.syncBudgetMs,
   ): Promise<AskBridgeResult> {
+    const pendingApproval = this.store.getPendingApproval(approval.id)
+    if (
+      pendingApproval === null ||
+      pendingApproval.userId !== approval.userId ||
+      !isPendingApproval(pendingApproval)
+    ) {
+      return {
+        outcome: 'error',
+        jobId: approval.jobId,
+        errorCode: 'APPROVAL_NOT_PENDING',
+        speechText: message(locale, 'noPendingApproval'),
+      }
+    }
     this.store.updatePendingApprovalStatus(approval.id, 'approved')
     this.store.insertAuditLog({
       userId: approval.userId,
