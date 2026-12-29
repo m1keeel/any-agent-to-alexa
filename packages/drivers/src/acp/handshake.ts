@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { ChildProcess } from 'node:child_process'
 import { buildSpawnEnv, tail, terminateChild } from '../shared/index.js'
+import { PACKAGE_VERSION } from '../version.js'
 
 export interface AcpHandshakeOptions {
   command: string
@@ -180,7 +181,10 @@ export async function initializeAcp(
         params: {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: 'any-agent-to-alexa', version: '0.1.0' },
+          clientInfo: {
+            name: 'any-agent-to-alexa',
+            version: PACKAGE_VERSION,
+          },
         },
       })}\n`,
     )

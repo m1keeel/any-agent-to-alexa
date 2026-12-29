@@ -6,7 +6,9 @@
     "outDir": "./dist",
     "rootDir": "./src",
     "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
-    "paths": {}
+    "paths": {},
+    "sourceMap": false,
+    "declarationMap": false
   },
   "references": [
     { "path": "../core/tsconfig.build.json" },

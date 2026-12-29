@@ -6,6 +6,8 @@
     "outDir": "./dist",
     "rootDir": "./src",
     "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
-    "paths": {}
+    "paths": {},
+    "sourceMap": false,
+    "declarationMap": false
   }
 }

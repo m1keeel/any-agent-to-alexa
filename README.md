@@ -279,7 +279,7 @@ Copy this prompt into your AI coding agent:
 ```text
 Help me set up Any Agent to Alexa (AATA) on this machine using `npx aata-agents`.
 Read the setup skill at:
-https://raw.githubusercontent.com/Migueaali12/any-agent-to-alexa/main/skills/aata-setup/SKILL.md
+https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/skills/aata-setup/SKILL.md
 (If you cannot fetch URLs, run `npx aata-agents setup status --json` and `npx aata-agents --help` instead.)
 Follow the non-interactive `--json` CLI workflow, ask me before changing my Amazon developer account or allowing a paired Alexa user ID, and never ask me to paste passwords, cookies, or tokens.
 ```
@@ -829,13 +829,20 @@ packages are published publicly in dependency order. Before release:
 ```bash
 pnpm clean
 pnpm build
+pnpm verify:packs
 pnpm typecheck
 pnpm test
-pnpm --recursive pack --pack-destination ./artifacts/packs
 ```
 
-Inspect the tarballs for `workspace:*`, both `aata` binaries, and the bundled
-`alexa-skill/skill-package` templates. Publishing is always an explicit
+`pnpm verify:packs` inspects the packed tarballs for `workspace:*` dependencies,
+dangling source maps, required license/readme files, both `aata` binaries, and
+the bundled `alexa-skill/skill-package` templates. To inspect or keep the
+tarballs locally, use `pnpm pack:packages`, which filters `./packages/*` and
+excludes the private root package.
+
+Before publishing the internal packages in topological order (or via
+`pnpm -r publish`), the `@any-agent-alexa` npm scope/organization must exist and
+grant publish access to the maintainer account. Publishing is always an explicit
 maintainer action.
 
 ---

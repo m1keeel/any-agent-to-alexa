@@ -8,6 +8,7 @@ import {
   type SignatureVerifierLike,
   type TimestampVerifierLike,
 } from '@any-agent-alexa/alexa-skill'
+import { PACKAGE_VERSION } from './version.js'
 
 export interface PairingCandidate {
   userId: string
@@ -33,8 +34,6 @@ export interface PairingServer {
   start(): Promise<void>
   close(): Promise<void>
 }
-
-const VERSION = '0.1.0'
 
 function extractDeviceId(body: Record<string, unknown>): string | undefined {
   const context = body['context']
@@ -113,7 +112,7 @@ export function createPairingServer(
 
   app.get('/healthz', async () => ({
     ok: true,
-    version: options.version ?? VERSION,
+    version: options.version ?? PACKAGE_VERSION,
     uptimeSec: Math.round(process.uptime()),
     pairing: true,
   }))

@@ -2,7 +2,21 @@
   "name": "aata-agents",
   "version": "0.1.0",
   "description": "AATA: self-hosted bridge CLI for any agent to Alexa",
+  "author": "Miguel Alvarez",
   "license": "MIT",
+  "keywords": [
+    "alexa",
+    "amazon-echo",
+    "alexa-skill",
+    "ai-agent",
+    "voice-assistant",
+    "claude-code",
+    "codex",
+    "opencode",
+    "acp",
+    "cli",
+    "self-hosted"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",

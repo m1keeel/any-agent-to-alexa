@@ -2,7 +2,16 @@
   "name": "@any-agent-alexa/core",
   "version": "0.1.0",
   "description": "Core contracts, config, storage, router, policy, jobs and voice formatting for any-agent-to-alexa",
+  "author": "Miguel Alvarez",
   "license": "MIT",
+  "keywords": [
+    "alexa",
+    "ai-agent",
+    "voice",
+    "sqlite",
+    "bridge",
+    "aata"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",
