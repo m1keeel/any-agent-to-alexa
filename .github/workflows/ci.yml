@@ -44,8 +44,11 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Build
-        run: pnpm build
+      - name: Clean and Build
+        run: pnpm clean && pnpm build
+
+      - name: Verify Packages
+        run: pnpm verify:packs
 
       - name: Test
         run: pnpm test

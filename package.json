@@ -19,7 +19,9 @@
     "format:check": "prettier --check \"**/*.{ts,mjs,js,json}\"",
     "test": "vitest run",
     "test:watch": "vitest",
-    "clean": "pnpm -r exec rm -rf dist *.tsbuildinfo"
+    "clean": "tsc -b --clean && pnpm -r exec rm -rf dist tsconfig.build.tsbuildinfo",
+    "pack:packages": "pnpm --filter \"./packages/*\" pack --pack-destination ./artifacts/packs",
+    "verify:packs": "node scripts/verify-packs.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

@@ -18,6 +18,7 @@ import type {
   AlexaRequestVerifier,
   AlexaSkill,
 } from '@any-agent-alexa/alexa-skill'
+import { PACKAGE_VERSION } from './version.js'
 
 export interface CreateBridgeServersOptions {
   config: BridgeConfig
@@ -47,7 +48,6 @@ export interface BridgeServers {
   close(): Promise<void>
 }
 
-const VERSION = '0.1.0'
 const JOB_STATUSES: readonly JobStatus[] = [
   'queued',
   'running',
@@ -117,7 +117,7 @@ export function createBridgeServers(
   options: CreateBridgeServersOptions,
 ): BridgeServers {
   const { config, store, jobManager, registry, skill, alexaVerifier } = options
-  const version = options.version ?? VERSION
+  const version = options.version ?? PACKAGE_VERSION
 
   const publicApp = Fastify({
     logger: options.logger ?? false,

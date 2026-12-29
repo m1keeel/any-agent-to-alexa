@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { Command } from 'commander'
 import type * as AgentsCommands from './commands/agents.js'
@@ -21,7 +21,16 @@ import { suppressSqliteExperimentalWarning } from './node-warnings.js'
 
 suppressSqliteExperimentalWarning()
 
-export const CLI_VERSION = '0.1.0'
+function readPackageVersion(): string {
+  const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+  const parsed = JSON.parse(raw) as { version?: unknown }
+  if (typeof parsed.version !== 'string' || parsed.version.length === 0) {
+    throw new Error('Package manifest is missing a valid version string')
+  }
+  return parsed.version
+}
+
+export const CLI_VERSION = readPackageVersion()
 
 interface StartCliOptions {
   port?: string

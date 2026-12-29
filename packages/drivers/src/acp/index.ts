@@ -36,6 +36,7 @@ import {
   isSafeReadOnlyShellCommand,
   isSafeReadOnlyWorkingDirectory,
 } from './readonly-commands.js'
+import { PACKAGE_VERSION } from '../version.js'
 
 export const AcpMcpServerSchema = z.object({
   name: z.string().min(1),
@@ -2006,7 +2007,10 @@ export class AcpDriver implements AgentDriver {
               {
                 protocolVersion: 1,
                 clientCapabilities: {},
-                clientInfo: { name: 'any-agent-to-alexa', version: '0.1.0' },
+                clientInfo: {
+                  name: 'any-agent-to-alexa',
+                  version: PACKAGE_VERSION,
+                },
               },
               config.initTimeoutMs,
             ),

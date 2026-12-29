@@ -4,6 +4,7 @@ dist/
 build/
 .turbo/
 artifacts/
+*.tsbuildinfo
 
 # Environment & Secrets
 .env

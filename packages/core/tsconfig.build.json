@@ -5,7 +5,9 @@
     "composite": true,
     "outDir": "./dist",
     "rootDir": "./src",
-    "tsBuildInfoFile": "./dist/.tsbuildinfo",
-    "paths": {}
+    "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
+    "paths": {},
+    "sourceMap": false,
+    "declarationMap": false
   }
 }

@@ -5,8 +5,10 @@
     "composite": true,
     "outDir": "./dist",
     "rootDir": "./src",
-    "tsBuildInfoFile": "./dist/.tsbuildinfo",
-    "paths": {}
+    "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
+    "paths": {},
+    "sourceMap": false,
+    "declarationMap": false
   },
   "references": [
     { "path": "../core/tsconfig.build.json" },

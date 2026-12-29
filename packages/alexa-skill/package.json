@@ -2,7 +2,28 @@
   "name": "@any-agent-alexa/alexa-skill",
   "version": "0.1.0",
   "description": "Alexa Skill handlers and verification for any-agent-to-alexa",
+  "author": "Miguel Alvarez",
   "license": "MIT",
+  "keywords": [
+    "alexa",
+    "alexa-skill",
+    "ask-sdk",
+    "amazon-echo",
+    "ai-agent",
+    "aata"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",
+    "directory": "packages/alexa-skill"
+  },
+  "homepage": "https://github.com/m1keeel/any-agent-to-alexa#readme",
+  "bugs": {
+    "url": "https://github.com/m1keeel/any-agent-to-alexa/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -16,6 +16,7 @@ import {
   type AlexaVerifyInput,
 } from '@any-agent-alexa/alexa-skill'
 import { createBridgeServers, type BridgeServers } from '../src/index.js'
+import { PACKAGE_VERSION } from '../src/version.js'
 
 interface Harness {
   servers: BridgeServers
@@ -211,7 +212,7 @@ describe('public listener', () => {
       uptimeSec: number
     }
     expect(body.ok).toBe(true)
-    expect(body.version).toBe('0.1.0')
+    expect(body.version).toBe(PACKAGE_VERSION)
     expect(typeof body.uptimeSec).toBe('number')
   })
 
