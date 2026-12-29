@@ -20,23 +20,9 @@ import {
   serializeSetupState,
   type SetupStage,
 } from '../config/setup-state.js'
-import {
-  stripSetupIdentity,
-  validateSetupDraft,
-  type EditableState,
-} from '../config/editable-state.js'
-import {
-  packageMatches,
-  projectPackage,
-  rawSettings,
-  type JsonRecord,
-} from '../setup/planner.js'
-import { validateLocalDraft } from '../setup/draft.js'
-import {
-  applyTransaction,
-  buildTransactionPlan,
-  type TransactionInput,
-} from '../config/transaction.js'
+import type { EditableState } from '../config/editable-state.js'
+import type { JsonRecord } from '../setup/planner.js'
+import type { TransactionInput } from '../config/transaction.js'
 
 export interface GlobalCliOptions {
   config?: string
@@ -296,6 +282,17 @@ export async function runEditableMutation(
   options: EditableMutationRunOptions,
 ): Promise<number> {
   const { ctx, target } = options
+  const [
+    { applyTransaction, buildTransactionPlan },
+    { packageMatches, projectPackage, rawSettings },
+    { validateLocalDraft },
+    { stripSetupIdentity, validateSetupDraft },
+  ] = await Promise.all([
+    import('../config/transaction.js'),
+    import('../setup/planner.js'),
+    import('../setup/draft.js'),
+    import('../config/editable-state.js'),
+  ])
   let transactionInput: TransactionInput
   let nextSteps: string[] | undefined
   try {

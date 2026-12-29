@@ -1,6 +1,4 @@
-import { redactSecrets } from '../config/redact.js'
-import { isEditableState, loadEditableState } from '../config/editable-state.js'
-import { cloneRecord, type JsonRecord } from '../setup/planner.js'
+import type { JsonRecord } from '../setup/planner.js'
 import {
   createCommandContext,
   emitResult,
@@ -40,6 +38,15 @@ export async function runConfigShow(
 ): Promise<number> {
   const context = createCommandContext(options)
   try {
+    const [
+      { redactSecrets },
+      { isEditableState, loadEditableState },
+      { cloneRecord },
+    ] = await Promise.all([
+      import('../config/redact.js'),
+      import('../config/editable-state.js'),
+      import('../setup/planner.js'),
+    ])
     const state = loadEditableState(context)
     if (!isEditableState(state)) {
       return emitResult(context.io, state, {

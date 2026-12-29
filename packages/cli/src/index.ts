@@ -2,68 +2,21 @@
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { Command } from 'commander'
-import { runStart } from './commands/start.js'
-import { runDoctor } from './commands/doctor.js'
-import {
-  runAgentsAdd,
-  runAgentsConfigure,
-  runAgentsDefault,
-  runAgentsList,
-  runAgentsRemove,
-  type AgentCommandOptions,
-} from './commands/agents.js'
-import {
-  runWorkspacesAdd,
-  runWorkspacesConfigure,
-  runWorkspacesDefault,
-  runWorkspacesList,
-  runWorkspacesRemove,
-  type WorkspaceCommandOptions,
-} from './commands/workspaces.js'
-import {
-  runLocalesDefault,
-  runLocalesDisable,
-  runLocalesEnable,
-  runLocalesList,
-} from './commands/locales.js'
-import {
-  runSecurityMode,
-  runSecurityPin,
-  runSecurityShow,
-  runSecurityUsersAdd,
-  runSecurityUsersList,
-  runSecurityUsersRemove,
-} from './commands/security.js'
-import {
-  runInvocationReset,
-  runInvocationSet,
-  runInvocationShow,
-} from './commands/invocation.js'
-import { runConfigPath, runConfigShow } from './commands/config.js'
-import {
-  runEchoAsk,
-  runEchoBind,
-  runEchoCommand,
-  runEchoDevices,
-  runEchoSetup,
-  runEchoSpeak,
-} from './commands/echo.js'
-import {
-  runSkillAuth,
-  runSkillConfigure,
-  runSkillDeploy,
-  runSkillList,
-  runSkillStatus,
-  type SkillCommandOptions,
-  type SkillConfigureCommandOptions,
-  type SkillDeployCommandOptions,
-  type SkillListCommandOptions,
-} from './commands/skill.js'
-import { runSetup, type SetupCommandOptions } from './commands/setup.js'
-import { runSetupStatus } from './commands/setup-status.js'
-import { runSetupInit, type SetupInitOptions } from './commands/setup-init.js'
-import { runSetupPair } from './commands/setup-pair.js'
-import type { GlobalCliOptions } from './commands/common.js'
+import type * as AgentsCommands from './commands/agents.js'
+import type * as WorkspacesCommands from './commands/workspaces.js'
+import type * as LocalesCommands from './commands/locales.js'
+import type * as SecurityCommands from './commands/security.js'
+import type * as InvocationCommands from './commands/invocation.js'
+import type * as ConfigCommands from './commands/config.js'
+import type * as EchoCommands from './commands/echo.js'
+import type * as SkillCommands from './commands/skill.js'
+import type * as SetupCommands from './commands/setup.js'
+import type * as SetupStatusCommands from './commands/setup-status.js'
+import type * as SetupInitCommands from './commands/setup-init.js'
+import type * as SetupPairCommands from './commands/setup-pair.js'
+import type * as DoctorCommands from './commands/doctor.js'
+import type * as StartCommands from './commands/start.js'
+import type * as CommonCommands from './commands/common.js'
 import { suppressSqliteExperimentalWarning } from './node-warnings.js'
 
 suppressSqliteExperimentalWarning()
@@ -111,7 +64,7 @@ function parseStrictIntOption(value: string | undefined): number | undefined {
   return /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN
 }
 
-function globalOptions(program: Command): GlobalCliOptions {
+function globalOptions(program: Command): CommonCommands.GlobalCliOptions {
   const options = program.opts<{
     config?: string
     dryRun?: boolean
@@ -232,7 +185,8 @@ export function buildProgram(): Command {
       [],
     )
     .option('--create-directory', 'create missing workspace directories')
-    .action(async (options: SetupCommandOptions) => {
+    .action(async (options: SetupCommands.SetupCommandOptions) => {
+      const { runSetup } = await import('./commands/setup.js')
       process.exitCode = await runSetup({
         ...globalOptions(program),
         ...options,
@@ -246,6 +200,7 @@ export function buildProgram(): Command {
         'Read-only preflight of runtime, onboarding state and tools',
       ),
   ).action(async () => {
+    const { runSetupStatus } = await import('./commands/setup-status.js')
     process.exitCode = await runSetupStatus(globalOptions(program))
   })
 
@@ -278,11 +233,14 @@ export function buildProgram(): Command {
     )
     .option('--create-directory', 'create missing workspace directories')
     .option('--force', 'replace an existing setup.json draft')
-    .action(async (options: SetupInitOptions) => {
+    .action(async (options: SetupInitCommands.SetupInitOptions) => {
+      const { runSetupInit } = await import('./commands/setup-init.js')
       // Commander assigns options shared with the root setup command to the
       // parent command even when they appear after `init`.
-      const parent = setup.opts<SetupInitOptions>()
-      const merged: SetupInitOptions = { ...globalOptions(program) }
+      const parent = setup.opts<SetupInitCommands.SetupInitOptions>()
+      const merged: SetupInitCommands.SetupInitOptions = {
+        ...globalOptions(program),
+      }
       for (const key of [
         'agent',
         'locale',
@@ -330,6 +288,7 @@ export function buildProgram(): Command {
       port?: string
       timeout?: string
     }) => {
+      const { runSetupPair } = await import('./commands/setup-pair.js')
       const port = parseStrictIntOption(options.port)
       const timeout = parseStrictIntOption(options.timeout)
       const parent = setup.opts<{ applicationId?: string }>()
@@ -349,6 +308,7 @@ export function buildProgram(): Command {
     .option('--port <n>', 'public webhook port')
     .option('--local-port <n>', 'local admin API port')
     .action(async (options: StartCliOptions) => {
+      const { runStart } = await import('./commands/start.js')
       const port = parseIntOption(options.port)
       const localPort = parseIntOption(options.localPort)
       const global = globalOptions(program)
@@ -363,6 +323,7 @@ export function buildProgram(): Command {
     .command('doctor')
     .description('Check runtime, config, security, database and drivers')
     .action(async () => {
+      const { runDoctor } = await import('./commands/doctor.js')
       const global = globalOptions(program)
       process.exitCode = await runDoctor({
         ...(global.config !== undefined ? { configPath: global.config } : {}),
@@ -375,6 +336,7 @@ export function buildProgram(): Command {
     .command('list')
     .description('List configured agents')
     .action(async () => {
+      const { runAgentsList } = await import('./commands/agents.js')
       process.exitCode = await runAgentsList(globalOptions(program))
     })
   addAgentOptions(
@@ -382,29 +344,39 @@ export function buildProgram(): Command {
       .command('add')
       .description('Add an agent interactively or from flags')
       .argument('[driver]', 'driver kind'),
-  ).action(async (driver: string | undefined, options: AgentCommandOptions) => {
-    process.exitCode = await runAgentsAdd({
-      ...globalOptions(program),
-      ...options,
-      ...(driver !== undefined ? { driver } : {}),
-    })
-  })
+  ).action(
+    async (
+      driver: string | undefined,
+      options: AgentsCommands.AgentCommandOptions,
+    ) => {
+      const { runAgentsAdd } = await import('./commands/agents.js')
+      process.exitCode = await runAgentsAdd({
+        ...globalOptions(program),
+        ...options,
+        ...(driver !== undefined ? { driver } : {}),
+      })
+    },
+  )
   addAgentOptions(
     agents
       .command('configure')
       .description('Configure an existing agent')
       .argument('<agentId>'),
-  ).action(async (agentId: string, options: AgentCommandOptions) => {
-    process.exitCode = await runAgentsConfigure(agentId, {
-      ...globalOptions(program),
-      ...options,
-    })
-  })
+  ).action(
+    async (agentId: string, options: AgentsCommands.AgentCommandOptions) => {
+      const { runAgentsConfigure } = await import('./commands/agents.js')
+      process.exitCode = await runAgentsConfigure(agentId, {
+        ...globalOptions(program),
+        ...options,
+      })
+    },
+  )
   agents
     .command('remove')
     .description('Remove an agent')
     .argument('<agentId>')
     .action(async (agentId: string) => {
+      const { runAgentsRemove } = await import('./commands/agents.js')
       process.exitCode = await runAgentsRemove(agentId, globalOptions(program))
     })
   agents
@@ -412,6 +384,7 @@ export function buildProgram(): Command {
     .description('Set the default agent')
     .argument('<agentId>')
     .action(async (agentId: string) => {
+      const { runAgentsDefault } = await import('./commands/agents.js')
       process.exitCode = await runAgentsDefault(agentId, globalOptions(program))
     })
 
@@ -422,6 +395,7 @@ export function buildProgram(): Command {
     .command('list')
     .description('List configured workspaces')
     .action(async () => {
+      const { runWorkspacesList } = await import('./commands/workspaces.js')
       process.exitCode = await runWorkspacesList(globalOptions(program))
     })
   const addWorkspaceOptions = (command: Command): Command =>
@@ -446,8 +420,9 @@ export function buildProgram(): Command {
   ).action(
     async (
       workspaceId: string | undefined,
-      options: WorkspaceCommandOptions,
+      options: WorkspacesCommands.WorkspaceCommandOptions,
     ) => {
+      const { runWorkspacesAdd } = await import('./commands/workspaces.js')
       process.exitCode = await runWorkspacesAdd(workspaceId, {
         ...globalOptions(program),
         ...options,
@@ -459,17 +434,25 @@ export function buildProgram(): Command {
       .command('configure')
       .description('Configure an existing workspace')
       .argument('<workspaceId>'),
-  ).action(async (workspaceId: string, options: WorkspaceCommandOptions) => {
-    process.exitCode = await runWorkspacesConfigure(workspaceId, {
-      ...globalOptions(program),
-      ...options,
-    })
-  })
+  ).action(
+    async (
+      workspaceId: string,
+      options: WorkspacesCommands.WorkspaceCommandOptions,
+    ) => {
+      const { runWorkspacesConfigure } =
+        await import('./commands/workspaces.js')
+      process.exitCode = await runWorkspacesConfigure(workspaceId, {
+        ...globalOptions(program),
+        ...options,
+      })
+    },
+  )
   workspaces
     .command('remove')
     .description('Remove a workspace')
     .argument('<workspaceId>')
     .action(async (workspaceId: string) => {
+      const { runWorkspacesRemove } = await import('./commands/workspaces.js')
       process.exitCode = await runWorkspacesRemove(
         workspaceId,
         globalOptions(program),
@@ -480,6 +463,7 @@ export function buildProgram(): Command {
     .description('Set the default workspace')
     .argument('<workspaceId>')
     .action(async (workspaceId: string) => {
+      const { runWorkspacesDefault } = await import('./commands/workspaces.js')
       process.exitCode = await runWorkspacesDefault(
         workspaceId,
         globalOptions(program),
@@ -491,6 +475,7 @@ export function buildProgram(): Command {
     .command('list')
     .description('List supported and enabled locales')
     .action(async () => {
+      const { runLocalesList } = await import('./commands/locales.js')
       process.exitCode = await runLocalesList(globalOptions(program))
     })
   locales
@@ -498,6 +483,7 @@ export function buildProgram(): Command {
     .description('Enable a locale and regenerate the skill package')
     .argument('<locale>')
     .action(async (locale: string) => {
+      const { runLocalesEnable } = await import('./commands/locales.js')
       process.exitCode = await runLocalesEnable(locale, globalOptions(program))
     })
   locales
@@ -506,6 +492,7 @@ export function buildProgram(): Command {
     .argument('<locale>')
     .option('--default <locale>', 'replacement default locale')
     .action(async (locale: string, options: LocaleCliOptions) => {
+      const { runLocalesDisable } = await import('./commands/locales.js')
       process.exitCode = await runLocalesDisable(locale, {
         ...globalOptions(program),
         ...(options.default !== undefined
@@ -518,6 +505,7 @@ export function buildProgram(): Command {
     .description('Set the default locale and regenerate the skill package')
     .argument('<locale>')
     .action(async (locale: string) => {
+      const { runLocalesDefault } = await import('./commands/locales.js')
       process.exitCode = await runLocalesDefault(locale, globalOptions(program))
     })
 
@@ -528,6 +516,7 @@ export function buildProgram(): Command {
     .command('show')
     .description('Show resolved security modes and their source')
     .action(async () => {
+      const { runSecurityShow } = await import('./commands/security.js')
       process.exitCode = await runSecurityShow(globalOptions(program))
     })
   security
@@ -544,6 +533,7 @@ export function buildProgram(): Command {
         mode?: string
         pin?: string
       }) => {
+        const { runSecurityMode } = await import('./commands/security.js')
         process.exitCode = await runSecurityMode({
           ...globalOptions(program),
           ...options,
@@ -556,6 +546,7 @@ export function buildProgram(): Command {
     .option('--pin <digits>', '4-digit PIN for automation')
     .option('--clear', 'remove the configured PIN')
     .action(async (options: { pin?: string; clear?: boolean }) => {
+      const { runSecurityPin } = await import('./commands/security.js')
       process.exitCode = await runSecurityPin({
         ...globalOptions(program),
         ...options,
@@ -569,6 +560,7 @@ export function buildProgram(): Command {
     .command('list')
     .description('List allowed Alexa user IDs')
     .action(async () => {
+      const { runSecurityUsersList } = await import('./commands/security.js')
       process.exitCode = await runSecurityUsersList(globalOptions(program))
     })
   securityUsers
@@ -576,6 +568,7 @@ export function buildProgram(): Command {
     .description('Allow an Alexa user ID')
     .argument('<userId>', 'Alexa user ID')
     .action(async (userId: string) => {
+      const { runSecurityUsersAdd } = await import('./commands/security.js')
       process.exitCode = await runSecurityUsersAdd(
         userId,
         globalOptions(program),
@@ -586,6 +579,7 @@ export function buildProgram(): Command {
     .description('Remove an allowed Alexa user ID')
     .argument('<userId>', 'Alexa user ID')
     .action(async (userId: string) => {
+      const { runSecurityUsersRemove } = await import('./commands/security.js')
       process.exitCode = await runSecurityUsersRemove(
         userId,
         globalOptions(program),
@@ -599,6 +593,7 @@ export function buildProgram(): Command {
     .command('show')
     .description('Show invocation names for enabled locales')
     .action(async () => {
+      const { runInvocationShow } = await import('./commands/invocation.js')
       process.exitCode = await runInvocationShow(globalOptions(program))
     })
   invocation
@@ -607,6 +602,7 @@ export function buildProgram(): Command {
     .option('--locale <locale>', 'locale')
     .argument('<phrase...>', 'invocation phrase')
     .action(async (phrase: string[], options: InvocationCliOptions) => {
+      const { runInvocationSet } = await import('./commands/invocation.js')
       process.exitCode = await runInvocationSet(phrase, {
         ...globalOptions(program),
         ...(options.locale !== undefined ? { locale: options.locale } : {}),
@@ -617,6 +613,7 @@ export function buildProgram(): Command {
     .description('Remove an invocation name override')
     .option('--locale <locale>', 'locale')
     .action(async (options: InvocationCliOptions) => {
+      const { runInvocationReset } = await import('./commands/invocation.js')
       process.exitCode = await runInvocationReset({
         ...globalOptions(program),
         ...(options.locale !== undefined ? { locale: options.locale } : {}),
@@ -628,12 +625,14 @@ export function buildProgram(): Command {
     .command('path')
     .description('Print the resolved config path')
     .action(async () => {
+      const { runConfigPath } = await import('./commands/config.js')
       process.exitCode = await runConfigPath(globalOptions(program))
     })
   config
     .command('show')
     .description('Print the redacted effective configuration')
     .action(async () => {
+      const { runConfigShow } = await import('./commands/config.js')
       process.exitCode = await runConfigShow(globalOptions(program))
     })
 
@@ -645,6 +644,7 @@ export function buildProgram(): Command {
     .description('List discovered Echo devices')
     .option('--binary <path>', 'alexacli executable')
     .action(async (options: { binary?: string }) => {
+      const { runEchoDevices } = await import('./commands/echo.js')
       process.exitCode = await runEchoDevices({
         ...globalOptions(program),
         ...options,
@@ -661,6 +661,7 @@ export function buildProgram(): Command {
         text: string[],
         options: { device?: string; announce?: boolean },
       ) => {
+        const { runEchoSpeak } = await import('./commands/echo.js')
         process.exitCode = await runEchoSpeak({
           ...globalOptions(program),
           ...options,
@@ -674,6 +675,7 @@ export function buildProgram(): Command {
     .argument('<text...>', 'command to send')
     .option('-d, --device <name>', 'target Echo device')
     .action(async (text: string[], options: { device?: string }) => {
+      const { runEchoCommand } = await import('./commands/echo.js')
       process.exitCode = await runEchoCommand({
         ...globalOptions(program),
         ...options,
@@ -686,6 +688,7 @@ export function buildProgram(): Command {
     .argument('<text...>', 'question to ask')
     .option('-d, --device <name>', 'target Echo device')
     .action(async (text: string[], options: { device?: string }) => {
+      const { runEchoAsk } = await import('./commands/echo.js')
       process.exitCode = await runEchoAsk({
         ...globalOptions(program),
         ...options,
@@ -698,6 +701,7 @@ export function buildProgram(): Command {
     .option('-d, --device <name>', 'Echo friendly name')
     .option('--ask-device-id <id>', 'Ask device id to bind')
     .action(async (options: { device?: string; askDeviceId?: string }) => {
+      const { runEchoBind } = await import('./commands/echo.js')
       process.exitCode = await runEchoBind({
         ...globalOptions(program),
         ...options,
@@ -713,6 +717,7 @@ export function buildProgram(): Command {
     .option('--no-proactive', 'disable proactive Echo notifications')
     .option('--disable', 'disable Echo outbound and echo-default notifications')
     .action(async (options: EchoSetupCommandOptions) => {
+      const { runEchoSetup } = await import('./commands/echo.js')
       process.exitCode = await runEchoSetup({
         ...globalOptions(program),
         ...options,
@@ -728,7 +733,8 @@ export function buildProgram(): Command {
     .option('--profile <name>', 'ask-cli profile')
     .option('--binary <path>', 'ask executable')
     .option('--no-browser', 'pass --no-browser to ask configure')
-    .action(async (options: SkillCommandOptions) => {
+    .action(async (options: SkillCommands.SkillCommandOptions) => {
+      const { runSkillAuth } = await import('./commands/skill.js')
       process.exitCode = await runSkillAuth({
         ...globalOptions(program),
         ...options,
@@ -746,7 +752,8 @@ export function buildProgram(): Command {
     .option('--skill-id <id>', 'existing Alexa skill ID to update')
     .option('--profile <name>', 'ask-cli profile')
     .option('--binary <path>', 'ask executable')
-    .action(async (options: SkillDeployCommandOptions) => {
+    .action(async (options: SkillCommands.SkillDeployCommandOptions) => {
+      const { runSkillDeploy } = await import('./commands/skill.js')
       process.exitCode = await runSkillDeploy({
         ...globalOptions(program),
         ...options,
@@ -764,7 +771,8 @@ export function buildProgram(): Command {
     )
     .option('--skill-id <id>', 'Alexa skill ID (applicationId)')
     .option('--regenerate-package', 'force regeneration of the skill package')
-    .action(async (options: SkillConfigureCommandOptions) => {
+    .action(async (options: SkillCommands.SkillConfigureCommandOptions) => {
+      const { runSkillConfigure } = await import('./commands/skill.js')
       process.exitCode = await runSkillConfigure({
         ...globalOptions(program),
         ...options,
@@ -775,7 +783,8 @@ export function buildProgram(): Command {
     .description('Compare the remote development skill with local settings')
     .option('--profile <name>', 'ask-cli profile')
     .option('--binary <path>', 'ask executable')
-    .action(async (options: SkillCommandOptions) => {
+    .action(async (options: SkillCommands.SkillCommandOptions) => {
+      const { runSkillStatus } = await import('./commands/skill.js')
       process.exitCode = await runSkillStatus({
         ...globalOptions(program),
         ...options,
@@ -787,7 +796,8 @@ export function buildProgram(): Command {
     .option('--vendor-id <id>', 'Amazon developer vendor ID')
     .option('--profile <name>', 'ask-cli profile')
     .option('--binary <path>', 'ask executable')
-    .action(async (options: SkillListCommandOptions) => {
+    .action(async (options: SkillCommands.SkillListCommandOptions) => {
+      const { runSkillList } = await import('./commands/skill.js')
       process.exitCode = await runSkillList({
         ...globalOptions(program),
         ...options,
@@ -824,59 +834,306 @@ if (invokedDirectly()) {
   })
 }
 
-export { runSetup } from './commands/setup.js'
-export { runStart } from './commands/start.js'
-export { runDoctor, diagnose } from './commands/doctor.js'
-export {
-  runAgentsAdd,
-  runAgentsConfigure,
-  runAgentsDefault,
-  runAgentsList,
-  runAgentsRemove,
-} from './commands/agents.js'
-export {
-  runWorkspacesAdd,
-  runWorkspacesConfigure,
-  runWorkspacesDefault,
-  runWorkspacesList,
-  runWorkspacesRemove,
-} from './commands/workspaces.js'
-export {
-  runLocalesDefault,
-  runLocalesDisable,
-  runLocalesEnable,
-  runLocalesList,
-} from './commands/locales.js'
-export {
-  runSecurityMode,
-  runSecurityPin,
-  runSecurityShow,
-  runSecurityUsersAdd,
-  runSecurityUsersList,
-  runSecurityUsersRemove,
-} from './commands/security.js'
-export {
-  runInvocationReset,
-  runInvocationSet,
-  runInvocationShow,
-} from './commands/invocation.js'
-export { runConfigPath, runConfigShow } from './commands/config.js'
-export {
-  runEchoAsk,
-  runEchoBind,
-  runEchoCommand,
-  runEchoDevices,
-  runEchoSetup,
-  runEchoSpeak,
-} from './commands/echo.js'
-export {
-  runSkillAuth,
-  runSkillConfigure,
-  runSkillDeploy,
-  runSkillList,
-  runSkillStatus,
-  type SkillListCommandOptions,
-} from './commands/skill.js'
-export { runSetupStatus } from './commands/setup-status.js'
-export { runSetupInit } from './commands/setup-init.js'
-export { runSetupPair } from './commands/setup-pair.js'
+export async function runSetup(
+  ...args: Parameters<typeof SetupCommands.runSetup>
+): ReturnType<typeof SetupCommands.runSetup> {
+  const { runSetup: fn } = await import('./commands/setup.js')
+  return fn(...args)
+}
+
+export async function runStart(
+  ...args: Parameters<typeof StartCommands.runStart>
+): ReturnType<typeof StartCommands.runStart> {
+  const { runStart: fn } = await import('./commands/start.js')
+  return fn(...args)
+}
+
+export async function runDoctor(
+  ...args: Parameters<typeof DoctorCommands.runDoctor>
+): ReturnType<typeof DoctorCommands.runDoctor> {
+  const { runDoctor: fn } = await import('./commands/doctor.js')
+  return fn(...args)
+}
+
+export async function diagnose(
+  ...args: Parameters<typeof DoctorCommands.diagnose>
+): ReturnType<typeof DoctorCommands.diagnose> {
+  const { diagnose: fn } = await import('./commands/doctor.js')
+  return fn(...args)
+}
+
+export async function runAgentsAdd(
+  ...args: Parameters<typeof AgentsCommands.runAgentsAdd>
+): ReturnType<typeof AgentsCommands.runAgentsAdd> {
+  const { runAgentsAdd: fn } = await import('./commands/agents.js')
+  return fn(...args)
+}
+
+export async function runAgentsConfigure(
+  ...args: Parameters<typeof AgentsCommands.runAgentsConfigure>
+): ReturnType<typeof AgentsCommands.runAgentsConfigure> {
+  const { runAgentsConfigure: fn } = await import('./commands/agents.js')
+  return fn(...args)
+}
+
+export async function runAgentsDefault(
+  ...args: Parameters<typeof AgentsCommands.runAgentsDefault>
+): ReturnType<typeof AgentsCommands.runAgentsDefault> {
+  const { runAgentsDefault: fn } = await import('./commands/agents.js')
+  return fn(...args)
+}
+
+export async function runAgentsList(
+  ...args: Parameters<typeof AgentsCommands.runAgentsList>
+): ReturnType<typeof AgentsCommands.runAgentsList> {
+  const { runAgentsList: fn } = await import('./commands/agents.js')
+  return fn(...args)
+}
+
+export async function runAgentsRemove(
+  ...args: Parameters<typeof AgentsCommands.runAgentsRemove>
+): ReturnType<typeof AgentsCommands.runAgentsRemove> {
+  const { runAgentsRemove: fn } = await import('./commands/agents.js')
+  return fn(...args)
+}
+
+export async function runWorkspacesAdd(
+  ...args: Parameters<typeof WorkspacesCommands.runWorkspacesAdd>
+): ReturnType<typeof WorkspacesCommands.runWorkspacesAdd> {
+  const { runWorkspacesAdd: fn } = await import('./commands/workspaces.js')
+  return fn(...args)
+}
+
+export async function runWorkspacesConfigure(
+  ...args: Parameters<typeof WorkspacesCommands.runWorkspacesConfigure>
+): ReturnType<typeof WorkspacesCommands.runWorkspacesConfigure> {
+  const { runWorkspacesConfigure: fn } =
+    await import('./commands/workspaces.js')
+  return fn(...args)
+}
+
+export async function runWorkspacesDefault(
+  ...args: Parameters<typeof WorkspacesCommands.runWorkspacesDefault>
+): ReturnType<typeof WorkspacesCommands.runWorkspacesDefault> {
+  const { runWorkspacesDefault: fn } = await import('./commands/workspaces.js')
+  return fn(...args)
+}
+
+export async function runWorkspacesList(
+  ...args: Parameters<typeof WorkspacesCommands.runWorkspacesList>
+): ReturnType<typeof WorkspacesCommands.runWorkspacesList> {
+  const { runWorkspacesList: fn } = await import('./commands/workspaces.js')
+  return fn(...args)
+}
+
+export async function runWorkspacesRemove(
+  ...args: Parameters<typeof WorkspacesCommands.runWorkspacesRemove>
+): ReturnType<typeof WorkspacesCommands.runWorkspacesRemove> {
+  const { runWorkspacesRemove: fn } = await import('./commands/workspaces.js')
+  return fn(...args)
+}
+
+export async function runLocalesDefault(
+  ...args: Parameters<typeof LocalesCommands.runLocalesDefault>
+): ReturnType<typeof LocalesCommands.runLocalesDefault> {
+  const { runLocalesDefault: fn } = await import('./commands/locales.js')
+  return fn(...args)
+}
+
+export async function runLocalesDisable(
+  ...args: Parameters<typeof LocalesCommands.runLocalesDisable>
+): ReturnType<typeof LocalesCommands.runLocalesDisable> {
+  const { runLocalesDisable: fn } = await import('./commands/locales.js')
+  return fn(...args)
+}
+
+export async function runLocalesEnable(
+  ...args: Parameters<typeof LocalesCommands.runLocalesEnable>
+): ReturnType<typeof LocalesCommands.runLocalesEnable> {
+  const { runLocalesEnable: fn } = await import('./commands/locales.js')
+  return fn(...args)
+}
+
+export async function runLocalesList(
+  ...args: Parameters<typeof LocalesCommands.runLocalesList>
+): ReturnType<typeof LocalesCommands.runLocalesList> {
+  const { runLocalesList: fn } = await import('./commands/locales.js')
+  return fn(...args)
+}
+
+export async function runSecurityMode(
+  ...args: Parameters<typeof SecurityCommands.runSecurityMode>
+): ReturnType<typeof SecurityCommands.runSecurityMode> {
+  const { runSecurityMode: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runSecurityPin(
+  ...args: Parameters<typeof SecurityCommands.runSecurityPin>
+): ReturnType<typeof SecurityCommands.runSecurityPin> {
+  const { runSecurityPin: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runSecurityShow(
+  ...args: Parameters<typeof SecurityCommands.runSecurityShow>
+): ReturnType<typeof SecurityCommands.runSecurityShow> {
+  const { runSecurityShow: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runSecurityUsersAdd(
+  ...args: Parameters<typeof SecurityCommands.runSecurityUsersAdd>
+): ReturnType<typeof SecurityCommands.runSecurityUsersAdd> {
+  const { runSecurityUsersAdd: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runSecurityUsersList(
+  ...args: Parameters<typeof SecurityCommands.runSecurityUsersList>
+): ReturnType<typeof SecurityCommands.runSecurityUsersList> {
+  const { runSecurityUsersList: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runSecurityUsersRemove(
+  ...args: Parameters<typeof SecurityCommands.runSecurityUsersRemove>
+): ReturnType<typeof SecurityCommands.runSecurityUsersRemove> {
+  const { runSecurityUsersRemove: fn } = await import('./commands/security.js')
+  return fn(...args)
+}
+
+export async function runInvocationReset(
+  ...args: Parameters<typeof InvocationCommands.runInvocationReset>
+): ReturnType<typeof InvocationCommands.runInvocationReset> {
+  const { runInvocationReset: fn } = await import('./commands/invocation.js')
+  return fn(...args)
+}
+
+export async function runInvocationSet(
+  ...args: Parameters<typeof InvocationCommands.runInvocationSet>
+): ReturnType<typeof InvocationCommands.runInvocationSet> {
+  const { runInvocationSet: fn } = await import('./commands/invocation.js')
+  return fn(...args)
+}
+
+export async function runInvocationShow(
+  ...args: Parameters<typeof InvocationCommands.runInvocationShow>
+): ReturnType<typeof InvocationCommands.runInvocationShow> {
+  const { runInvocationShow: fn } = await import('./commands/invocation.js')
+  return fn(...args)
+}
+
+export async function runConfigPath(
+  ...args: Parameters<typeof ConfigCommands.runConfigPath>
+): ReturnType<typeof ConfigCommands.runConfigPath> {
+  const { runConfigPath: fn } = await import('./commands/config.js')
+  return fn(...args)
+}
+
+export async function runConfigShow(
+  ...args: Parameters<typeof ConfigCommands.runConfigShow>
+): ReturnType<typeof ConfigCommands.runConfigShow> {
+  const { runConfigShow: fn } = await import('./commands/config.js')
+  return fn(...args)
+}
+
+export async function runEchoAsk(
+  ...args: Parameters<typeof EchoCommands.runEchoAsk>
+): ReturnType<typeof EchoCommands.runEchoAsk> {
+  const { runEchoAsk: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runEchoBind(
+  ...args: Parameters<typeof EchoCommands.runEchoBind>
+): ReturnType<typeof EchoCommands.runEchoBind> {
+  const { runEchoBind: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runEchoCommand(
+  ...args: Parameters<typeof EchoCommands.runEchoCommand>
+): ReturnType<typeof EchoCommands.runEchoCommand> {
+  const { runEchoCommand: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runEchoDevices(
+  ...args: Parameters<typeof EchoCommands.runEchoDevices>
+): ReturnType<typeof EchoCommands.runEchoDevices> {
+  const { runEchoDevices: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runEchoSetup(
+  ...args: Parameters<typeof EchoCommands.runEchoSetup>
+): ReturnType<typeof EchoCommands.runEchoSetup> {
+  const { runEchoSetup: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runEchoSpeak(
+  ...args: Parameters<typeof EchoCommands.runEchoSpeak>
+): ReturnType<typeof EchoCommands.runEchoSpeak> {
+  const { runEchoSpeak: fn } = await import('./commands/echo.js')
+  return fn(...args)
+}
+
+export async function runSkillAuth(
+  ...args: Parameters<typeof SkillCommands.runSkillAuth>
+): ReturnType<typeof SkillCommands.runSkillAuth> {
+  const { runSkillAuth: fn } = await import('./commands/skill.js')
+  return fn(...args)
+}
+
+export async function runSkillConfigure(
+  ...args: Parameters<typeof SkillCommands.runSkillConfigure>
+): ReturnType<typeof SkillCommands.runSkillConfigure> {
+  const { runSkillConfigure: fn } = await import('./commands/skill.js')
+  return fn(...args)
+}
+
+export async function runSkillDeploy(
+  ...args: Parameters<typeof SkillCommands.runSkillDeploy>
+): ReturnType<typeof SkillCommands.runSkillDeploy> {
+  const { runSkillDeploy: fn } = await import('./commands/skill.js')
+  return fn(...args)
+}
+
+export async function runSkillList(
+  ...args: Parameters<typeof SkillCommands.runSkillList>
+): ReturnType<typeof SkillCommands.runSkillList> {
+  const { runSkillList: fn } = await import('./commands/skill.js')
+  return fn(...args)
+}
+
+export async function runSkillStatus(
+  ...args: Parameters<typeof SkillCommands.runSkillStatus>
+): ReturnType<typeof SkillCommands.runSkillStatus> {
+  const { runSkillStatus: fn } = await import('./commands/skill.js')
+  return fn(...args)
+}
+
+export async function runSetupStatus(
+  ...args: Parameters<typeof SetupStatusCommands.runSetupStatus>
+): ReturnType<typeof SetupStatusCommands.runSetupStatus> {
+  const { runSetupStatus: fn } = await import('./commands/setup-status.js')
+  return fn(...args)
+}
+
+export async function runSetupInit(
+  ...args: Parameters<typeof SetupInitCommands.runSetupInit>
+): ReturnType<typeof SetupInitCommands.runSetupInit> {
+  const { runSetupInit: fn } = await import('./commands/setup-init.js')
+  return fn(...args)
+}
+
+export async function runSetupPair(
+  ...args: Parameters<typeof SetupPairCommands.runSetupPair>
+): ReturnType<typeof SetupPairCommands.runSetupPair> {
+  const { runSetupPair: fn } = await import('./commands/setup-pair.js')
+  return fn(...args)
+}
+
+export type { SkillListCommandOptions } from './commands/skill.js'

@@ -1269,7 +1269,7 @@ describe('security management', () => {
       security: { pinHash: string; pinSalt: string }
     }
     expect(
-      verifyPin('1234', config.security.pinHash, config.security.pinSalt),
+      await verifyPin('1234', config.security.pinHash, config.security.pinSalt),
     ).toBe(true)
     expect(JSON.stringify(config)).not.toContain('1234')
 
@@ -1695,7 +1695,7 @@ describe('setup', () => {
     }
     expect(config.defaults.securityMode).toBe('confirm-write')
     expect(
-      verifyPin('1234', config.security.pinHash, config.security.pinSalt),
+      await verifyPin('1234', config.security.pinHash, config.security.pinSalt),
     ).toBe(true)
 
     const missingPin = captureIo()

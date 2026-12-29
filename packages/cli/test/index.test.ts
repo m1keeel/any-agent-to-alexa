@@ -1,10 +1,78 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { buildProgram, main, runDoctor, runSetup } from '../src/index.js'
+import {
+  CLI_VERSION,
+  buildProgram,
+  main,
+  runDoctor,
+  runSetup,
+} from '../src/index.js'
 import { captureIo, freePort, tempDir, writeCliConfig } from './helpers.js'
+
+const HEAVY_MODULES = ['fastify', 'ask-sdk-core', '@clack/prompts'] as const
+
+function runWithModuleTrace(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+): {
+  status: number | null
+  stdout: string
+  stderr: string
+  loadedUrls: string[]
+} {
+  const dir = tempDir()
+  const hookPath = join(dir, 'trace-hook.mjs')
+  const preloadPath = join(dir, 'trace-preload.mjs')
+  const tracePath = join(dir, 'trace.log')
+  writeFileSync(tracePath, '')
+  writeFileSync(
+    hookPath,
+    [
+      "import { appendFileSync } from 'node:fs'",
+      'export async function resolve(specifier, context, nextResolve) {',
+      '  const result = await nextResolve(specifier, context)',
+      '  appendFileSync(process.env.AATA_MODULE_TRACE, `${result.url}\\n`)',
+      '  return result',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  writeFileSync(
+    preloadPath,
+    [
+      "import { register } from 'node:module'",
+      "register('./trace-hook.mjs', import.meta.url)",
+      '',
+    ].join('\n'),
+  )
+  const result = spawnSync(
+    process.execPath,
+    ['--import', pathToFileURL(preloadPath).href, ...args],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, ...env, AATA_MODULE_TRACE: tracePath },
+    },
+  )
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    loadedUrls: readFileSync(tracePath, 'utf8')
+      .split('\n')
+      .filter((line) => line !== ''),
+  }
+}
+
+function assertNoHeavyModulesLoaded(loadedUrls: readonly string[]): void {
+  const heavy = loadedUrls.filter((url) =>
+    HEAVY_MODULES.some((name) => url.includes(`/node_modules/${name}/`)),
+  )
+  expect(heavy).toEqual([])
+}
 
 function commandAt(
   root: ReturnType<typeof buildProgram>,
@@ -549,6 +617,69 @@ describe('AATA CLI program', () => {
     expect(result.stdout).toContain('Usage: aata')
     expect(result.stderr).not.toContain('ExperimentalWarning')
     expect(result.stderr).not.toContain('SQLite')
+  })
+
+  it('keeps the CLI entrypoint imports lightweight', () => {
+    const source = readFileSync(
+      new URL('../src/index.ts', import.meta.url),
+      'utf8',
+    )
+    const staticImports = [
+      ...source.matchAll(
+        /^(?:import|export)\s+(type\s+)?(?:[\w$]+\s*,?\s*)?(?:\{[^}]*\}|\*\s+as\s+[\w$]+)\s+from\s+'([^']+)'/gm,
+      ),
+    ].map((match) => ({
+      typeOnly: match[1] !== undefined,
+      specifier: match[2],
+    }))
+    expect(
+      staticImports
+        .filter((entry) => !entry.typeOnly)
+        .map((entry) => entry.specifier),
+    ).toEqual(['node:fs', 'node:url', 'commander', './node-warnings.js'])
+  })
+
+  it('does not load heavy modules for CLI startup or config path', () => {
+    const cliPath = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+
+    const version = runWithModuleTrace([cliPath, '--version'])
+    expect(version.status).toBe(0)
+    expect(version.stdout.trim()).toBe(CLI_VERSION)
+    expect(version.stderr).not.toContain('SQLite')
+    assertNoHeavyModulesLoaded(version.loadedUrls)
+
+    const help = runWithModuleTrace([cliPath, '--help'])
+    expect(help.status).toBe(0)
+    expect(help.stdout).toContain('Usage: aata')
+    expect(help.stderr).not.toContain('SQLite')
+    assertNoHeavyModulesLoaded(help.loadedUrls)
+
+    const configPath = runWithModuleTrace([cliPath, 'config', 'path'], {
+      ANY_AGENT_ALEXA_CONFIG: '',
+    })
+    expect(configPath.status).toBe(0)
+    expect(configPath.stdout.trim()).toBe(
+      join(homedir(), '.any-agent-alexa', 'config.json'),
+    )
+    expect(configPath.stderr).not.toContain('SQLite')
+    assertNoHeavyModulesLoaded(configPath.loadedUrls)
+
+    const dir = tempDir()
+    const runnerPath = join(dir, 'build-program.mjs')
+    writeFileSync(
+      runnerPath,
+      [
+        `const cli = await import(${JSON.stringify(pathToFileURL(cliPath).href)})`,
+        'const program = cli.buildProgram()',
+        "if (program.name() !== 'aata') process.exitCode = 2",
+        `if (cli.CLI_VERSION !== ${JSON.stringify(CLI_VERSION)}) process.exitCode = 3`,
+        '',
+      ].join('\n'),
+    )
+    const buildProgramRun = runWithModuleTrace([runnerPath])
+    expect(buildProgramRun.status).toBe(0)
+    expect(buildProgramRun.stderr).not.toContain('SQLite')
+    assertNoHeavyModulesLoaded(buildProgramRun.loadedUrls)
   })
 
   it('does not emit SQLite warnings during doctor', () => {
