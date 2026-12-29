@@ -360,8 +360,10 @@ describe('Mid-run approval', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    await vi.advanceTimersByTimeAsync(20)
-    const preflight = await preflightPromise
+    const preflight = await vi.waitFor(() => preflightPromise, {
+      timeout: 5000,
+      interval: 10,
+    })
     expect(preflight.outcome).toBe('needs_approval')
     expect(approvalRequested).toBe(true)
     expect(preflight.approvalId).toBeDefined()
@@ -561,8 +563,10 @@ describe('Admin approval resolution', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    await vi.advanceTimersByTimeAsync(20)
-    const midrun = await midrunPromise
+    const midrun = await vi.waitFor(() => midrunPromise, {
+      timeout: 5000,
+      interval: 10,
+    })
     expect(midrun.outcome).toBe('needs_approval')
     const approvalId = midrun.approvalId ?? ''
 

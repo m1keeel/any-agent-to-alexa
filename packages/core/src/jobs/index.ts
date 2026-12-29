@@ -766,7 +766,7 @@ export class JobManager implements BridgeGateway {
       }
     }
 
-    if (!this.policy.verifyUserPin(input.pin)) {
+    if (!(await this.policy.verifyUserPin(input.pin))) {
       const attempt = this.store.recordPinFailure(
         input.userId,
         this.config.security.maxPinAttempts,

@@ -420,8 +420,10 @@ describe('JobManager', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    await vi.advanceTimersByTimeAsync(20)
-    const confirmed = await confirmPromise
+    const confirmed = await vi.waitFor(() => confirmPromise, {
+      timeout: 5000,
+      interval: 10,
+    })
     expect(confirmed.outcome).toBe('needs_approval')
     const job = store.getJob(ask.jobId ?? '')
     expect(job?.status).toBe('needs_approval')

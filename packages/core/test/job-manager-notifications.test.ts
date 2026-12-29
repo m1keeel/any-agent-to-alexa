@@ -902,8 +902,10 @@ describe('JobManager active-voice notification deferral', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    await vi.advanceTimersByTimeAsync(20)
-    const confirmed = await confirmPromise
+    const confirmed = await vi.waitFor(() => confirmPromise, {
+      timeout: 5000,
+      interval: 10,
+    })
     expect(confirmed.outcome).toBe('completed')
     await vi.advanceTimersByTimeAsync(VOICE_POLL_GRACE_MS + 1000)
     await dispatcher.flush()
@@ -1097,8 +1099,10 @@ describe('JobManager notification anti-duplication', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    await vi.advanceTimersByTimeAsync(20)
-    const confirmed = await confirmedPromise
+    const confirmed = await vi.waitFor(() => confirmedPromise, {
+      timeout: 5000,
+      interval: 10,
+    })
     expect(confirmed.outcome).toBe('completed')
     await dispatcher.flush()
     expect(events).toHaveLength(1)

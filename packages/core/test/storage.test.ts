@@ -59,6 +59,79 @@ describe('SqliteStore', () => {
     store.close()
   })
 
+  it('uses WAL with synchronous NORMAL on file-backed databases', () => {
+    const store = new SqliteStore(tempDb())
+    const db = (store as unknown as { db: DatabaseSync }).db
+    const synchronous = db.prepare('PRAGMA synchronous').get() as {
+      synchronous: number
+    }
+    const journal = db.prepare('PRAGMA journal_mode').get() as {
+      journal_mode: string
+    }
+    expect(synchronous.synchronous).toBe(1)
+    expect(journal.journal_mode).toBe('wal')
+    store.close()
+  })
+
+  it('reuses cached statements consistently across repeated calls and reopen', () => {
+    const dbPath = tempDb()
+    const store = new SqliteStore(dbPath, {
+      now: () => '2026-01-01T00:00:00.000Z',
+    })
+    store.insertJob(
+      makeJob({
+        id: 'job-cached',
+        status: 'completed',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    store.upsertUserContext('u1', { activeAgentId: 'claude' })
+    store.upsertUserContext('u1', { lastJobId: 'job-cached' })
+    store.insertAuditLog({
+      userId: 'u1',
+      intentName: 'AskAgentIntent',
+      action: 'ask',
+      outcome: 'ok',
+    })
+
+    const firstRead = store.getJob('job-cached')
+    expect(store.getJob('job-cached')).toEqual(firstRead)
+    expect(store.incrementJobToolProgress('job-cached', 'step 1', 'Bash')).toBe(
+      1,
+    )
+    expect(store.incrementJobToolProgress('job-cached', 'step 2', 'Edit')).toBe(
+      2,
+    )
+    expect(store.getJob('job-cached')?.toolCallCount).toBe(2)
+    expect(store.incrementJobToolProgress('job-cached', 'step 3')).toBe(3)
+    expect(store.listJobs()).toHaveLength(1)
+    expect(store.listJobs()).toEqual(store.listJobs())
+    expect(store.getUserContext('u1')?.lastJobId).toBe('job-cached')
+    expect(store.listAuditLogs()).toHaveLength(1)
+    store.close()
+    expect(() => store.close()).not.toThrow()
+
+    const reopened = new SqliteStore(dbPath, {
+      now: () => '2026-01-01T00:00:00.000Z',
+      recoverInterrupted: false,
+    })
+    expect(reopened.getJob('job-cached')).toMatchObject({
+      id: 'job-cached',
+      progressSummary: 'step 3',
+      toolCallCount: 3,
+    })
+    expect(reopened.listJobs().map((job) => job.id)).toEqual(['job-cached'])
+    expect(reopened.getUserContext('u1')?.lastJobId).toBe('job-cached')
+    expect(reopened.listAuditLogs()).toHaveLength(1)
+    expect(
+      reopened.incrementJobToolProgress('job-cached', 'step 4', 'Read'),
+    ).toBe(4)
+    reopened.upsertUserContext('u1', { lastJobId: null })
+    expect(reopened.getUserContext('u1')?.lastJobId).toBeNull()
+    reopened.close()
+  })
+
   it('finds active jobs only for the same user and agent', () => {
     const store = new SqliteStore(':memory:')
     store.insertJob(makeJob({ id: 'job-a', status: 'running' }))

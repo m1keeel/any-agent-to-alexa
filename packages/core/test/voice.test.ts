@@ -607,6 +607,21 @@ describe('registerVoiceLocale hardening', () => {
     )
   })
 
+  it.each(['en', 'es'])(
+    'deep-freezes every namespace of built-in locale %s',
+    (locale) => {
+      const catalog = resolveVoiceCatalog(locale)
+      expect(Object.isFrozen(catalog)).toBe(true)
+      expect(Object.isFrozen(catalog.messages)).toBe(true)
+      expect(Object.isFrozen(catalog.formatter)).toBe(true)
+      expect(Object.isFrozen(catalog.dialog)).toBe(true)
+      expect(Object.isFrozen(catalog.routing)).toBe(true)
+      expect(Object.isFrozen(catalog.routing.leadingNoise)).toBe(true)
+      expect(Object.isFrozen(catalog.invocation)).toBe(true)
+      expect(Object.isFrozen(catalog.invocation.reservedWords)).toBe(true)
+    },
+  )
+
   it('returns a frozen catalog from registerVoiceLocale', () => {
     const catalog = registerVoiceLocale('zzz', {
       messages: { cancelDone: 'Okay' },

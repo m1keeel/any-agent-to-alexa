@@ -149,10 +149,6 @@ const ReservedStringListSchema = z.array(z.string().trim().min(1))
 const ReverseCompoundSeparatorsSchema = z
   .array(z.string().trim().min(1))
   .default([])
-const PartialReverseCompoundSeparatorsSchema = z
-  .array(z.string().trim().min(1))
-  .optional()
-
 const VoiceRoutingCatalogSchema = z.strictObject(
   Object.fromEntries(
     ROUTING_KEYS.map((key) => [
@@ -164,36 +160,10 @@ const VoiceRoutingCatalogSchema = z.strictObject(
   ),
 ) as unknown as z.ZodType<VoiceRoutingCatalog>
 
-const PartialVoiceRoutingCatalogSchema = z.strictObject(
-  Object.fromEntries(
-    ROUTING_KEYS.map((key) => [
-      key,
-      key === 'reverseCompoundSeparators'
-        ? PartialReverseCompoundSeparatorsSchema
-        : NonEmptyStringListSchema.optional(),
-    ]),
-  ),
-) as unknown as z.ZodType<PartialVoiceRoutingCatalog>
-
 const VoiceInvocationCatalogSchema = z.strictObject({
   reservedWords: ReservedStringListSchema,
   articlesAndPrepositions: NonEmptyStringListSchema,
 }) as unknown as z.ZodType<VoiceInvocationCatalog>
-
-const PartialVoiceInvocationCatalogSchema = z.strictObject({
-  reservedWords: ReservedStringListSchema.optional(),
-  articlesAndPrepositions: NonEmptyStringListSchema.optional(),
-}) as unknown as z.ZodType<PartialVoiceInvocationCatalog>
-
-const PartialMessagesCatalogSchema = z.strictObject(
-  partialShape(MESSAGE_KEYS),
-) as unknown as z.ZodType<Partial<VoiceMessagesCatalog>>
-const PartialFormatterCatalogSchema = z.strictObject(
-  formatterPartialShape(),
-) as unknown as z.ZodType<Partial<VoiceFormatterCatalog>>
-const PartialDialogCatalogSchema = z.strictObject(
-  partialShape(DIALOG_KEYS),
-) as unknown as z.ZodType<Partial<VoiceDialogCatalog>>
 
 /**
  * Validates that a catalog contains every key of the reference catalog
@@ -215,19 +185,55 @@ export const VoiceLocaleCatalogSchema = z.strictObject({
 }) as unknown as z.ZodType<VoiceLocaleCatalog>
 
 /**
- * Validated English reference catalog. It is the merge base while `en` itself
- * is bootstrapping and can never be mutated because it is never exposed.
+ * English reference catalog. Built-in locale files are validated by the test
+ * suite (`VoiceLocaleCatalogSchema`), so module load skips redundant parsing.
  */
-const REFERENCE_CATALOG: VoiceLocaleCatalog =
-  VoiceLocaleCatalogSchema.parse(enJson)
+const REFERENCE_CATALOG: VoiceLocaleCatalog = deepFreezeCatalog(
+  enJson as unknown as VoiceLocaleCatalog,
+)
 
-const PartialVoiceLocaleCatalogSchema = z.strictObject({
-  messages: PartialMessagesCatalogSchema.optional(),
-  formatter: PartialFormatterCatalogSchema.optional(),
-  dialog: PartialDialogCatalogSchema.optional(),
-  routing: PartialVoiceRoutingCatalogSchema.optional(),
-  invocation: PartialVoiceInvocationCatalogSchema.optional(),
-}) as unknown as z.ZodType<PartialVoiceLocaleCatalog>
+let partialVoiceLocaleCatalogSchema:
+  z.ZodType<PartialVoiceLocaleCatalog> | undefined
+
+function getPartialVoiceLocaleCatalogSchema(): z.ZodType<PartialVoiceLocaleCatalog> {
+  if (partialVoiceLocaleCatalogSchema === undefined) {
+    const PartialReverseCompoundSeparatorsSchema = z
+      .array(z.string().trim().min(1))
+      .optional()
+    const PartialVoiceRoutingCatalogSchema = z.strictObject(
+      Object.fromEntries(
+        ROUTING_KEYS.map((key) => [
+          key,
+          key === 'reverseCompoundSeparators'
+            ? PartialReverseCompoundSeparatorsSchema
+            : NonEmptyStringListSchema.optional(),
+        ]),
+      ),
+    ) as unknown as z.ZodType<PartialVoiceRoutingCatalog>
+    const PartialVoiceInvocationCatalogSchema = z.strictObject({
+      reservedWords: ReservedStringListSchema.optional(),
+      articlesAndPrepositions: NonEmptyStringListSchema.optional(),
+    }) as unknown as z.ZodType<PartialVoiceInvocationCatalog>
+    const PartialMessagesCatalogSchema = z.strictObject(
+      partialShape(MESSAGE_KEYS),
+    ) as unknown as z.ZodType<Partial<VoiceMessagesCatalog>>
+    const PartialFormatterCatalogSchema = z.strictObject(
+      formatterPartialShape(),
+    ) as unknown as z.ZodType<Partial<VoiceFormatterCatalog>>
+    const PartialDialogCatalogSchema = z.strictObject(
+      partialShape(DIALOG_KEYS),
+    ) as unknown as z.ZodType<Partial<VoiceDialogCatalog>>
+
+    partialVoiceLocaleCatalogSchema = z.strictObject({
+      messages: PartialMessagesCatalogSchema.optional(),
+      formatter: PartialFormatterCatalogSchema.optional(),
+      dialog: PartialDialogCatalogSchema.optional(),
+      routing: PartialVoiceRoutingCatalogSchema.optional(),
+      invocation: PartialVoiceInvocationCatalogSchema.optional(),
+    }) as unknown as z.ZodType<PartialVoiceLocaleCatalog>
+  }
+  return partialVoiceLocaleCatalogSchema
+}
 
 const catalogMap = new Map<string, VoiceLocaleCatalog>()
 let catalogRevision = 0
@@ -404,6 +410,16 @@ function freezeInvocation(
   }) as unknown as VoiceInvocationCatalog
 }
 
+function deepFreezeCatalog(catalog: VoiceLocaleCatalog): VoiceLocaleCatalog {
+  return Object.freeze({
+    messages: Object.freeze({ ...catalog.messages }),
+    formatter: Object.freeze({ ...catalog.formatter }),
+    dialog: Object.freeze({ ...catalog.dialog }),
+    routing: freezeRouting(catalog.routing),
+    invocation: freezeInvocation(catalog.invocation),
+  })
+}
+
 /**
  * Registers (or replaces) a locale. Partial catalogs, including partial
  * regional overrides such as `"es-MX"`, are deep-merged over their base
@@ -417,7 +433,7 @@ export function registerVoiceLocale(
   const tag = normalizeLocaleTag(locale)
   assertValidLocaleTag(tag)
 
-  const partial = PartialVoiceLocaleCatalogSchema.parse(catalog)
+  const partial = getPartialVoiceLocaleCatalogSchema().parse(catalog)
   const base = mergeBaseCatalog(tag)
 
   const merged: VoiceLocaleCatalog = {
@@ -428,13 +444,7 @@ export function registerVoiceLocale(
     invocation: mergeInvocation(base.invocation, partial.invocation),
   }
   const complete = VoiceLocaleCatalogSchema.parse(merged)
-  const frozen = Object.freeze({
-    messages: Object.freeze({ ...complete.messages }),
-    formatter: Object.freeze({ ...complete.formatter }),
-    dialog: Object.freeze({ ...complete.dialog }),
-    routing: freezeRouting(complete.routing),
-    invocation: freezeInvocation(complete.invocation),
-  })
+  const frozen = deepFreezeCatalog(complete)
   catalogMap.set(tag, frozen)
   catalogRevision += 1
   return frozen
@@ -453,10 +463,11 @@ export function invocationForLocale(locale: string): VoiceInvocationCatalog {
 }
 
 const BUILTIN_LOCALES: ReadonlyArray<readonly [string, VoiceLocaleCatalog]> = [
-  ['en', enJson],
-  ['es', esJson],
+  ['en', REFERENCE_CATALOG],
+  ['es', deepFreezeCatalog(esJson as unknown as VoiceLocaleCatalog)],
 ]
 
 for (const [locale, catalog] of BUILTIN_LOCALES) {
-  registerVoiceLocale(locale, catalog)
+  catalogMap.set(locale, catalog)
+  catalogRevision += 1
 }
