@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "Agent drivers (acp, antigravity, claude-code, codex, hermes, opencode, http-agent, generic-cli) for any-agent-to-alexa",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",
+    "directory": "packages/drivers"
+  },
+  "homepage": "https://github.com/m1keeel/any-agent-to-alexa#readme",
+  "bugs": {
+    "url": "https://github.com/m1keeel/any-agent-to-alexa/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

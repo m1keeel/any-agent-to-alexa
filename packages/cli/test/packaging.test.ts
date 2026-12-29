@@ -44,6 +44,31 @@ describe('publish metadata', () => {
     ])
   })
 
+  it('declares Node engine and repository metadata on published packages', () => {
+    for (const relative of [
+      'packages/core',
+      'packages/drivers',
+      'packages/alexa-skill',
+      'packages/bridge-server',
+      'packages/cli',
+    ]) {
+      const pkg = packageJson(relative)
+      expect(pkg.engines, relative).toEqual({ node: '>=22.13.0' })
+      expect(pkg.repository, relative).toEqual({
+        type: 'git',
+        url: 'git+https://github.com/m1keeel/any-agent-to-alexa.git',
+        directory: relative,
+      })
+      const tsconfigBuild = JSON.parse(
+        readFileSync(new URL(`${relative}/tsconfig.build.json`, root), 'utf8'),
+      ) as { compilerOptions?: { tsBuildInfoFile?: string } }
+      expect(
+        tsconfigBuild.compilerOptions?.tsBuildInfoFile,
+        relative,
+      ).not.toMatch(/^\.\/dist\//)
+    }
+  })
+
   it('keeps the duplicated alexacli test fixture byte-identical', () => {
     const cliFixture = readFileSync(
       new URL('./fixtures/alexacli-mock.mjs', import.meta.url),

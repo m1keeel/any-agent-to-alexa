@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "Fastify bridge server (public Alexa webhook + loopback admin API) for any-agent-to-alexa",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",
+    "directory": "packages/bridge-server"
+  },
+  "homepage": "https://github.com/m1keeel/any-agent-to-alexa#readme",
+  "bugs": {
+    "url": "https://github.com/m1keeel/any-agent-to-alexa/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

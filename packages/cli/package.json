@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "AATA: self-hosted bridge CLI for any agent to Alexa",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m1keeel/any-agent-to-alexa.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/m1keeel/any-agent-to-alexa#readme",
+  "bugs": {
+    "url": "https://github.com/m1keeel/any-agent-to-alexa/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
