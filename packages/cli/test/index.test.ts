@@ -11,9 +11,20 @@ import {
   runDoctor,
   runSetup,
 } from '../src/index.js'
+import {
+  createClackPromptAdapter,
+  type ClackPromptModule,
+} from '../src/ui/clack.js'
 import { captureIo, freePort, tempDir, writeCliConfig } from './helpers.js'
 
-const HEAVY_MODULES = ['fastify', 'ask-sdk-core', '@clack/prompts'] as const
+const HEAVY_MODULE_FRAGMENTS = [
+  '/node_modules/fastify/',
+  '/node_modules/ask-sdk-core/',
+  '/node_modules/@clack/prompts/',
+  '/setup/planner.js',
+  '/config/editable-state.js',
+  '/config/transaction.js',
+] as const
 
 function runWithModuleTrace(
   args: readonly string[],
@@ -69,9 +80,50 @@ function runWithModuleTrace(
 
 function assertNoHeavyModulesLoaded(loadedUrls: readonly string[]): void {
   const heavy = loadedUrls.filter((url) =>
-    HEAVY_MODULES.some((name) => url.includes(`/node_modules/${name}/`)),
+    HEAVY_MODULE_FRAGMENTS.some((fragment) => url.includes(fragment)),
   )
   expect(heavy).toEqual([])
+}
+
+function createPromptEventsOutput(events: string[]): NodeJS.WriteStream {
+  return {
+    write: (chunk: string) => {
+      events.push(`stream:${chunk}`)
+      return true
+    },
+  } as unknown as NodeJS.WriteStream
+}
+
+function fakeClackModule(events: string[]): ClackPromptModule {
+  const record =
+    (label: string) =>
+    (message: string): void => {
+      events.push(`${label}:${message}`)
+    }
+  return {
+    updateSettings: () => undefined,
+    intro: record('clack:intro'),
+    outro: record('clack:outro'),
+    note: (message: string, title?: string) => {
+      events.push(`clack:note:${title ?? 'Note'}:${message}`)
+    },
+    log: {
+      info: record('clack:log.info'),
+      success: record('clack:log.success'),
+      warn: record('clack:log.warn'),
+      error: record('clack:log.error'),
+      message: record('clack:log.message'),
+    },
+    text: async (promptOptions: { message: string }) => {
+      events.push(`clack:text:${promptOptions.message}`)
+      return 'value'
+    },
+    password: async () => null,
+    confirm: async () => null,
+    select: async () => null,
+    multiselect: async () => null,
+    isCancel: () => false,
+  } as unknown as ClackPromptModule
 }
 
 function commandAt(
@@ -626,11 +678,11 @@ describe('AATA CLI program', () => {
     )
     const staticImports = [
       ...source.matchAll(
-        /^(?:import|export)\s+(type\s+)?(?:[\w$]+\s*,?\s*)?(?:\{[^}]*\}|\*\s+as\s+[\w$]+)\s+from\s+'([^']+)'/gm,
+        /^(?:import|export)\s+(type\s+)?(?:[\w$]+\s*,?\s*)?(?:\{[^}]*\}|\*(?:\s+as\s+[\w$]+)?)\s+from\s+'([^']+)'|^import\s+'([^']+)'/gm,
       ),
     ].map((match) => ({
       typeOnly: match[1] !== undefined,
-      specifier: match[2],
+      specifier: match[2] ?? match[3],
     }))
     expect(
       staticImports
@@ -680,6 +732,98 @@ describe('AATA CLI program', () => {
     expect(buildProgramRun.status).toBe(0)
     expect(buildProgramRun.stderr).not.toContain('SQLite')
     assertNoHeavyModulesLoaded(buildProgramRun.loadedUrls)
+  })
+
+  it('loads the prompt adapter lazily and preserves sync output ordering', async () => {
+    const events: string[] = []
+    const output = createPromptEventsOutput(events)
+    const clack = fakeClackModule(events)
+    let loads = 0
+    const adapter = createClackPromptAdapter({
+      output,
+      loadClack: () => {
+        loads += 1
+        return clack
+      },
+    })
+    expect(loads).toBe(0)
+
+    adapter.intro('start')
+    output.write('after-intro\n')
+    adapter.outro('end')
+    adapter.note('body', 'Title')
+    adapter.log.info('info')
+    adapter.log.success('success')
+    adapter.log.warn('warn')
+    adapter.log.error('error')
+    adapter.log.message('message')
+
+    expect(await adapter.text({ message: 'Prompt' })).toBe('value')
+    expect(loads).toBe(1)
+    expect(events).toEqual([
+      'clack:intro:start',
+      'stream:after-intro\n',
+      'clack:outro:end',
+      'clack:note:Title:body',
+      'clack:log.info:info',
+      'clack:log.success:success',
+      'clack:log.warn:warn',
+      'clack:log.error:error',
+      'clack:log.message:message',
+      'clack:text:Prompt',
+    ])
+  })
+
+  it('loads the default clack module on first synchronous use', () => {
+    const events: string[] = []
+    const adapter = createClackPromptAdapter({
+      output: createPromptEventsOutput(events),
+    })
+    adapter.log.info('real clack message')
+    expect(events.join('')).toContain('real clack message')
+  })
+
+  it('falls back safely on engine load failure and retries after recovery', async () => {
+    const events: string[] = []
+    const output = createPromptEventsOutput(events)
+    const clack = fakeClackModule(events)
+    let attempts = 0
+    let failure: Error | null = new Error('clack unavailable')
+    const adapter = createClackPromptAdapter({
+      output,
+      loadClack: () => {
+        attempts += 1
+        if (failure !== null) {
+          throw failure
+        }
+        return clack
+      },
+    })
+
+    expect(() => adapter.log.warn('fallback warning')).not.toThrow()
+    expect(events).toEqual(['stream:fallback warning\n'])
+    expect(attempts).toBe(1)
+
+    await expect(adapter.text({ message: 'Prompt' })).rejects.toThrow(
+      'clack unavailable',
+    )
+    expect(attempts).toBe(2)
+
+    failure = null
+    adapter.log.warn('recovered')
+    expect(events).toEqual([
+      'stream:fallback warning\n',
+      'clack:log.warn:recovered',
+    ])
+    expect(attempts).toBe(3)
+
+    await expect(adapter.text({ message: 'Prompt' })).resolves.toBe('value')
+    expect(attempts).toBe(3)
+    expect(events).toEqual([
+      'stream:fallback warning\n',
+      'clack:log.warn:recovered',
+      'clack:text:Prompt',
+    ])
   })
 
   it('does not emit SQLite warnings during doctor', () => {

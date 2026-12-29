@@ -1,13 +1,17 @@
+import { createRequire } from 'node:module'
 import type * as ClackPrompts from '@clack/prompts'
 
-type ClackModule = typeof ClackPrompts
+export type ClackPromptModule = typeof ClackPrompts
 type Option<T extends string> = ClackPrompts.Option<T>
 
-let clackModulePromise: Promise<ClackModule> | undefined
+const requireFromCli = createRequire(import.meta.url)
+let defaultClackModule: ClackPromptModule | undefined
 
-function loadClackModule(): Promise<ClackModule> {
-  clackModulePromise ??= import('@clack/prompts')
-  return clackModulePromise
+function loadDefaultClackModule(): ClackPromptModule {
+  if (defaultClackModule === undefined) {
+    defaultClackModule = requireFromCli('@clack/prompts') as ClackPromptModule
+  }
+  return defaultClackModule
 }
 
 export interface PromptOption<T extends string> {
@@ -73,6 +77,8 @@ export interface ClackPromptAdapterOptions {
   accessible?: boolean
   input?: NodeJS.ReadStream
   output?: NodeJS.WriteStream
+  /** Test seam overriding the lazy `@clack/prompts` loader. */
+  loadClack?: () => ClackPromptModule
 }
 
 /**
@@ -86,67 +92,96 @@ export function createClackPromptAdapter(
   const input = options.input ?? process.stdin
   const output = options.output ?? process.stderr
   const common = { input, output }
-  let loaded: ClackModule | null = null
-  let loading: Promise<ClackModule> | undefined
-  const pending: Array<(clack: ClackModule) => void> = []
+  const loadClack = options.loadClack ?? loadDefaultClackModule
+  let clackModule: ClackPromptModule | null = null
 
-  const ensureLoaded = (): Promise<ClackModule> => {
-    if (loading === undefined) {
-      loading = loadClackModule().then((clack) => {
-        clack.updateSettings({
-          accessible: options.accessible === true,
-          withGuide: true,
-        })
-        loaded = clack
-        for (const task of pending.splice(0)) {
-          task(clack)
-        }
-        return clack
+  const getClack = (): ClackPromptModule => {
+    if (clackModule === null) {
+      const loaded = loadClack()
+      loaded.updateSettings({
+        accessible: options.accessible === true,
+        withGuide: true,
       })
+      clackModule = loaded
     }
-    return loading
+    return clackModule
   }
 
-  // Synchronous adapter methods cannot await the dynamic import, so they are
-  // queued until `@clack/prompts` resolves and flushed before any async prompt.
-  const runSync = (task: (clack: ClackModule) => void): void => {
-    if (loaded !== null) {
-      task(loaded)
+  // Synchronous methods load `@clack/prompts` on demand so their output keeps
+  // its position relative to surrounding CLI output.
+  const runSync = (
+    task: (clack: ClackPromptModule) => void,
+    fallback: () => void,
+  ): void => {
+    let clack: ClackPromptModule
+    try {
+      clack = getClack()
+    } catch {
+      fallback()
       return
     }
-    pending.push(task)
-    void ensureLoaded()
+    task(clack)
+  }
+
+  const writeFallback = (message: string): void => {
+    output.write(`${message}\n`)
   }
 
   return {
     intro: (message: string) => {
-      runSync((clack) => clack.intro(message, common))
+      runSync(
+        (clack) => clack.intro(message, common),
+        () => writeFallback(message),
+      )
     },
     outro: (message: string) => {
-      runSync((clack) => clack.outro(message, common))
+      runSync(
+        (clack) => clack.outro(message, common),
+        () => {
+          output.write(`${message}\n\n`)
+        },
+      )
     },
     note: (message: string, title?: string) => {
-      runSync((clack) => clack.note(message, title ?? 'Note', common))
+      runSync(
+        (clack) => clack.note(message, title ?? 'Note', common),
+        () => writeFallback(`${title ?? 'Note'}: ${message}`),
+      )
     },
     log: {
       info: (message: string) => {
-        runSync((clack) => clack.log.info(message, { output }))
+        runSync(
+          (clack) => clack.log.info(message, { output }),
+          () => writeFallback(message),
+        )
       },
       success: (message: string) => {
-        runSync((clack) => clack.log.success(message, { output }))
+        runSync(
+          (clack) => clack.log.success(message, { output }),
+          () => writeFallback(message),
+        )
       },
       warn: (message: string) => {
-        runSync((clack) => clack.log.warn(message, { output }))
+        runSync(
+          (clack) => clack.log.warn(message, { output }),
+          () => writeFallback(message),
+        )
       },
       error: (message: string) => {
-        runSync((clack) => clack.log.error(message, { output }))
+        runSync(
+          (clack) => clack.log.error(message, { output }),
+          () => writeFallback(message),
+        )
       },
       message: (message: string) => {
-        runSync((clack) => clack.log.message(message, { output }))
+        runSync(
+          (clack) => clack.log.message(message, { output }),
+          () => writeFallback(message),
+        )
       },
     },
     async text(promptOptions: TextPromptOptions): Promise<string | null> {
-      const clack = await ensureLoaded()
+      const clack = getClack()
       const placeholder =
         promptOptions.placeholder ??
         (promptOptions.defaultValue !== undefined &&
@@ -179,7 +214,7 @@ export function createClackPromptAdapter(
     async password(
       promptOptions: PasswordPromptOptions,
     ): Promise<string | null> {
-      const clack = await ensureLoaded()
+      const clack = getClack()
       const result = await clack.password({
         message: promptOptions.message,
         ...common,
@@ -195,7 +230,7 @@ export function createClackPromptAdapter(
     async confirm(
       promptOptions: ConfirmPromptOptions,
     ): Promise<boolean | null> {
-      const clack = await ensureLoaded()
+      const clack = getClack()
       const result = await clack.confirm({
         message: promptOptions.message,
         ...common,
@@ -214,7 +249,7 @@ export function createClackPromptAdapter(
     async select<T extends string>(
       promptOptions: SelectPromptOptions<T>,
     ): Promise<T | null> {
-      const clack = await ensureLoaded()
+      const clack = getClack()
       const result = await clack.select<T>({
         message: promptOptions.message,
         options: promptOptions.options as Option<T>[],
@@ -228,7 +263,7 @@ export function createClackPromptAdapter(
     async multiselect<T extends string>(
       promptOptions: MultiSelectPromptOptions<T>,
     ): Promise<T[] | null> {
-      const clack = await ensureLoaded()
+      const clack = getClack()
       const result = await clack.multiselect<T>({
         message: promptOptions.message,
         options: promptOptions.options as Option<T>[],

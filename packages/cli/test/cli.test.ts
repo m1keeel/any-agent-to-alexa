@@ -11,7 +11,6 @@ import {
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { text as clackText } from '@clack/prompts'
 import {
   BridgeConfigSchema,
   ConfigError,
@@ -70,6 +69,7 @@ import { ConfigStore } from '../src/config/store.js'
 import { writeJsonResult } from '../src/ui/output.js'
 import {
   createClackPromptAdapter,
+  type ClackPromptModule,
   type TextPromptOptions,
 } from '../src/ui/clack.js'
 import { agentTemplateFor, needsOpenCodeHttp } from '../src/catalog/agents.js'
@@ -87,14 +87,6 @@ import {
   writeCliConfig,
 } from './helpers.js'
 import { projectPackage, rawSettings } from '../src/setup/planner.js'
-
-vi.mock('@clack/prompts', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>()
-  return {
-    ...actual,
-    text: vi.fn(),
-  }
-})
 
 function parseJson(lines: readonly string[]): Record<string, unknown> {
   return JSON.parse(lines.join('\n')) as Record<string, unknown>
@@ -4067,10 +4059,16 @@ describe('setup text prompt placeholders and defaults', () => {
   })
 
   it('forwards defaultValue as placeholder and validates the default on empty Enter', async () => {
-    const textMock = vi.mocked(clackText)
-    textMock.mockResolvedValue('ok' as never)
+    const textMock = vi.fn().mockResolvedValue('ok')
     const validate = vi.fn(() => undefined)
-    const adapter = createClackPromptAdapter()
+    const adapter = createClackPromptAdapter({
+      loadClack: () =>
+        ({
+          updateSettings: () => undefined,
+          isCancel: () => false,
+          text: textMock,
+        }) as unknown as ClackPromptModule,
+    })
     const result = await adapter.text({
       message: 'Prompt',
       defaultValue: 'fallback-value',
