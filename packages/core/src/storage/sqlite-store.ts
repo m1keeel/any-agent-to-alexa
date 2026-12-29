@@ -1,7 +1,10 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
-import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
+import type {
+  DatabaseSync as DatabaseSyncType,
+  StatementSync,
+} from 'node:sqlite'
 import type {
   ApprovalStatus,
   AuditLogInput,
@@ -213,6 +216,8 @@ function rowToApproval(row: Record<string, unknown>): PendingApprovalRecord {
   }
 }
 
+const MAX_DYNAMIC_STATEMENTS = 128
+
 /**
  * SQLite persistence for jobs, sessions, user context, approvals and audit logs.
  *
@@ -223,6 +228,7 @@ function rowToApproval(row: Record<string, unknown>): PendingApprovalRecord {
 export class SqliteStore {
   private readonly db: DatabaseSyncType
   private readonly now: () => string
+  private readonly statements = new Map<string, StatementSync>()
   private closed = false
 
   constructor(dbPath: string, options: StoreOptions = {}) {
@@ -234,12 +240,23 @@ export class SqliteStore {
     const { DatabaseSync } = loadSqliteModule()
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL;')
+    // WAL + NORMAL avoids an fsync per commit while staying corruption-safe.
+    this.db.exec('PRAGMA synchronous = NORMAL;')
     this.db.exec('PRAGMA foreign_keys = ON;')
     this.db.exec('PRAGMA busy_timeout = 5000;')
     this.migrate()
     if (options.recoverInterrupted !== false) {
       this.recoverInterruptedJobs()
     }
+  }
+
+  private stmt(sql: string): StatementSync {
+    let statement = this.statements.get(sql)
+    if (statement === undefined) {
+      statement = this.db.prepare(sql)
+      this.statements.set(sql, statement)
+    }
+    return statement
   }
 
   private migrate(): void {
@@ -329,71 +346,65 @@ export class SqliteStore {
   }
 
   ping(): boolean {
-    const row = this.db.prepare('SELECT 1 AS ok').get()
+    const row = this.stmt('SELECT 1 AS ok').get()
     return row?.['ok'] === 1
   }
 
   insertJob(job: JobRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO jobs (
+    this.stmt(
+      `INSERT INTO jobs (
            id, user_id, agent_id, workspace_id, external_session_id, device_id, locale,
            prompt, security_mode, status, progress_summary, last_tool_name,
            last_progress_target, last_progress_target_kind, tool_call_count,
            raw_result, spoken_result, error_code, error_message, created_at, updated_at,
            completed_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        job.id,
-        job.userId,
-        job.agentId,
-        job.workspaceId,
-        job.externalSessionId,
-        job.deviceId ?? null,
-        job.locale ?? null,
-        job.prompt,
-        job.securityMode,
-        job.status,
-        job.progressSummary,
-        job.lastToolName,
-        job.lastProgressTarget ?? null,
-        job.lastProgressTargetKind ?? null,
-        job.toolCallCount,
-        job.rawResult,
-        job.spokenResult,
-        job.errorCode,
-        job.errorMessage,
-        job.createdAt,
-        job.updatedAt,
-        job.completedAt,
-      )
+    ).run(
+      job.id,
+      job.userId,
+      job.agentId,
+      job.workspaceId,
+      job.externalSessionId,
+      job.deviceId ?? null,
+      job.locale ?? null,
+      job.prompt,
+      job.securityMode,
+      job.status,
+      job.progressSummary,
+      job.lastToolName,
+      job.lastProgressTarget ?? null,
+      job.lastProgressTargetKind ?? null,
+      job.toolCallCount,
+      job.rawResult,
+      job.spokenResult,
+      job.errorCode,
+      job.errorMessage,
+      job.createdAt,
+      job.updatedAt,
+      job.completedAt,
+    )
   }
 
   getJob(jobId: string): JobRecord | null {
-    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId)
+    const row = this.stmt('SELECT * FROM jobs WHERE id = ?').get(jobId)
     return row === undefined ? null : rowToJob(row)
   }
 
   findActiveJob(userId: string, agentId: string): JobRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM jobs
+    const row = this.stmt(
+      `SELECT * FROM jobs
           WHERE user_id = ? AND agent_id = ? AND status IN ('queued', 'running', 'needs_approval')
           ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(userId, agentId)
+    ).get(userId, agentId)
     return row === undefined ? null : rowToJob(row)
   }
 
   findLatestActiveJob(userId: string): JobRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM jobs
+    const row = this.stmt(
+      `SELECT * FROM jobs
           WHERE user_id = ? AND status IN ('queued', 'running', 'needs_approval')
           ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(userId)
+    ).get(userId)
     return row === undefined ? null : rowToJob(row)
   }
 
@@ -401,23 +412,19 @@ export class SqliteStore {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 100))
     const rows =
       options.status !== undefined
-        ? this.db
-            .prepare(
-              'SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?',
-            )
-            .all(options.status, limit)
-        : this.db
-            .prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?')
-            .all(limit)
+        ? this.stmt(
+            'SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?',
+          ).all(options.status, limit)
+        : this.stmt('SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?').all(
+            limit,
+          )
     return rows.map((row) => rowToJob(row))
   }
 
   countActiveJobs(): number {
-    const row = this.db
-      .prepare(
-        "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('queued', 'running', 'needs_approval')",
-      )
-      .get()
+    const row = this.stmt(
+      "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('queued', 'running', 'needs_approval')",
+    ).get()
     return Number(row?.['count'] ?? 0)
   }
 
@@ -469,19 +476,21 @@ export class SqliteStore {
     }
     assignments.push('updated_at = ?')
     values.push(this.now())
-    this.db
-      .prepare(`UPDATE jobs SET ${assignments.join(', ')} WHERE id = ?`)
-      .run(...values, jobId)
+    const sql = `UPDATE jobs SET ${assignments.join(', ')} WHERE id = ?`
+    const statement =
+      this.statements.get(sql) ??
+      (this.statements.size < MAX_DYNAMIC_STATEMENTS
+        ? this.stmt(sql)
+        : this.db.prepare(sql))
+    statement.run(...values, jobId)
   }
 
   updateJobProgress(jobId: string, summary: string, toolName?: string): void {
-    this.db
-      .prepare(
-        `UPDATE jobs
+    this.stmt(
+      `UPDATE jobs
             SET progress_summary = ?, last_tool_name = ?, updated_at = ?
           WHERE id = ?`,
-      )
-      .run(summary, toolName ?? null, this.now(), jobId)
+    ).run(summary, toolName ?? null, this.now(), jobId)
   }
 
   incrementJobToolProgress(
@@ -491,9 +500,8 @@ export class SqliteStore {
     target?: string,
     targetKind?: ProgressTargetKind,
   ): number {
-    this.db
-      .prepare(
-        `UPDATE jobs
+    this.stmt(
+      `UPDATE jobs
             SET tool_call_count = tool_call_count + 1,
                 progress_summary = ?,
                 last_tool_name = ?,
@@ -501,18 +509,17 @@ export class SqliteStore {
                 last_progress_target_kind = ?,
                 updated_at = ?
           WHERE id = ?`,
-      )
-      .run(
-        summary,
-        toolName ?? null,
-        target ?? null,
-        targetKind ?? null,
-        this.now(),
-        jobId,
-      )
-    const row = this.db
-      .prepare('SELECT tool_call_count FROM jobs WHERE id = ?')
-      .get(jobId)
+    ).run(
+      summary,
+      toolName ?? null,
+      target ?? null,
+      targetKind ?? null,
+      this.now(),
+      jobId,
+    )
+    const row = this.stmt('SELECT tool_call_count FROM jobs WHERE id = ?').get(
+      jobId,
+    )
     return Number(row?.['tool_call_count'] ?? 0)
   }
 
@@ -523,36 +530,32 @@ export class SqliteStore {
     target?: string,
     targetKind?: ProgressTargetKind,
   ): number {
-    this.db
-      .prepare(
-        `UPDATE jobs
+    this.stmt(
+      `UPDATE jobs
             SET progress_summary = ?,
                 last_tool_name = ?,
                 last_progress_target = ?,
                 last_progress_target_kind = ?,
                 updated_at = ?
           WHERE id = ?`,
-      )
-      .run(
-        summary,
-        toolName ?? null,
-        target ?? null,
-        targetKind ?? null,
-        this.now(),
-        jobId,
-      )
-    const row = this.db
-      .prepare('SELECT tool_call_count FROM jobs WHERE id = ?')
-      .get(jobId)
+    ).run(
+      summary,
+      toolName ?? null,
+      target ?? null,
+      targetKind ?? null,
+      this.now(),
+      jobId,
+    )
+    const row = this.stmt('SELECT tool_call_count FROM jobs WHERE id = ?').get(
+      jobId,
+    )
     return Number(row?.['tool_call_count'] ?? 0)
   }
 
   updateJobSessionId(jobId: string, externalSessionId: string): void {
-    this.db
-      .prepare(
-        'UPDATE jobs SET external_session_id = ?, updated_at = ? WHERE id = ?',
-      )
-      .run(externalSessionId, this.now(), jobId)
+    this.stmt(
+      'UPDATE jobs SET external_session_id = ?, updated_at = ? WHERE id = ?',
+    ).run(externalSessionId, this.now(), jobId)
   }
 
   getSession(
@@ -575,13 +578,11 @@ export class SqliteStore {
     agentId: string,
     workspaceId: string,
   ): SessionRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
+    const row = this.stmt(
+      `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
            FROM sessions
           WHERE user_id = ? AND agent_id = ? AND workspace_id = ?`,
-      )
-      .get(userId, agentId, workspaceId)
+    ).get(userId, agentId, workspaceId)
     return row === undefined
       ? null
       : {
@@ -599,25 +600,21 @@ export class SqliteStore {
     workspaceId: string,
     externalSessionId: string,
   ): void {
-    this.db
-      .prepare(
-        `INSERT INTO sessions (user_id, agent_id, workspace_id, external_session_id, updated_at)
+    this.stmt(
+      `INSERT INTO sessions (user_id, agent_id, workspace_id, external_session_id, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (user_id, agent_id, workspace_id)
          DO UPDATE SET external_session_id = excluded.external_session_id,
                        updated_at = excluded.updated_at`,
-      )
-      .run(userId, agentId, workspaceId, externalSessionId, this.now())
+    ).run(userId, agentId, workspaceId, externalSessionId, this.now())
   }
 
   listSessionsForUser(userId: string): SessionRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
+    const rows = this.stmt(
+      `SELECT user_id, agent_id, workspace_id, external_session_id, updated_at
            FROM sessions
           WHERE user_id = ?`,
-      )
-      .all(userId)
+    ).all(userId)
     return rows.map((row) => ({
       userId: String(row['user_id']),
       agentId: String(row['agent_id']),
@@ -628,9 +625,9 @@ export class SqliteStore {
   }
 
   clearSessionsForUser(userId: string): number {
-    const result = this.db
-      .prepare('DELETE FROM sessions WHERE user_id = ?')
-      .run(userId)
+    const result = this.stmt('DELETE FROM sessions WHERE user_id = ?').run(
+      userId,
+    )
     return Number(result.changes)
   }
 
@@ -639,18 +636,16 @@ export class SqliteStore {
     agentId: string,
     workspaceId: string,
   ): boolean {
-    const result = this.db
-      .prepare(
-        'DELETE FROM sessions WHERE user_id = ? AND agent_id = ? AND workspace_id = ?',
-      )
-      .run(userId, agentId, workspaceId)
+    const result = this.stmt(
+      'DELETE FROM sessions WHERE user_id = ? AND agent_id = ? AND workspace_id = ?',
+    ).run(userId, agentId, workspaceId)
     return Number(result.changes) > 0
   }
 
   getUserContext(userId: string): UserContextRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM user_context WHERE user_id = ?')
-      .get(userId)
+    const row = this.stmt('SELECT * FROM user_context WHERE user_id = ?').get(
+      userId,
+    )
     if (row === undefined) {
       return null
     }
@@ -669,15 +664,13 @@ export class SqliteStore {
    * device id. Used by the loopback device endpoint and `aata echo bind`.
    */
   getLastObservedDevice(): LastObservedDevice | null {
-    const row = this.db
-      .prepare(
-        `SELECT user_id, last_device_id, updated_at
+    const row = this.stmt(
+      `SELECT user_id, last_device_id, updated_at
            FROM user_context
           WHERE last_device_id IS NOT NULL AND last_device_id <> ''
           ORDER BY updated_at DESC, rowid DESC
           LIMIT 1`,
-      )
-      .get()
+    ).get()
     if (row === undefined) {
       return null
     }
@@ -710,9 +703,8 @@ export class SqliteStore {
       patch.lastDeviceId !== undefined
         ? patch.lastDeviceId
         : (current?.lastDeviceId ?? null)
-    this.db
-      .prepare(
-        `INSERT INTO user_context (user_id, active_agent_id, active_workspace_id, last_job_id, last_device_id, updated_at)
+    this.stmt(
+      `INSERT INTO user_context (user_id, active_agent_id, active_workspace_id, last_job_id, last_device_id, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id)
          DO UPDATE SET active_agent_id = excluded.active_agent_id,
@@ -720,15 +712,14 @@ export class SqliteStore {
                        last_job_id = excluded.last_job_id,
                        last_device_id = excluded.last_device_id,
                        updated_at = excluded.updated_at`,
-      )
-      .run(
-        userId,
-        activeAgentId,
-        activeWorkspaceId,
-        lastJobId,
-        lastDeviceId,
-        this.now(),
-      )
+    ).run(
+      userId,
+      activeAgentId,
+      activeWorkspaceId,
+      lastJobId,
+      lastDeviceId,
+      this.now(),
+    )
   }
 
   /**
@@ -740,68 +731,60 @@ export class SqliteStore {
     if (context === null || context.lastJobId === null) {
       return false
     }
-    this.db
-      .prepare(
-        'UPDATE user_context SET last_job_id = NULL, updated_at = ? WHERE user_id = ?',
-      )
-      .run(this.now(), userId)
+    this.stmt(
+      'UPDATE user_context SET last_job_id = NULL, updated_at = ? WHERE user_id = ?',
+    ).run(this.now(), userId)
     return true
   }
 
   insertPendingApproval(approval: PendingApprovalRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO pending_approvals (
+    this.stmt(
+      `INSERT INTO pending_approvals (
            id, job_id, user_id, agent_id, workspace_id, kind, driver_approval_id,
            summary, status, expires_at, created_at, resolved_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        approval.id,
-        approval.jobId,
-        approval.userId,
-        approval.agentId,
-        approval.workspaceId,
-        approval.kind,
-        approval.driverApprovalId,
-        approval.summary,
-        approval.status,
-        approval.expiresAt,
-        approval.createdAt,
-        approval.resolvedAt,
-      )
+    ).run(
+      approval.id,
+      approval.jobId,
+      approval.userId,
+      approval.agentId,
+      approval.workspaceId,
+      approval.kind,
+      approval.driverApprovalId,
+      approval.summary,
+      approval.status,
+      approval.expiresAt,
+      approval.createdAt,
+      approval.resolvedAt,
+    )
   }
 
   getPendingApproval(approvalId: string): PendingApprovalRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM pending_approvals WHERE id = ?')
-      .get(approvalId)
+    const row = this.stmt('SELECT * FROM pending_approvals WHERE id = ?').get(
+      approvalId,
+    )
     return row === undefined ? null : rowToApproval(row)
   }
 
   findLatestPendingApprovalForUser(
     userId: string,
   ): PendingApprovalRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM pending_approvals
+    const row = this.stmt(
+      `SELECT * FROM pending_approvals
           WHERE user_id = ? AND status = 'pending'
           ORDER BY created_at DESC, rowid DESC
           LIMIT 1`,
-      )
-      .get(userId)
+    ).get(userId)
     return row === undefined ? null : rowToApproval(row)
   }
 
   findLatestPendingApprovalForJob(jobId: string): PendingApprovalRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM pending_approvals
+    const row = this.stmt(
+      `SELECT * FROM pending_approvals
           WHERE job_id = ? AND status = 'pending'
           ORDER BY created_at DESC, rowid DESC
           LIMIT 1`,
-      )
-      .get(jobId)
+    ).get(jobId)
     return row === undefined ? null : rowToApproval(row)
   }
 
@@ -811,21 +794,17 @@ export class SqliteStore {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 100))
     const rows =
       options.status !== undefined
-        ? this.db
-            .prepare(
-              `SELECT * FROM pending_approvals
+        ? this.stmt(
+            `SELECT * FROM pending_approvals
                 WHERE status = ?
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT ?`,
-            )
-            .all(options.status, limit)
-        : this.db
-            .prepare(
-              `SELECT * FROM pending_approvals
+          ).all(options.status, limit)
+        : this.stmt(
+            `SELECT * FROM pending_approvals
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT ?`,
-            )
-            .all(limit)
+          ).all(limit)
     return rows.map((row) => rowToApproval(row))
   }
 
@@ -834,21 +813,17 @@ export class SqliteStore {
     status: ApprovalStatus,
     resolvedAt?: string,
   ): void {
-    this.db
-      .prepare(
-        'UPDATE pending_approvals SET status = ?, resolved_at = ? WHERE id = ?',
-      )
-      .run(status, resolvedAt ?? this.now(), id)
+    this.stmt(
+      'UPDATE pending_approvals SET status = ?, resolved_at = ? WHERE id = ?',
+    ).run(status, resolvedAt ?? this.now(), id)
   }
 
   cancelPendingApprovalsForJob(jobId: string): number {
-    const result = this.db
-      .prepare(
-        `UPDATE pending_approvals
+    const result = this.stmt(
+      `UPDATE pending_approvals
             SET status = 'cancelled', resolved_at = ?
           WHERE job_id = ? AND status = 'pending'`,
-      )
-      .run(this.now(), jobId)
+    ).run(this.now(), jobId)
     return Number(result.changes)
   }
 
@@ -856,11 +831,9 @@ export class SqliteStore {
     failedAttempts: number
     lockedUntil: string | null
   } {
-    const row = this.db
-      .prepare(
-        'SELECT failed_attempts, locked_until FROM pin_attempts WHERE user_id = ?',
-      )
-      .get(userId)
+    const row = this.stmt(
+      'SELECT failed_attempts, locked_until FROM pin_attempts WHERE user_id = ?',
+    ).get(userId)
     if (row === undefined) {
       return { failedAttempts: 0, lockedUntil: null }
     }
@@ -905,21 +878,19 @@ export class SqliteStore {
     const lockedUntil = lockedOut
       ? new Date(Date.parse(this.now()) + lockoutDurationMs).toISOString()
       : null
-    this.db
-      .prepare(
-        `INSERT INTO pin_attempts (user_id, failed_attempts, locked_until, updated_at)
+    this.stmt(
+      `INSERT INTO pin_attempts (user_id, failed_attempts, locked_until, updated_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT (user_id)
          DO UPDATE SET failed_attempts = excluded.failed_attempts,
                        locked_until = excluded.locked_until,
                        updated_at = excluded.updated_at`,
-      )
-      .run(
-        userId,
-        lockedOut ? maxAttempts : failedAttempts,
-        lockedUntil,
-        this.now(),
-      )
+    ).run(
+      userId,
+      lockedOut ? maxAttempts : failedAttempts,
+      lockedUntil,
+      this.now(),
+    )
 
     return {
       failedAttempts: lockedOut ? maxAttempts : failedAttempts,
@@ -932,35 +903,33 @@ export class SqliteStore {
   }
 
   resetPinAttempts(userId: string): void {
-    this.db.prepare('DELETE FROM pin_attempts WHERE user_id = ?').run(userId)
+    this.stmt('DELETE FROM pin_attempts WHERE user_id = ?').run(userId)
   }
 
   insertAuditLog(entry: AuditLogInput): void {
-    this.db
-      .prepare(
-        `INSERT INTO audit_logs (
+    this.stmt(
+      `INSERT INTO audit_logs (
            timestamp, user_id, intent_name, agent_id, workspace_id, job_id,
            action, security_mode, outcome, detail
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        this.now(),
-        entry.userId,
-        entry.intentName,
-        entry.agentId ?? null,
-        entry.workspaceId ?? null,
-        entry.jobId ?? null,
-        entry.action,
-        entry.securityMode ?? null,
-        entry.outcome,
-        entry.detail ?? null,
-      )
+    ).run(
+      this.now(),
+      entry.userId,
+      entry.intentName,
+      entry.agentId ?? null,
+      entry.workspaceId ?? null,
+      entry.jobId ?? null,
+      entry.action,
+      entry.securityMode ?? null,
+      entry.outcome,
+      entry.detail ?? null,
+    )
   }
 
   listAuditLogs(limit = 20): Array<Record<string, unknown>> {
-    return this.db
-      .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?')
-      .all(Math.max(1, Math.min(limit, 100)))
+    return this.stmt(
+      'SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?',
+    ).all(Math.max(1, Math.min(limit, 100)))
   }
 
   close(): void {
@@ -968,6 +937,7 @@ export class SqliteStore {
       return
     }
     this.closed = true
+    this.statements.clear()
     this.db.close()
   }
 }

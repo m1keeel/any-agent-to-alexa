@@ -114,17 +114,21 @@ describe('PIN hashing', () => {
     expect(PIN_FORMAT_REGEX.test(' 1234 ')).toBe(false)
   })
 
-  it('hashes only 4-digit PINs and rejects 3 or 5-8 digits', () => {
+  it('hashes only 4-digit PINs and rejects 3 or 5-8 digits', async () => {
     expect(hashPin('1234').pinHash).toMatch(/^[0-9a-f]{64}$/)
     for (const invalid of ['123', '12345', '12345678']) {
       expect(() => hashPin(invalid)).toThrowError(PolicyError)
     }
     const hashed = hashPin('1234')
-    expect(verifyPin('1234', hashed.pinHash, hashed.pinSalt)).toBe(true)
-    expect(verifyPin('12345', hashed.pinHash, hashed.pinSalt)).toBe(false)
+    await expect(
+      verifyPin('1234', hashed.pinHash, hashed.pinSalt),
+    ).resolves.toBe(true)
+    await expect(
+      verifyPin('12345', hashed.pinHash, hashed.pinSalt),
+    ).resolves.toBe(false)
   })
 
-  it('hashes with a random salt and verifies only the right PIN', () => {
+  it('hashes with a random salt and verifies only the right PIN', async () => {
     const first = hashPin('4321')
     const second = hashPin('4321')
     expect(first.pinHash).toMatch(/^[0-9a-f]{64}$/)
@@ -132,12 +136,53 @@ describe('PIN hashing', () => {
     expect(second.pinSalt).not.toBe(first.pinSalt)
     expect(second.pinHash).not.toBe(first.pinHash)
 
-    expect(verifyPin('4321', first.pinHash, first.pinSalt)).toBe(true)
-    expect(verifyPin(' 4321 ', first.pinHash, first.pinSalt)).toBe(true)
-    expect(verifyPin('1234', first.pinHash, first.pinSalt)).toBe(false)
-    expect(verifyPin('12', first.pinHash, first.pinSalt)).toBe(false)
-    expect(verifyPin('43210', first.pinHash, first.pinSalt)).toBe(false)
-    expect(verifyPin('4321', 'not-hex', first.pinSalt)).toBe(false)
+    await expect(verifyPin('4321', first.pinHash, first.pinSalt)).resolves.toBe(
+      true,
+    )
+    await expect(
+      verifyPin(' 4321 ', first.pinHash, first.pinSalt),
+    ).resolves.toBe(true)
+    await expect(verifyPin('1234', first.pinHash, first.pinSalt)).resolves.toBe(
+      false,
+    )
+    await expect(verifyPin('12', first.pinHash, first.pinSalt)).resolves.toBe(
+      false,
+    )
+    await expect(
+      verifyPin('43210', first.pinHash, first.pinSalt),
+    ).resolves.toBe(false)
+    await expect(verifyPin('4321', 'not-hex', first.pinSalt)).resolves.toBe(
+      false,
+    )
+  })
+
+  it('resolves false for malformed hashes and salts without throwing', async () => {
+    const hashed = hashPin('2468')
+    await expect(verifyPin('2468', hashed.pinHash, 'not-hex')).resolves.toBe(
+      false,
+    )
+    await expect(verifyPin('2468', hashed.pinHash, '')).resolves.toBe(false)
+    await expect(verifyPin('2468', '', hashed.pinSalt)).resolves.toBe(false)
+    await expect(verifyPin('2468', hashed.pinHash, '0')).resolves.toBe(false)
+    await expect(
+      verifyPin('2468', hashed.pinHash.slice(0, 62), hashed.pinSalt),
+    ).resolves.toBe(false)
+    await expect(
+      verifyPin('not-a-pin', hashed.pinHash, hashed.pinSalt),
+    ).resolves.toBe(false)
+  })
+
+  it('resolves concurrent PIN verifications independently', async () => {
+    const first = hashPin('2468')
+    const second = hashPin('1357')
+    await expect(
+      Promise.all([
+        verifyPin('2468', first.pinHash, first.pinSalt),
+        verifyPin('1357', first.pinHash, first.pinSalt),
+        verifyPin('1357', second.pinHash, second.pinSalt),
+        verifyPin('0000', second.pinHash, second.pinSalt),
+      ]),
+    ).resolves.toEqual([true, false, true, false])
   })
 
   it('uses an explicitly supplied salt deterministically', () => {
@@ -169,13 +214,13 @@ describe('PolicyEngine PIN helpers', () => {
     ).toBe(true)
   })
 
-  it('verifies the configured user PIN and fails closed without one', () => {
+  it('verifies the configured user PIN and fails closed without one', async () => {
     const withPin = new PolicyEngine(policyConfig({ pin: '2468' }))
-    expect(withPin.verifyUserPin('2468')).toBe(true)
-    expect(withPin.verifyUserPin('1357')).toBe(false)
+    await expect(withPin.verifyUserPin('2468')).resolves.toBe(true)
+    await expect(withPin.verifyUserPin('1357')).resolves.toBe(false)
 
     const withoutPin = new PolicyEngine(policyConfig())
-    expect(withoutPin.verifyUserPin('2468')).toBe(false)
+    await expect(withoutPin.verifyUserPin('2468')).resolves.toBe(false)
   })
 })
 

@@ -4,6 +4,7 @@ import {
   EchoNotificationChannel,
   JobManager,
   NotificationDispatcher,
+  PolicyEngine,
   SqliteStore,
   VOICE_POLL_GRACE_MS,
   VoiceFormatter,
@@ -22,6 +23,23 @@ import { makeConfig } from './helpers.js'
 
 const managers: JobManager[] = []
 const stores: SqliteStore[] = []
+
+function trackPinVerification(): () => Promise<boolean> {
+  const original = PolicyEngine.prototype.verifyUserPin
+  let last: Promise<boolean> | undefined
+  vi.spyOn(PolicyEngine.prototype, 'verifyUserPin').mockImplementation(
+    function (this: PolicyEngine, pin: string) {
+      last = original.call(this, pin)
+      return last
+    },
+  )
+  return () => {
+    if (last === undefined) {
+      throw new Error('verifyUserPin was not called')
+    }
+    return last
+  }
+}
 
 interface SetupOptions {
   driver: AgentDriver
@@ -897,11 +915,13 @@ describe('JobManager active-voice notification deferral', () => {
     await dispatcher.flush()
     expect(echoProvider.speak).not.toHaveBeenCalled()
 
+    const lastVerify = trackPinVerification()
     const confirmPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
+    await lastVerify()
     await vi.advanceTimersByTimeAsync(20)
     const confirmed = await confirmPromise
     expect(confirmed.outcome).toBe('completed')
@@ -1092,11 +1112,13 @@ describe('JobManager notification anti-duplication', () => {
     await dispatcher.flush()
     expect(events[0]?.event).toBe('job.needs_approval')
 
+    const lastVerify = trackPinVerification()
     const confirmedPromise = manager.confirmPin({
       userId: 'u1',
       locale: 'en-US',
       pin: '1234',
     })
+    await lastVerify()
     await vi.advanceTimersByTimeAsync(20)
     const confirmed = await confirmedPromise
     expect(confirmed.outcome).toBe('completed')

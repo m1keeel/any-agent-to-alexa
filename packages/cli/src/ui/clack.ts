@@ -1,17 +1,18 @@
-import {
-  confirm,
-  intro,
-  isCancel,
-  log as clackLog,
-  multiselect,
-  note,
-  outro,
-  password,
-  select,
-  text,
-  updateSettings,
-  type Option,
-} from '@clack/prompts'
+import { createRequire } from 'node:module'
+import type * as ClackPrompts from '@clack/prompts'
+
+export type ClackPromptModule = typeof ClackPrompts
+type Option<T extends string> = ClackPrompts.Option<T>
+
+const requireFromCli = createRequire(import.meta.url)
+let defaultClackModule: ClackPromptModule | undefined
+
+function loadDefaultClackModule(): ClackPromptModule {
+  if (defaultClackModule === undefined) {
+    defaultClackModule = requireFromCli('@clack/prompts') as ClackPromptModule
+  }
+  return defaultClackModule
+}
 
 export interface PromptOption<T extends string> {
   value: T
@@ -76,6 +77,8 @@ export interface ClackPromptAdapterOptions {
   accessible?: boolean
   input?: NodeJS.ReadStream
   output?: NodeJS.WriteStream
+  /** Test seam overriding the lazy `@clack/prompts` loader. */
+  loadClack?: () => ClackPromptModule
 }
 
 /**
@@ -88,26 +91,97 @@ export function createClackPromptAdapter(
 ): PromptAdapter {
   const input = options.input ?? process.stdin
   const output = options.output ?? process.stderr
-  updateSettings({
-    accessible: options.accessible === true,
-    withGuide: true,
-  })
-
   const common = { input, output }
+  const loadClack = options.loadClack ?? loadDefaultClackModule
+  let clackModule: ClackPromptModule | null = null
+
+  const getClack = (): ClackPromptModule => {
+    if (clackModule === null) {
+      const loaded = loadClack()
+      loaded.updateSettings({
+        accessible: options.accessible === true,
+        withGuide: true,
+      })
+      clackModule = loaded
+    }
+    return clackModule
+  }
+
+  // Synchronous methods load `@clack/prompts` on demand so their output keeps
+  // its position relative to surrounding CLI output.
+  const runSync = (
+    task: (clack: ClackPromptModule) => void,
+    fallback: () => void,
+  ): void => {
+    let clack: ClackPromptModule
+    try {
+      clack = getClack()
+    } catch {
+      fallback()
+      return
+    }
+    task(clack)
+  }
+
+  const writeFallback = (message: string): void => {
+    output.write(`${message}\n`)
+  }
 
   return {
-    intro: (message: string) => intro(message, common),
-    outro: (message: string) => outro(message, common),
-    note: (message: string, title?: string) =>
-      note(message, title ?? 'Note', common),
+    intro: (message: string) => {
+      runSync(
+        (clack) => clack.intro(message, common),
+        () => writeFallback(message),
+      )
+    },
+    outro: (message: string) => {
+      runSync(
+        (clack) => clack.outro(message, common),
+        () => {
+          output.write(`${message}\n\n`)
+        },
+      )
+    },
+    note: (message: string, title?: string) => {
+      runSync(
+        (clack) => clack.note(message, title ?? 'Note', common),
+        () => writeFallback(`${title ?? 'Note'}: ${message}`),
+      )
+    },
     log: {
-      info: (message: string) => clackLog.info(message, { output }),
-      success: (message: string) => clackLog.success(message, { output }),
-      warn: (message: string) => clackLog.warn(message, { output }),
-      error: (message: string) => clackLog.error(message, { output }),
-      message: (message: string) => clackLog.message(message, { output }),
+      info: (message: string) => {
+        runSync(
+          (clack) => clack.log.info(message, { output }),
+          () => writeFallback(message),
+        )
+      },
+      success: (message: string) => {
+        runSync(
+          (clack) => clack.log.success(message, { output }),
+          () => writeFallback(message),
+        )
+      },
+      warn: (message: string) => {
+        runSync(
+          (clack) => clack.log.warn(message, { output }),
+          () => writeFallback(message),
+        )
+      },
+      error: (message: string) => {
+        runSync(
+          (clack) => clack.log.error(message, { output }),
+          () => writeFallback(message),
+        )
+      },
+      message: (message: string) => {
+        runSync(
+          (clack) => clack.log.message(message, { output }),
+          () => writeFallback(message),
+        )
+      },
     },
     async text(promptOptions: TextPromptOptions): Promise<string | null> {
+      const clack = getClack()
       const placeholder =
         promptOptions.placeholder ??
         (promptOptions.defaultValue !== undefined &&
@@ -115,7 +189,7 @@ export function createClackPromptAdapter(
           ? promptOptions.defaultValue
           : undefined)
       const defaultValue = promptOptions.defaultValue
-      const result = await text({
+      const result = await clack.text({
         message: promptOptions.message,
         ...common,
         ...(defaultValue !== undefined ? { defaultValue } : {}),
@@ -135,12 +209,13 @@ export function createClackPromptAdapter(
             }
           : {}),
       })
-      return isCancel(result) ? null : result
+      return clack.isCancel(result) ? null : result
     },
     async password(
       promptOptions: PasswordPromptOptions,
     ): Promise<string | null> {
-      const result = await password({
+      const clack = getClack()
+      const result = await clack.password({
         message: promptOptions.message,
         ...common,
         ...(promptOptions.validate !== undefined
@@ -150,12 +225,13 @@ export function createClackPromptAdapter(
             }
           : {}),
       })
-      return isCancel(result) ? null : result
+      return clack.isCancel(result) ? null : result
     },
     async confirm(
       promptOptions: ConfirmPromptOptions,
     ): Promise<boolean | null> {
-      const result = await confirm({
+      const clack = getClack()
+      const result = await clack.confirm({
         message: promptOptions.message,
         ...common,
         ...(promptOptions.initialValue !== undefined
@@ -168,12 +244,13 @@ export function createClackPromptAdapter(
           ? { inactive: promptOptions.inactive }
           : {}),
       })
-      return isCancel(result) ? null : result
+      return clack.isCancel(result) ? null : result
     },
     async select<T extends string>(
       promptOptions: SelectPromptOptions<T>,
     ): Promise<T | null> {
-      const result = await select<T>({
+      const clack = getClack()
+      const result = await clack.select<T>({
         message: promptOptions.message,
         options: promptOptions.options as Option<T>[],
         ...common,
@@ -181,12 +258,13 @@ export function createClackPromptAdapter(
           ? { initialValue: promptOptions.initialValue }
           : {}),
       })
-      return isCancel(result) ? null : result
+      return clack.isCancel(result) ? null : result
     },
     async multiselect<T extends string>(
       promptOptions: MultiSelectPromptOptions<T>,
     ): Promise<T[] | null> {
-      const result = await multiselect<T>({
+      const clack = getClack()
+      const result = await clack.multiselect<T>({
         message: promptOptions.message,
         options: promptOptions.options as Option<T>[],
         ...common,
@@ -197,7 +275,7 @@ export function createClackPromptAdapter(
           ? { required: promptOptions.required }
           : {}),
       })
-      return isCancel(result) ? null : result
+      return clack.isCancel(result) ? null : result
     },
   }
 }

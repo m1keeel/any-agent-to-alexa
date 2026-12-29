@@ -2,9 +2,11 @@ import type { BridgeConfig } from '../config/index.js'
 import type { UserContextRecord } from '../contracts/index.js'
 import type { SqliteStore } from '../storage/index.js'
 import {
-  matchSpokenEntity,
-  normalizeSpokenTerm,
+  isExactOrCompactPreparedEntityMatch,
+  matchPreparedSpokenEntity,
+  prepareMatchableEntities,
   type MatchableEntity,
+  type PreparedMatchableEntity,
 } from './matching.js'
 import {
   mergedRoutingForLocale,
@@ -68,6 +70,22 @@ function toEntities(
   }))
 }
 
+function toEnabledAgentEntities(
+  agents: BridgeConfig['agents'],
+): MatchableEntity[] {
+  const entities: MatchableEntity[] = []
+  for (const [id, agent] of Object.entries(agents)) {
+    if (agent.enabled) {
+      entities.push({
+        id,
+        displayName: agent.displayName,
+        aliases: agent.aliases,
+      })
+    }
+  }
+  return entities
+}
+
 function stripLeadingTargetFiller(
   value: string,
   matchers: TargetRoutingMatchers,
@@ -82,27 +100,6 @@ function stripSingleLeadingTargetFiller(
   return value.replace(matchers.singleLeadingTargetFiller, '').trim()
 }
 
-/** True when the hint exactly (or ignoring spaces) names an entity. */
-function isExactOrCompactEntityMatch(
-  entities: MatchableEntity[],
-  hint: string,
-): boolean {
-  const normalizedHint = normalizeSpokenTerm(hint)
-  if (normalizedHint === '') {
-    return false
-  }
-  const compactHint = normalizedHint.replace(/\s+/g, '')
-  return entities.some((entity) =>
-    [entity.id, entity.displayName, ...entity.aliases].some((candidate) => {
-      const normalizedCandidate = normalizeSpokenTerm(candidate)
-      return (
-        normalizedCandidate === normalizedHint ||
-        normalizedCandidate.replace(/\s+/g, '') === compactHint
-      )
-    }),
-  )
-}
-
 /**
  * Resolves spoken agent and workspace names using exact, compact and fuzzy
  * matching, then falls back to active context/defaults only when the user did
@@ -114,6 +111,11 @@ export class AgentWorkspaceResolver {
     SqliteStore,
     'getUserContext' | 'upsertUserContext'
   >
+  private readonly cachedEnabledAgents: MatchableEntity[]
+  private readonly cachedWorkspaces: MatchableEntity[]
+  private readonly cachedProtectedEntities: MatchableEntity[]
+  private readonly preparedEnabledAgents: PreparedMatchableEntity[]
+  private readonly preparedWorkspaces: PreparedMatchableEntity[]
 
   constructor(
     config: BridgeConfig,
@@ -121,23 +123,24 @@ export class AgentWorkspaceResolver {
   ) {
     this.config = config
     this.store = store
+    this.cachedEnabledAgents = toEnabledAgentEntities(config.agents)
+    this.cachedWorkspaces = toEntities(config.workspaces)
+    this.cachedProtectedEntities = [
+      ...this.cachedEnabledAgents,
+      ...this.cachedWorkspaces,
+    ]
+    this.preparedEnabledAgents = prepareMatchableEntities(
+      this.cachedEnabledAgents,
+    )
+    this.preparedWorkspaces = prepareMatchableEntities(this.cachedWorkspaces)
   }
 
   enabledAgentEntities(): MatchableEntity[] {
-    return toEntities(
-      Object.fromEntries(
-        Object.entries(this.config.agents)
-          .filter(([, agent]) => agent.enabled)
-          .map(([id, agent]) => [
-            id,
-            { displayName: agent.displayName, aliases: agent.aliases },
-          ]),
-      ),
-    )
+    return [...this.cachedEnabledAgents]
   }
 
   workspaceEntities(): MatchableEntity[] {
-    return toEntities(this.config.workspaces)
+    return [...this.cachedWorkspaces]
   }
 
   resolve(input: ResolveRouterInput): RouterResolution {
@@ -162,7 +165,7 @@ export class AgentWorkspaceResolver {
     if (normalizedAgentHint !== undefined) {
       const agent = this.resolveAgentHint(
         normalizedAgentHint,
-        this.enabledAgentEntities(),
+        this.preparedEnabledAgents,
       )
       if (!agent.ok) {
         return agent
@@ -242,10 +245,6 @@ export class AgentWorkspaceResolver {
     return fallback.ok ? fallback : result
   }
 
-  private protectedEntities(): MatchableEntity[] {
-    return [...this.enabledAgentEntities(), ...this.workspaceEntities()]
-  }
-
   private stripQualifier(
     value: string,
     exactPrefix: RegExp,
@@ -306,8 +305,8 @@ export class AgentWorkspaceResolver {
     matchers: TargetRoutingMatchers,
     routing: VoiceRoutingCatalog,
     protectedEntities: readonly MatchableEntity[],
-    agentEntities: MatchableEntity[],
-    workspaceEntities: MatchableEntity[],
+    agentEntities: readonly PreparedMatchableEntity[],
+    workspaceEntities: readonly PreparedMatchableEntity[],
   ): TargetResolution | null {
     const leftTrimmed = leftRaw.trim()
     const rightTrimmed = rightRaw.trim()
@@ -350,8 +349,8 @@ export class AgentWorkspaceResolver {
       return null
     }
     if (orientation === 'agent_workspace') {
-      const agentMatch = matchSpokenEntity(agentEntities, left)
-      const workspaceMatch = matchSpokenEntity(workspaceEntities, right)
+      const agentMatch = matchPreparedSpokenEntity(agentEntities, left)
+      const workspaceMatch = matchPreparedSpokenEntity(workspaceEntities, right)
       if (agentMatch.ok && workspaceMatch.ok) {
         return { ok: true, agentHint: left, workspaceHint: right }
       }
@@ -377,8 +376,8 @@ export class AgentWorkspaceResolver {
       }
       return { ok: true, agentHint: left, workspaceHint: right }
     }
-    const workspaceMatch = matchSpokenEntity(workspaceEntities, left)
-    const agentMatch = matchSpokenEntity(agentEntities, right)
+    const workspaceMatch = matchPreparedSpokenEntity(workspaceEntities, left)
+    const agentMatch = matchPreparedSpokenEntity(agentEntities, right)
     if (workspaceMatch.ok && agentMatch.ok) {
       return { ok: true, agentHint: right, workspaceHint: left }
     }
@@ -410,14 +409,20 @@ export class AgentWorkspaceResolver {
     matchers: TargetRoutingMatchers,
     routing: VoiceRoutingCatalog,
   ): TargetResolution {
-    const agentEntities = this.enabledAgentEntities()
-    const workspaceEntities = this.workspaceEntities()
-    const protectedEntities = [...agentEntities, ...workspaceEntities]
-    const agentExact = isExactOrCompactEntityMatch(agentEntities, cleaned)
-    const workspaceExact = isExactOrCompactEntityMatch(
+    const agentEntities = this.preparedEnabledAgents
+    const workspaceEntities = this.preparedWorkspaces
+    const protectedEntities = this.cachedProtectedEntities
+    const agentExact = isExactOrCompactPreparedEntityMatch(
+      agentEntities,
+      cleaned,
+    )
+    const workspaceExact = isExactOrCompactPreparedEntityMatch(
       workspaceEntities,
       cleaned,
     )
+    // Exact/compact protection for the full input was checked above, so
+    // top-level fuzzy separators and prefixes cannot be protected entities.
+    const topLevelProtectedEntities: readonly MatchableEntity[] = []
     if (agentExact || workspaceExact) {
       if (agentExact && workspaceExact) {
         return { ok: false, errorCode: 'AMBIGUOUS_MATCH', hintKind: 'any' }
@@ -474,11 +479,11 @@ export class AgentWorkspaceResolver {
     }
 
     // Fuzzy separator matches when exact separators did not match at all.
-    if (!exactSeparatorMatched) {
+    if (!exactSeparatorMatched && /\s/.test(cleaned)) {
       const compoundSplit = splitAtFuzzySeparator(
         cleaned,
         routing.compoundSeparators,
-        protectedEntities,
+        topLevelProtectedEntities,
       )
       if (compoundSplit !== null) {
         const outcome = this.matchCompoundParts(
@@ -501,7 +506,7 @@ export class AgentWorkspaceResolver {
       const reverseSplit = splitAtFuzzySeparator(
         cleaned,
         routing.reverseCompoundSeparators,
-        protectedEntities,
+        topLevelProtectedEntities,
       )
       if (reverseSplit !== null) {
         const outcome = this.matchCompoundParts(
@@ -529,10 +534,10 @@ export class AgentWorkspaceResolver {
       matchers.workspaceTargetPrefix,
       routing.workspaceKeywords,
       routing,
-      protectedEntities,
+      topLevelProtectedEntities,
     )
     if (workspaceHint !== null) {
-      const match = matchSpokenEntity(workspaceEntities, workspaceHint)
+      const match = matchPreparedSpokenEntity(workspaceEntities, workspaceHint)
       if (match.ok) {
         return { ok: true, workspaceHint }
       }
@@ -555,10 +560,10 @@ export class AgentWorkspaceResolver {
       matchers.agentTargetPrefix,
       routing.agentKeywords,
       routing,
-      protectedEntities,
+      topLevelProtectedEntities,
     )
     if (agentHint !== null) {
-      const match = matchSpokenEntity(agentEntities, agentHint)
+      const match = matchPreparedSpokenEntity(agentEntities, agentHint)
       if (match.ok) {
         return { ok: true, agentHint }
       }
@@ -577,8 +582,8 @@ export class AgentWorkspaceResolver {
 
     // Unqualified target: prefer a positive exact hit on one side over fuzzy
     // matches on both agents and workspaces.
-    const agentMatch = matchSpokenEntity(agentEntities, cleaned)
-    const workspaceMatch = matchSpokenEntity(workspaceEntities, cleaned)
+    const agentMatch = matchPreparedSpokenEntity(agentEntities, cleaned)
+    const workspaceMatch = matchPreparedSpokenEntity(workspaceEntities, cleaned)
     if (agentMatch.ok && !workspaceMatch.ok) {
       return workspaceMatch.errorCode === 'AMBIGUOUS_MATCH'
         ? { ok: false, errorCode: 'AMBIGUOUS_MATCH', hintKind: 'any' }
@@ -651,7 +656,7 @@ export class AgentWorkspaceResolver {
 
   private resolveAgentHint(
     hint: string,
-    enabledAgents: MatchableEntity[],
+    enabledAgents: readonly PreparedMatchableEntity[],
   ):
     | { ok: true; agentId: string }
     | {
@@ -659,7 +664,7 @@ export class AgentWorkspaceResolver {
         errorCode: 'AGENT_NOT_FOUND' | 'AMBIGUOUS_MATCH'
         hintKind: HintKind
       } {
-    const match = matchSpokenEntity(enabledAgents, hint)
+    const match = matchPreparedSpokenEntity(enabledAgents, hint)
     if (!match.ok) {
       return {
         ok: false,
@@ -696,7 +701,7 @@ export class AgentWorkspaceResolver {
       return { ok: true, agentId: this.config.defaults.agentId }
     }
 
-    const enabledAgents = this.enabledAgentEntities()
+    const enabledAgents = this.cachedEnabledAgents
     if (enabledAgents.length === 1) {
       return { ok: true, agentId: enabledAgents[0]!.id }
     }
@@ -717,7 +722,7 @@ export class AgentWorkspaceResolver {
     const hint = normalizedHint(workspaceHint)
 
     if (hint !== undefined) {
-      const match = matchSpokenEntity(this.workspaceEntities(), hint)
+      const match = matchPreparedSpokenEntity(this.preparedWorkspaces, hint)
       if (!match.ok) {
         return {
           ok: false,

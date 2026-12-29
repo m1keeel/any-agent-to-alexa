@@ -3,11 +3,213 @@ import {
   AgentWorkspaceResolver,
   SqliteStore,
   damerauLevenshtein,
+  damerauLevenshteinBounded,
   matchSpokenEntity,
   normalizeSpokenTerm,
   splitAtFuzzySeparator,
+  type EntityMatchResult,
+  type MatchableEntity,
 } from '../src/index.js'
 import { makeConfig } from './helpers.js'
+
+function referenceDamerauLevenshtein(a: string, b: string): number {
+  if (a === b) {
+    return 0
+  }
+  const rows = a.length + 1
+  const cols = b.length + 1
+  const matrix: number[][] = Array.from({ length: rows }, () =>
+    new Array<number>(cols).fill(0),
+  )
+  for (let i = 0; i < rows; i += 1) {
+    matrix[i]![0] = i
+  }
+  for (let j = 0; j < cols; j += 1) {
+    matrix[0]![j] = j
+  }
+  for (let i = 1; i < rows; i += 1) {
+    for (let j = 1; j < cols; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      let value = Math.min(
+        matrix[i - 1]![j]! + 1,
+        matrix[i]![j - 1]! + 1,
+        matrix[i - 1]![j - 1]! + cost,
+      )
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        value = Math.min(value, matrix[i - 2]![j - 2]! + 1)
+      }
+      matrix[i]![j] = value
+    }
+  }
+  return matrix[a.length]![b.length]!
+}
+
+function referenceMatchSpokenEntity(
+  entities: MatchableEntity[],
+  hint: string,
+): EntityMatchResult {
+  const compactTerm = (value: string): string => value.replace(/\s+/g, '')
+  const toResult = (ids: string[]): EntityMatchResult | null => {
+    if (ids.length === 0) {
+      return null
+    }
+    if (ids.length > 1) {
+      return { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
+    }
+    return { ok: true, id: ids[0]! }
+  }
+  const collect = (predicate: (candidate: string) => boolean): string[] => {
+    const ids = new Set<string>()
+    for (const entity of entities) {
+      if (
+        [entity.id, entity.displayName, ...entity.aliases].some((candidate) =>
+          predicate(candidate),
+        )
+      ) {
+        ids.add(entity.id)
+      }
+    }
+    return [...ids]
+  }
+  const normalizedHint = normalizeSpokenTerm(hint)
+  if (normalizedHint === '') {
+    return { ok: false, errorCode: 'NOT_FOUND' }
+  }
+  const exact = toResult(
+    collect((candidate) => normalizeSpokenTerm(candidate) === normalizedHint),
+  )
+  if (exact !== null) {
+    return exact
+  }
+  const compactHint = compactTerm(normalizedHint)
+  const compactMatch = toResult(
+    collect(
+      (candidate) =>
+        compactTerm(normalizeSpokenTerm(candidate)) === compactHint,
+    ),
+  )
+  if (compactMatch !== null) {
+    return compactMatch
+  }
+  let bestDistance = Number.POSITIVE_INFINITY
+  let bestIds: string[] = []
+  for (const entity of entities) {
+    for (const candidate of [
+      entity.id,
+      entity.displayName,
+      ...entity.aliases,
+    ]) {
+      const normalizedCandidate = normalizeSpokenTerm(candidate)
+      if (normalizedCandidate === '') {
+        continue
+      }
+      const distance = referenceDamerauLevenshtein(
+        normalizedHint,
+        normalizedCandidate,
+      )
+      const maxLen = Math.max(normalizedHint.length, normalizedCandidate.length)
+      const similarity = maxLen === 0 ? 1 : 1 - distance / maxLen
+      const accepted =
+        (maxLen >= 5 && distance <= 2) || (similarity >= 0.72 && distance > 0)
+      if (!accepted) {
+        continue
+      }
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestIds = [entity.id]
+      } else if (distance === bestDistance && !bestIds.includes(entity.id)) {
+        bestIds.push(entity.id)
+      }
+    }
+  }
+  if (bestIds.length === 0) {
+    return { ok: false, errorCode: 'NOT_FOUND' }
+  }
+  if (bestIds.length > 1) {
+    return { ok: false, errorCode: 'AMBIGUOUS_MATCH' }
+  }
+  return { ok: true, id: bestIds[0]! }
+}
+
+function buildLargeEntitySet(): {
+  agents: MatchableEntity[]
+  workspaces: MatchableEntity[]
+} {
+  const agents: MatchableEntity[] = [
+    { id: 'claude', displayName: 'Claude Code', aliases: ['claude'] },
+    { id: 'opencode', displayName: 'OpenCode', aliases: ['open code'] },
+    { id: 'hermes', displayName: 'Hermes', aliases: ['hermes'] },
+    { id: 'codex', displayName: 'Codex', aliases: ['codex'] },
+    { id: 'antigravity', displayName: 'Antigravity', aliases: ['agy'] },
+    { id: 'labs', displayName: 'Labs', aliases: [] },
+    { id: 'orchestrator', displayName: 'Orchestrator', aliases: [] },
+  ]
+  while (agents.length < 25) {
+    const index = agents.length - 6
+    agents.push({
+      id: `filler-agent-${index}`,
+      displayName: `Filler Agent ${index}`,
+      aliases: [`fillerbot${index}`],
+    })
+  }
+
+  const workspaces: MatchableEntity[] = [
+    { id: 'backend', displayName: 'Backend API', aliases: ['backend', 'api'] },
+    {
+      id: 'frontend',
+      displayName: 'Frontend',
+      aliases: ['frontend', 'web'],
+    },
+    { id: 'site-x', displayName: 'Site X', aliases: ['sitex'] },
+    { id: 'site-y', displayName: 'Site Y', aliases: ['sitey'] },
+    {
+      id: 'reading-room',
+      displayName: 'Reading Room',
+      aliases: ['readingroom'],
+    },
+  ]
+  while (workspaces.length < 55) {
+    const index = workspaces.length - 4
+    workspaces.push({
+      id: `filler-workspace-${index}`,
+      displayName: `Filler Workspace ${index}`,
+      aliases: [`projectfiller${index}`],
+    })
+  }
+  return { agents, workspaces }
+}
+
+function largeResolverConfig(
+  agents: MatchableEntity[],
+  workspaces: MatchableEntity[],
+): ReturnType<typeof makeConfig> {
+  return makeConfig((input) => {
+    input['agents'] = Object.fromEntries(
+      agents.map((agent) => [
+        agent.id,
+        {
+          driver: 'generic-cli',
+          displayName: agent.displayName,
+          aliases: agent.aliases,
+          enabled: true,
+          driverConfig: {},
+        },
+      ]),
+    )
+    input['workspaces'] = Object.fromEntries(
+      workspaces.map((workspace) => [
+        workspace.id,
+        {
+          path: `/tmp/${workspace.id}`,
+          displayName: workspace.displayName,
+          aliases: workspace.aliases,
+          defaultAgentId: 'claude',
+          securityModeOverrides: {},
+        },
+      ]),
+    )
+  })
+}
 
 function workspaceConfig(): ReturnType<typeof makeConfig> {
   return makeConfig((input) => {
@@ -65,6 +267,32 @@ describe('damerauLevenshtein', () => {
     expect(damerauLevenshtein('claude', 'claued')).toBe(1)
     expect(damerauLevenshtein('hermes', 'hermez')).toBe(1)
   })
+
+  it('matches known OSA cases across edits, empty strings and asymmetry', () => {
+    expect(damerauLevenshtein('', '')).toBe(0)
+    expect(damerauLevenshtein('abc', 'abc')).toBe(0)
+    expect(damerauLevenshtein('', 'abc')).toBe(3)
+    expect(damerauLevenshtein('abc', '')).toBe(3)
+    expect(damerauLevenshtein('abc', 'abxc')).toBe(1)
+    expect(damerauLevenshtein('abxc', 'abc')).toBe(1)
+    expect(damerauLevenshtein('abc', 'abd')).toBe(1)
+    expect(damerauLevenshtein('ab', 'ba')).toBe(1)
+    expect(damerauLevenshtein('ca', 'abc')).toBe(3)
+    expect(damerauLevenshtein('kitten', 'sitting')).toBe(3)
+    expect(damerauLevenshtein('a', 'abc')).toBe(2)
+    expect(damerauLevenshtein('abc', 'a')).toBe(2)
+  })
+
+  it('matches the full distance when within bound and aborts otherwise', () => {
+    expect(damerauLevenshteinBounded('claude', 'claued', 1)).toBe(1)
+    expect(damerauLevenshteinBounded('claude', 'claued', 0)).toBeNull()
+    expect(damerauLevenshteinBounded('kitten', 'sitting', 2)).toBeNull()
+    expect(damerauLevenshteinBounded('kitten', 'sitting', 3)).toBe(3)
+    expect(damerauLevenshteinBounded('abc', '', 3)).toBe(3)
+    expect(damerauLevenshteinBounded('abc', '', 2)).toBeNull()
+    expect(damerauLevenshteinBounded('ca', 'abc', 2)).toBeNull()
+    expect(damerauLevenshteinBounded('ca', 'abc', 3)).toBe(3)
+  })
 })
 
 describe('matchSpokenEntity', () => {
@@ -111,6 +339,132 @@ describe('matchSpokenEntity', () => {
       ok: false,
       errorCode: 'NOT_FOUND',
     })
+  })
+})
+
+describe('fuzzy router parity on 25 agents / 55 workspaces', () => {
+  const { agents, workspaces } = buildLargeEntitySet()
+  const config = largeResolverConfig(agents, workspaces)
+
+  it('matches the reference algorithm for every hint category', () => {
+    const hints = [
+      '',
+      '   ',
+      'claude',
+      'Claude Code',
+      'claudecode',
+      'open code',
+      'opencode',
+      'claued',
+      'claxxe',
+      'orchestrxtyr',
+      'orchestrxzyr',
+      'labz',
+      'antigravty',
+      'agy',
+      'backend',
+      'Backend API',
+      'backendapi',
+      'sitez',
+      'sitex',
+      'readingroom',
+      'fillerbot7',
+      'filler agent 7',
+      'qqqqqqqqzzzzzzzz',
+      '1234',
+    ]
+    for (const hint of hints) {
+      expect(matchSpokenEntity(agents, hint)).toEqual(
+        referenceMatchSpokenEntity(agents, hint),
+      )
+      expect(matchSpokenEntity(workspaces, hint)).toEqual(
+        referenceMatchSpokenEntity(workspaces, hint),
+      )
+    }
+  })
+
+  it('covers exact, compact, fuzzy, ambiguity and miss outcomes', () => {
+    expect(matchSpokenEntity(agents, 'claude')).toEqual({
+      ok: true,
+      id: 'claude',
+    })
+    expect(matchSpokenEntity(agents, 'claudecode')).toEqual({
+      ok: true,
+      id: 'claude',
+    })
+    expect(matchSpokenEntity(agents, 'claued')).toEqual({
+      ok: true,
+      id: 'claude',
+    })
+    expect(matchSpokenEntity(agents, 'claxxe')).toEqual({
+      ok: true,
+      id: 'claude',
+    })
+    expect(matchSpokenEntity(agents, 'orchestrxtyr')).toEqual({
+      ok: true,
+      id: 'orchestrator',
+    })
+    expect(matchSpokenEntity(agents, 'orchestrxzyr')).toEqual({
+      ok: true,
+      id: 'orchestrator',
+    })
+    expect(matchSpokenEntity(agents, 'labz')).toEqual({
+      ok: true,
+      id: 'labs',
+    })
+    expect(matchSpokenEntity(workspaces, 'backendapi')).toEqual({
+      ok: true,
+      id: 'backend',
+    })
+    expect(matchSpokenEntity(workspaces, 'sitez')).toEqual({
+      ok: false,
+      errorCode: 'AMBIGUOUS_MATCH',
+    })
+    expect(matchSpokenEntity(agents, 'qqqqqqqqzzzzzzzz')).toEqual({
+      ok: false,
+      errorCode: 'NOT_FOUND',
+    })
+  })
+
+  it('keeps resolver behavior and returns isolated entity lists', () => {
+    const store = new SqliteStore(':memory:')
+    try {
+      const resolver = new AgentWorkspaceResolver(config, store)
+      expect(resolver.enabledAgentEntities()).toHaveLength(25)
+      expect(resolver.workspaceEntities()).toHaveLength(55)
+      const agentCopy = resolver.enabledAgentEntities()
+      agentCopy.pop()
+      expect(resolver.enabledAgentEntities()).toHaveLength(25)
+
+      expect(
+        resolver.resolve({
+          userId: 'u1',
+          agentHint: 'claued',
+          workspaceHint: 'backendapi',
+        }),
+      ).toEqual({ ok: true, agentId: 'claude', workspaceId: 'backend' })
+      expect(resolver.resolve({ userId: 'u1', agentHint: 'labz' })).toEqual({
+        ok: true,
+        agentId: 'labs',
+        workspaceId: null,
+      })
+      expect(
+        resolver.resolve({ userId: 'u1', workspaceHint: 'sitez' }),
+      ).toEqual({
+        ok: false,
+        errorCode: 'AMBIGUOUS_MATCH',
+        hintKind: 'workspace',
+      })
+      expect(
+        resolver.resolve({ userId: 'u1', agentHint: 'qqqqqqqqzzzzzzzz' }),
+      ).toEqual({
+        ok: false,
+        errorCode: 'AGENT_NOT_FOUND',
+        hintKind: 'agent',
+      })
+    } finally {
+      store.close()
+    }
   })
 })
 
