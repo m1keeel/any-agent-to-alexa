@@ -645,11 +645,11 @@ describe('Concurrent PIN confirmation safety', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    expect(gates).toHaveLength(2)
+    expect(gates).toHaveLength(1)
     gates[0]!.resolve(true)
-    gates[1]!.resolve(true)
     const [first, second] = await Promise.all([firstPromise, secondPromise])
 
+    expect(gates).toHaveLength(1)
     expect([first.outcome, second.outcome].sort()).toEqual([
       'completed',
       'no_pending_approval',
@@ -683,16 +683,25 @@ describe('Concurrent PIN confirmation safety', () => {
     })
     expect(ask.outcome).toBe('needs_approval')
 
-    const gates = gatePinVerifications()
+    let active = 0
+    let maxActive = 0
+    const verify = vi
+      .spyOn(PolicyEngine.prototype, 'verifyUserPin')
+      .mockImplementation(async () => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        await Promise.resolve()
+        await Promise.resolve()
+        active -= 1
+        return false
+      })
     const requests = ['0000', '1111', '2222', '3333', '4444'].map((pin) =>
       manager.confirmPin({ userId: 'u1', locale: 'en-US', pin }),
     )
-    expect(gates).toHaveLength(5)
-    for (const gate of gates) {
-      gate.resolve(false)
-    }
     const results = await Promise.all(requests)
 
+    expect(maxActive).toBe(1)
+    expect(verify).toHaveBeenCalledTimes(3)
     expect(results.map((result) => result.outcome)).toEqual([
       'invalid_pin',
       'invalid_pin',
@@ -713,7 +722,7 @@ describe('Concurrent PIN confirmation safety', () => {
     expect(starts).toBe(0)
   })
 
-  it('rejects a valid PIN that resolves after a concurrent lockout', async () => {
+  it('rejects a valid PIN that resolves after lockout is recorded', async () => {
     let starts = 0
     const driver = fakeDriver(async () => {
       starts += 1
@@ -738,19 +747,10 @@ describe('Concurrent PIN confirmation safety', () => {
       locale: 'en-US',
       pin: '1234',
     })
-    const wrongPromises = ['0000', '1111', '2222'].map((pin) =>
-      manager.confirmPin({ userId: 'u1', locale: 'en-US', pin }),
-    )
-    expect(gates).toHaveLength(4)
-    gates[1]!.resolve(false)
-    gates[2]!.resolve(false)
-    gates[3]!.resolve(false)
-    const wrongResults = await Promise.all(wrongPromises)
-    expect(wrongResults.map((result) => result.outcome)).toEqual([
-      'invalid_pin',
-      'invalid_pin',
-      'locked_out',
-    ])
+    expect(gates).toHaveLength(1)
+    expect(store.recordPinFailure('u1', 3, 30000).lockedOut).toBe(false)
+    expect(store.recordPinFailure('u1', 3, 30000).lockedOut).toBe(false)
+    expect(store.recordPinFailure('u1', 3, 30000).lockedOut).toBe(true)
 
     gates[0]!.resolve(true)
     const validResult = await validPromise
@@ -762,6 +762,85 @@ describe('Concurrent PIN confirmation safety', () => {
       'rejected',
     )
     expect(store.getJob(ask.jobId ?? '')?.status).toBe('cancelled')
+  })
+
+  it('serializes verification per user while allowing different users concurrently', async () => {
+    let starts = 0
+    const driver = fakeDriver(async (_input, emit) => {
+      starts += 1
+      emit({ type: 'completed', rawText: 'Done.' })
+      return { cancel: async () => undefined }
+    })
+    const { manager, store } = setup({
+      driver,
+      pin: '1234',
+      securityMode: 'confirm-write',
+    })
+    const firstAsk = await manager.ask({
+      userId: 'u1',
+      locale: 'en-US',
+      query: 'write one',
+    })
+    const secondAsk = await manager.ask({
+      userId: 'u2',
+      locale: 'en-US',
+      query: 'write two',
+    })
+    expect(firstAsk.outcome).toBe('needs_approval')
+    expect(secondAsk.outcome).toBe('needs_approval')
+
+    const gates = gatePinVerifications()
+    const firstPromise = manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    const secondPromise = manager.confirmPin({
+      userId: 'u2',
+      locale: 'en-US',
+      pin: '1234',
+    })
+    expect(gates).toHaveLength(2)
+    gates[0]!.resolve(true)
+    gates[1]!.resolve(true)
+    const results = await Promise.all([firstPromise, secondPromise])
+
+    expect(results.map((result) => result.outcome)).toEqual([
+      'completed',
+      'completed',
+    ])
+    expect(starts).toBe(2)
+    expect(store.getPendingApproval(firstAsk.approvalId ?? '')?.status).toBe(
+      'approved',
+    )
+    expect(store.getPendingApproval(secondAsk.approvalId ?? '')?.status).toBe(
+      'approved',
+    )
+  })
+
+  it('releases the per-user lock when verification rejects', async () => {
+    const driver = fakeDriver(async () => ({ cancel: async () => undefined }))
+    const { manager } = setup({
+      driver,
+      pin: '1234',
+      securityMode: 'confirm-write',
+    })
+    await manager.ask({ userId: 'u1', locale: 'en-US', query: 'write' })
+    const verify = vi
+      .spyOn(PolicyEngine.prototype, 'verifyUserPin')
+      .mockRejectedValueOnce(new Error('crypto unavailable'))
+      .mockResolvedValue(false)
+
+    await expect(
+      manager.confirmPin({ userId: 'u1', locale: 'en-US', pin: '1234' }),
+    ).rejects.toThrow('crypto unavailable')
+    const next = await manager.confirmPin({
+      userId: 'u1',
+      locale: 'en-US',
+      pin: '0000',
+    })
+    expect(next.outcome).toBe('invalid_pin')
+    expect(verify).toHaveBeenCalledTimes(2)
   })
 
   it('rejects a valid PIN that resolves after admin rejection', async () => {
