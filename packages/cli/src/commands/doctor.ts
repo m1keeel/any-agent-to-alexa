@@ -24,6 +24,7 @@ import {
   type CliIo,
   type CommandResult,
 } from '../ui/output.js'
+import { inspectRuntime } from '../runtime.js'
 
 export type DoctorStatus = 'pass' | 'warn' | 'fail' | 'skip'
 
@@ -48,43 +49,12 @@ export interface DoctorOptions {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
 
-function versionAtLeast(major: number, minor: number): boolean {
-  const [currentMajor = 0, currentMinor = 0] = process.versions.node
-    .split('.')
-    .map((part) => Number.parseInt(part, 10))
-  return (
-    currentMajor > major || (currentMajor === major && currentMinor >= minor)
-  )
-}
-
 async function checkNodeRuntime(): Promise<DoctorCheck> {
-  if (!versionAtLeast(22, 13)) {
-    return {
-      name: 'node-runtime',
-      status: 'fail',
-      detail: `Node.js ${process.versions.node} is below the required 22.13.0`,
-    }
-  }
-  try {
-    const sqlite = await import('node:sqlite')
-    if (typeof sqlite.DatabaseSync !== 'function') {
-      return {
-        name: 'node-runtime',
-        status: 'fail',
-        detail: 'node:sqlite is available but DatabaseSync is missing',
-      }
-    }
-  } catch (error) {
-    return {
-      name: 'node-runtime',
-      status: 'fail',
-      detail: `import("node:sqlite") failed: ${(error as Error).message}`,
-    }
-  }
+  const runtime = await inspectRuntime()
   return {
     name: 'node-runtime',
-    status: 'pass',
-    detail: `Node.js ${process.versions.node} with node:sqlite`,
+    status: runtime.ok ? 'pass' : 'fail',
+    detail: runtime.detail,
   }
 }
 

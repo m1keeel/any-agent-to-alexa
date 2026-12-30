@@ -18,6 +18,7 @@ import type * as DoctorCommands from './commands/doctor.js'
 import type * as StartCommands from './commands/start.js'
 import type * as CommonCommands from './commands/common.js'
 import { suppressSqliteExperimentalWarning } from './node-warnings.js'
+import { isStandaloneBunBinary } from './runtime.js'
 
 suppressSqliteExperimentalWarning()
 
@@ -824,16 +825,50 @@ export async function main(
   return typeof process.exitCode === 'number' ? process.exitCode : 0
 }
 
-function invokedDirectly(): boolean {
-  const scriptPath = process.argv[1]
-  if (scriptPath === undefined) {
+export interface DirectInvocationOptions {
+  argv1?: string | undefined
+  moduleUrl?: string | undefined
+  isBunMain?: boolean | undefined
+  versions?: { bun?: string | undefined } | undefined
+  resolveRealpath?: ((path: string) => string) | undefined
+}
+
+export function isDirectInvocation(
+  options: DirectInvocationOptions = {},
+): boolean {
+  const argv1 = 'argv1' in options ? options.argv1 : process.argv[1]
+  const moduleUrl = options.moduleUrl ?? import.meta.url
+  const versions = options.versions ?? { bun: process.versions.bun }
+  const bunVersion =
+    typeof versions.bun === 'string' && versions.bun.length > 0
+      ? versions.bun
+      : undefined
+  if (
+    isStandaloneBunBinary(
+      bunVersion !== undefined ? { bun: bunVersion } : undefined,
+      moduleUrl,
+    )
+  ) {
+    return argv1 !== undefined || options.isBunMain === true
+  }
+  if (argv1 === undefined) {
     return false
   }
+  const resolveRealpath = options.resolveRealpath ?? realpathSync
   try {
-    return import.meta.url === pathToFileURL(realpathSync(scriptPath)).href
+    return moduleUrl === pathToFileURL(resolveRealpath(argv1)).href
   } catch {
     return false
   }
+}
+
+function invokedDirectly(): boolean {
+  return isDirectInvocation({
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+    isBunMain: (import.meta as ImportMeta & { main?: boolean }).main === true,
+    versions: { bun: process.versions.bun },
+  })
 }
 
 if (invokedDirectly()) {

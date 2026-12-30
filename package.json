@@ -21,7 +21,9 @@
     "test:watch": "vitest",
     "clean": "tsc -b --clean && pnpm -r exec rm -rf dist tsconfig.build.tsbuildinfo",
     "pack:packages": "pnpm --filter \"./packages/*\" pack --pack-destination ./artifacts/packs",
-    "verify:packs": "node scripts/verify-packs.mjs"
+    "verify:packs": "node scripts/verify-packs.mjs",
+    "build:binary": "node scripts/build-binary.mjs",
+    "verify:binary": "node scripts/verify-binary.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

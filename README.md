@@ -42,7 +42,7 @@ or any **ACP**, CLI, or HTTP agent straight from a stock Alexa device.
 >
 > _"Alexa, tell Hermes to summarize my to-dos for today."_
 
-The public CLI is **`aata-agents`** (executable **`aata`**). Run everything with `npx aata-agents <command>` — no global install required.
+The public CLI is **`aata-agents`** (executable **`aata`**). Install the standalone native binary for a zero-dependency setup, or run everything with `npx aata-agents <command>` — no global install required.
 
 ---
 
@@ -64,7 +64,29 @@ The public CLI is **`aata-agents`** (executable **`aata`**). Run everything with
 
 ## Quick Start
 
-**Prerequisites:** Node.js `>= 22.13`, an Amazon developer account with an Echo (or the Alexa console simulator), and an HTTPS tunnel (**Tailscale Funnel**, **Cloudflare Tunnel**, or a reverse proxy).
+**Prerequisites:** an Amazon developer account with an Echo (or the Alexa console simulator), and an HTTPS tunnel (**Tailscale Funnel**, **Cloudflare Tunnel**, or a reverse proxy).
+
+### Standalone Native Binary (Recommended)
+
+Install the self-contained `aata` binary — zero Node.js prerequisite (~25 MB idle daemon RSS, ~9 ms CLI startup).
+
+**macOS (Apple Silicon) & Linux (x64 / arm64):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.sh | sh
+```
+
+**Windows (x64 PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.ps1 | iex
+```
+
+Each archive is verified against a deterministic `SHA256SUMS.txt` on [GitHub Releases](https://github.com/m1keeel/any-agent-to-alexa/releases). On macOS, binaries downloaded through a browser trigger Gatekeeper quarantine; install with the `curl | sh` command above or build locally with `pnpm build:binary` instead.
+
+### Alternative: Node.js (`npx aata-agents`)
+
+Requires Node.js `>= 22.13`. Use this option on Intel macOS and other architectures without a prebuilt standalone binary. The standalone `aata` binary exposes the same commands as `npx aata-agents`; replace `npx aata-agents` with `aata` when using the binary.
 
 ### Option A: Set up with your AI coding agent (One-Prompt)
 

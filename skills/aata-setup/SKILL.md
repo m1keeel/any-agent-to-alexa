@@ -38,14 +38,18 @@ commands. The CLI keeps local state in `config.json` or an in-progress
 
 ### Step 1 — Preflight
 
-Run the read-only status command:
+Both the standalone `aata` binary and `npx aata-agents` (Node.js >= 22.13) are
+supported; run the read-only status command with whichever is installed:
 
 ```bash
+aata setup status --json
+# or
 npx aata-agents setup status --json
 ```
 
-Verify `data.runtime.ok === true` (Node.js >= 22.13 with `node:sqlite`), then
-inspect `data.state`, `data.detectedAgents`, `data.tunnel`, and `data.tools`.
+Verify `data.runtime.ok === true` — this passes for either Node.js >= 22.13 or
+Bun >= 1.5 with `node:sqlite` — then inspect `data.state`,
+`data.detectedAgents`, `data.tunnel`, and `data.tools`.
 
 ### Step 2 — Short User Interview
 

@@ -45,8 +45,12 @@ Remaining later phases:
 
 Do not revisit or contradict these decisions without explicit user confirmation.
 
-1. **Distribution:** self-hosted first, through the public `aata-agents` package
-   with the `aata` executable (`npx aata-agents ...`). Docker packaging is planned.
+1. **Distribution:** self-hosted first, through two channels: standalone native
+   binaries compiled with Bun 1.5 AOT and distributed via GitHub Releases as the
+   primary zero-dependency install (`aata`, with `scripts/install.sh` /
+   `scripts/install.ps1` verifying SHA-256 checksums against `SHA256SUMS.txt`),
+   and the public `aata-agents` npm package with the `aata` executable on
+   Node.js >= 22.13 (`npx aata-agents ...`). Docker packaging is planned.
 2. **Alexa entry without AWS Lambda:** the Bridge Daemon exposes the Alexa Skill
    HTTPS endpoint itself (behind Cloudflare Tunnel, Tailscale Funnel, or a VPS
    reverse proxy). Users import the provided `skill-package/` into the Alexa
@@ -398,3 +402,7 @@ pnpm test
 
 `pnpm test` runs the full offline suite. Temporary targeted Vitest runs are fine
 during development, but the final evidence must come from the full suite.
+
+When Bun 1.5+ is available, also run `pnpm build:binary` and `pnpm verify:binary`
+to build and smoke-test the standalone AOT binary for the host platform. These
+are opt-in and never required for the Node.js baseline commands above.

@@ -75,6 +75,56 @@ pnpm test:watch      # watch mode
 `packages/*/src`, `packages/*/test`, `vitest.config.ts`, and `vitest.setup.ts`.
 `pnpm build` (`tsc -b`) builds `src/` only.
 
+### Standalone Native Binaries (Bun 1.5 AOT)
+
+The primary zero-dependency installation channel compiles the CLI into a
+self-contained native binary with Bun 1.5 AOT compilation. Contributors do not
+need Bun for the standard verification commands above; the binary workflow is
+opt-in and requires Bun `>= 1.5.0`.
+
+```bash
+pnpm build:binary
+pnpm verify:binary
+# Optional experimental trim path (off by default):
+pnpm build:binary -- --trim
+```
+
+- `pnpm build:binary` compiles the host OS/architecture into
+  `artifacts/binaries/aata` (`aata.exe` on Windows) using
+  `bun build --compile --aot` with `--no-compile-autoload-dotenv` and
+  `--no-compile-autoload-bunfig` so a compiled binary never silently loads
+  `.env` or `bunfig.toml` from its working directory.
+- Runtime assets are embedded via `--asset` instead of duplicating versions or
+  templates in source: `packages/cli/package.json`,
+  `packages/bridge-server/package.json`, `packages/drivers/package.json`, and
+  `packages/alexa-skill/skill-package`. Keep this list in
+  `scripts/build-binary.mjs` in sync with any new runtime asset reads.
+- `pnpm verify:binary` runs the offline smoke suite against the compiled binary
+  from an isolated temporary directory outside the repository (version parity,
+  help output, symlink invocation, `.env` isolation, embedded `skill-package`
+  projection, `skill configure` regeneration, `doctor --json` Bun standalone
+  detection, and live daemon `/healthz`, `/api/status`, SQLite, and clean
+  shutdown).
+- Bun AOT `--aot` does not cross-compile, so every target is built and verified
+  on a native GitHub Actions runner: `darwin-arm64` (`macos-latest`),
+  `linux-x64` (`ubuntu-latest`), `linux-arm64` (`ubuntu-24.04-arm`), and
+  `windows-x64` (`windows-latest`). `--trim` stays off by default and is only
+  available as an explicit local opt-in.
+
+Release checklist (npm + standalone binaries):
+
+1. Bump versions, run `pnpm clean && pnpm build && pnpm verify:packs`, and run
+   the full offline test suite.
+2. Publish the npm packages with `pnpm publish -r`.
+3. Tag the release and push the tag to build, verify, and publish all four
+   native archives plus `SHA256SUMS.txt` through
+   `.github/workflows/release-binaries.yml`:
+
+   ```bash
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
 ### Package test coverage
 
 - **`core`:** fail-closed config validation, SQLite migrations (including

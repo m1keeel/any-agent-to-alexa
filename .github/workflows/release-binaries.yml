@@ -1,0 +1,200 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (defaults to v<package version>)
+        required: false
+        type: string
+      publish:
+        description: Publish a GitHub Release (false is a dry run)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.target }} binary
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest
+            archive: aata-darwin-arm64.tar.gz
+            binary: aata
+            format: tar.gz
+          - target: linux-x64
+            os: ubuntu-latest
+            archive: aata-linux-x64.tar.gz
+            binary: aata
+            format: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            archive: aata-linux-arm64.tar.gz
+            binary: aata
+            format: tar.gz
+          - target: windows-x64
+            os: windows-latest
+            archive: aata-windows-x64.zip
+            binary: aata.exe
+            format: zip
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: pnpm
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.x
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build standalone binary
+        run: node scripts/build-binary.mjs --outfile artifacts/binaries/${{ matrix.binary }}
+
+      - name: Verify standalone binary
+        run: node scripts/verify-binary.mjs --binary artifacts/binaries/${{ matrix.binary }}
+
+      - name: Package archive (Unix)
+        if: matrix.format == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          cp "artifacts/binaries/${{ matrix.binary }}" "$stage/${{ matrix.binary }}"
+          cp LICENSE "$stage/LICENSE"
+          chmod 0755 "$stage/${{ matrix.binary }}"
+          mkdir -p artifacts/release
+          tar -C "$stage" -czf "artifacts/release/${{ matrix.archive }}" "${{ matrix.binary }}" LICENSE
+          rm -rf "$stage"
+
+      - name: Package archive (Windows)
+        if: matrix.format == 'zip'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "aata-stage-${{ matrix.target }}"
+          if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -Path "artifacts/binaries/${{ matrix.binary }}" -Destination (Join-Path $stage "${{ matrix.binary }}")
+          Copy-Item -Path "LICENSE" -Destination (Join-Path $stage "LICENSE")
+          New-Item -ItemType Directory -Path "artifacts/release" -Force | Out-Null
+          Compress-Archive -Path (Join-Path $stage "${{ matrix.binary }}"), (Join-Path $stage "LICENSE") -DestinationPath "artifacts/release/${{ matrix.archive }}" -Force
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: artifacts/release/${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Resolve release tag
+        id: release_tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./packages/cli/package.json').version")"
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            if [ "$tag" != "v${version}" ]; then
+              echo "Tag ${tag} does not match v${version} from packages/cli/package.json" >&2
+              exit 1
+            fi
+          else
+            tag="${INPUT_TAG:-}"
+            if [ -z "$tag" ]; then
+              tag="v${version}"
+            else
+              case "$tag" in
+                v*) ;;
+                *) tag="v${tag}" ;;
+              esac
+            fi
+          fi
+          if [[ "$tag" == *$'\n'* || "$tag" == *$'\r'* ]] || [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Release tag must be a valid semver tag such as v1.2.3: ${tag}" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download binary archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: aata-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify archives and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in \
+            aata-darwin-arm64.tar.gz \
+            aata-linux-x64.tar.gz \
+            aata-linux-arm64.tar.gz \
+            aata-windows-x64.zip; do
+            if [ ! -f "release-assets/${archive}" ]; then
+              echo "Missing release archive: ${archive}" >&2
+              exit 1
+            fi
+          done
+          (
+            cd release-assets
+            sha256sum \
+              aata-darwin-arm64.tar.gz \
+              aata-linux-x64.tar.gz \
+              aata-linux-arm64.tar.gz \
+              aata-windows-x64.zip | LC_ALL=C sort > SHA256SUMS.txt
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --generate-notes --title "$TAG"
+          fi
