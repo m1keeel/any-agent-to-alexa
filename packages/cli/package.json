@@ -1,6 +1,6 @@
 {
   "name": "aata-agents",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "AATA: self-hosted bridge CLI for any agent to Alexa",
   "author": "Miguel Alvarez",
   "license": "MIT",

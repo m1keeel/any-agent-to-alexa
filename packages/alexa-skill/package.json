@@ -1,6 +1,6 @@
 {
   "name": "@any-agent-alexa/alexa-skill",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Alexa Skill handlers and verification for any-agent-to-alexa",
   "author": "Miguel Alvarez",
   "license": "MIT",

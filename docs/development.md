@@ -113,15 +113,16 @@ pnpm build:binary -- --trim
 
 Release checklist (npm + standalone binaries):
 
-1. Bump versions, run `pnpm clean && pnpm build && pnpm verify:packs`, and run
-   the full offline test suite.
-2. Publish the npm packages with `pnpm publish -r`.
-3. Tag the release and push the tag to build, verify, and publish all four
-   native archives plus `SHA256SUMS.txt` through
+1. Bump versions across `package.json` and `packages/*/package.json`, run
+   `pnpm clean && pnpm build && pnpm verify:packs`, and run the full offline
+   test suite.
+2. Merge to `main`, then tag the release and push the tag to build, verify, and
+   publish all four native archives plus `SHA256SUMS.txt` and all five npm
+   packages (via npm Trusted Publishing / OIDC) through
    `.github/workflows/release-binaries.yml`:
 
    ```bash
-   git tag vX.Y.Z
+   git tag -a vX.Y.Z -m "vX.Y.Z"
    git push origin vX.Y.Z
    ```
 

@@ -1,6 +1,6 @@
 {
   "name": "@any-agent-alexa/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Core contracts, config, storage, router, policy, jobs and voice formatting for any-agent-to-alexa",
   "author": "Miguel Alvarez",
   "license": "MIT",
