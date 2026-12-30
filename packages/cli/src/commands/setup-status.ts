@@ -25,6 +25,7 @@ import {
   type CommandContext,
   type CommandOptions,
 } from './common.js'
+import { inspectRuntime } from '../runtime.js'
 
 export type SetupOnboardingState =
   | 'unconfigured'
@@ -44,32 +45,24 @@ export interface SetupStatusOptions extends CommandOptions {
 
 interface RuntimeStatus {
   ok: boolean
+  runtime: 'node' | 'bun'
   nodeVersion: string
+  bunVersion?: string
+  standalone: boolean
   hasSqlite: boolean
 }
 
-function nodeVersionAtLeast(major: number, minor: number): boolean {
-  const [currentMajor = 0, currentMinor = 0] = process.versions.node
-    .split('.')
-    .map((part) => Number.parseInt(part, 10))
-  return (
-    currentMajor > major || (currentMajor === major && currentMinor >= minor)
-  )
-}
-
 async function checkRuntime(): Promise<RuntimeStatus> {
-  const nodeOk = nodeVersionAtLeast(22, 13)
-  let hasSqlite = false
-  try {
-    const sqlite = await import('node:sqlite')
-    hasSqlite = typeof sqlite.DatabaseSync === 'function'
-  } catch {
-    hasSqlite = false
-  }
+  const runtime = await inspectRuntime()
   return {
-    ok: nodeOk && hasSqlite,
-    nodeVersion: process.versions.node,
-    hasSqlite,
+    ok: runtime.ok,
+    runtime: runtime.runtime,
+    nodeVersion: runtime.nodeVersion,
+    ...(runtime.bunVersion !== undefined
+      ? { bunVersion: runtime.bunVersion }
+      : {}),
+    standalone: runtime.standalone,
+    hasSqlite: runtime.hasSqlite,
   }
 }
 

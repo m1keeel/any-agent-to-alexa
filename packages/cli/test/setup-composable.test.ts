@@ -142,7 +142,14 @@ describe('aata setup status', () => {
           setupStatePath: string
           skillPackagePath: string
         }
-        runtime: { nodeVersion: string; hasSqlite: boolean; ok: boolean }
+        runtime: {
+          ok: boolean
+          runtime: 'node' | 'bun'
+          nodeVersion: string
+          bunVersion?: string
+          standalone: boolean
+          hasSqlite: boolean
+        }
         detectedAgents: string[]
         tunnel: TunnelSuggestion
         tools: { askCliAvailable: boolean; alexacliAvailable: boolean }
@@ -154,6 +161,9 @@ describe('aata setup status', () => {
     expect(payload.data.paths.configPath).toBe(join(dir, 'config.json'))
     expect(payload.data.paths.setupStatePath).toBe(join(dir, 'setup.json'))
     expect(payload.data.runtime.nodeVersion).toBe(process.versions.node)
+    expect(payload.data.runtime.runtime).toBe('node')
+    expect(payload.data.runtime).not.toHaveProperty('bunVersion')
+    expect(payload.data.runtime.standalone).toBe(false)
     expect(payload.data.runtime.hasSqlite).toBe(true)
     expect(payload.data.runtime.ok).toBe(true)
     expect(payload.data.detectedAgents).toEqual(['claude-code', 'codex'])

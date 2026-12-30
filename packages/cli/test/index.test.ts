@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CLI_VERSION,
   buildProgram,
+  isDirectInvocation,
   main,
   runDoctor,
   runSetup,
@@ -140,6 +141,65 @@ function commandAt(
   }
   return current
 }
+
+describe('direct invocation detection', () => {
+  it('returns true for a standalone Bun binary even when realpath fails', () => {
+    expect(
+      isDirectInvocation({
+        argv1: '/usr/local/bin/aata',
+        moduleUrl: 'file:///$bunfs/root/packages/cli/src/index.ts',
+        versions: { bun: '1.5.0' },
+        resolveRealpath: () => {
+          throw new Error('ENOENT')
+        },
+      }),
+    ).toBe(true)
+    expect(
+      isDirectInvocation({
+        moduleUrl: 'file:///$bunfs/root/packages/cli/src/index.ts',
+        versions: { bun: '1.5.0' },
+        isBunMain: true,
+      }),
+    ).toBe(true)
+  })
+
+  it('returns false when imported as a library under Node', () => {
+    expect(
+      isDirectInvocation({
+        argv1: '/repo/node_modules/vitest/vitest.mjs',
+        moduleUrl: 'file:///repo/packages/cli/src/index.ts',
+      }),
+    ).toBe(false)
+    expect(isDirectInvocation()).toBe(false)
+  })
+
+  it('returns true for direct and symlink invocation under Node', () => {
+    const dir = tempDir()
+    const realScript = join(dir, 'real-index.js')
+    writeFileSync(realScript, '')
+    const moduleUrl = pathToFileURL(realpathSync(realScript)).href
+    expect(isDirectInvocation({ argv1: realScript, moduleUrl })).toBe(true)
+
+    const symlinkPath = join(dir, 'aata')
+    let linked = false
+    try {
+      symlinkSync(realScript, symlinkPath)
+      linked = true
+    } catch {
+      // Symlink creation may not be permitted on every platform.
+    }
+    expect(
+      isDirectInvocation({
+        argv1: linked ? symlinkPath : '/usr/local/bin/aata',
+        moduleUrl,
+        resolveRealpath: () => realpathSync(realScript),
+      }),
+    ).toBe(true)
+    if (linked) {
+      expect(isDirectInvocation({ argv1: symlinkPath, moduleUrl })).toBe(true)
+    }
+  })
+})
 
 describe('AATA CLI program', () => {
   it('exposes the new command tree and no legacy commands', () => {
@@ -688,7 +748,13 @@ describe('AATA CLI program', () => {
       staticImports
         .filter((entry) => !entry.typeOnly)
         .map((entry) => entry.specifier),
-    ).toEqual(['node:fs', 'node:url', 'commander', './node-warnings.js'])
+    ).toEqual([
+      'node:fs',
+      'node:url',
+      'commander',
+      './node-warnings.js',
+      './runtime.js',
+    ])
   })
 
   it('does not load heavy modules for CLI startup or config path', () => {

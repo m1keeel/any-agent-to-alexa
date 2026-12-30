@@ -6,8 +6,9 @@ description: Set up, resume, or reconfigure Any Agent to Alexa (AATA) through no
 # AATA Setup
 
 Guide a user through Any Agent to Alexa (AATA) first-run onboarding, resume, and
-day-2 reconfiguration with composable, non-interactive `npx aata-agents` CLI
-commands. The CLI keeps local state in `config.json` or an in-progress
+day-2 reconfiguration with composable, non-interactive `aata` CLI commands (or
+`npx aata-agents` when running on Node.js `>= 22.13` without the standalone
+binary). The CLI keeps local state in `config.json` or an in-progress
 `setup.json` draft; never drive the interactive TTY wizard on the user's behalf.
 
 ## Operating Rules (Hard Constraints)
@@ -22,30 +23,51 @@ commands. The CLI keeps local state in `config.json` or an in-progress
   HTTP agents use `--bearer-token-env <ENV_VAR>` and let the user run
   `ask configure` or `alexacli auth` in their own terminal/browser.
 - **Ask for explicit confirmation before:**
-  1. Running `aata skill deploy --yes` (it creates or updates a
-     `development`-stage skill in the user's Amazon developer account).
-  2. Enabling `auto` security mode (prefer recommending `read-only` or
-     `confirm-write` with a 4-digit verbal PIN).
-  3. Authorizing a captured Alexa `userId` (`aata setup --resume --user-id ...
-     --yes` or `aata security users add ... --yes`).
-  4. Installing external binaries (`npm install -g ask-cli`,
-     `brew install buddyh/tap/alexacli`) or resetting an existing draft
+  1. Installing the standalone `aata` binary (`scripts/install.sh` or
+     `scripts/install.ps1`) or external binaries (`npm install -g ask-cli`,
+     `brew install buddyh/tap/alexacli`), or resetting an existing draft
      (`--force`).
+  2. Running `aata skill deploy --yes` (it creates or updates a
+     `development`-stage skill in the user's Amazon developer account).
+  3. Enabling `auto` security mode (prefer recommending `read-only` or
+     `confirm-write` with a 4-digit verbal PIN).
+  4. Authorizing a captured Alexa `userId` (`aata setup --resume --user-id ...
+     --yes` or `aata security users add ... --yes`).
 - Remind the user to expose **only** the public webhook port (`3456`), never
   the loopback admin API (`3457`).
 
 ## Step-by-Step First-Run Playbook
 
-### Step 1 — Preflight
+All commands below use `aata`; replace `aata` with `npx aata-agents` if the user
+chooses the Node.js `>= 22.13` fallback instead of installing the standalone
+binary.
 
-Run the read-only status command:
+### Step 1 — CLI Check & Preflight
+
+1. Check whether `aata` is already installed (`command -v aata` on macOS/Linux,
+   `Get-Command aata` on Windows).
+2. If `aata` is not installed yet, ask for confirmation before installing the
+   recommended standalone native binary (verified via `SHA256SUMS.txt`):
+   - **macOS (Apple Silicon) & Linux (`x64` / `arm64`):**
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.sh | sh
+     ```
+   - **Windows (`x64` PowerShell):**
+     ```powershell
+     irm https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.ps1 | iex
+     ```
+   - On unsupported architectures (such as Intel macOS) or if the user prefers
+     not to install the binary, use `npx aata-agents` (requires Node.js
+     `>= 22.13`).
+3. Run the read-only status command:
 
 ```bash
-npx aata-agents setup status --json
+aata setup status --json
 ```
 
-Verify `data.runtime.ok === true` (Node.js >= 22.13 with `node:sqlite`), then
-inspect `data.state`, `data.detectedAgents`, `data.tunnel`, and `data.tools`.
+Verify `data.runtime.ok === true` — this passes for either Bun `>= 1.5`
+(standalone binary) or Node.js `>= 22.13` with `node:sqlite` — then inspect
+`data.state`, `data.detectedAgents`, `data.tunnel`, and `data.tools`.
 
 ### Step 2 — Short User Interview
 
@@ -66,19 +88,19 @@ Summarize what was detected and ask in one compact turn for:
 - If `data.state === "unconfigured"`, initialize a draft:
 
   ```bash
-  npx aata-agents setup init --agent <driver> --locale <locale> --yes --json
+  aata setup init --agent <driver> --locale <locale> --yes --json
   ```
 
 - Customize the draft with typed commands:
 
   ```bash
-  npx aata-agents agents add <driver> --yes --json
-  npx aata-agents agents configure <agentId> --yes --json
-  npx aata-agents workspaces add <id> --path <directory> --yes --json
-  npx aata-agents locales enable <locale> --yes --json
-  npx aata-agents invocation set --locale <locale> "<invocation name>" --yes --json
-  npx aata-agents security mode --agent <agentId> --mode <mode> --pin <4-digits> --yes --json
-  npx aata-agents security pin --pin <4-digits> --yes --json
+  aata agents add <driver> --yes --json
+  aata agents configure <agentId> --yes --json
+  aata workspaces add <id> --path <directory> --yes --json
+  aata locales enable <locale> --yes --json
+  aata invocation set --locale <locale> "<invocation name>" --yes --json
+  aata security mode --agent <agentId> --mode <mode> --pin <4-digits> --yes --json
+  aata security pin --pin <4-digits> --yes --json
   ```
 
 ### Step 4 — Public HTTPS Endpoint & Alexa Skill
@@ -96,7 +118,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
 1. Verify authentication:
 
    ```bash
-   npx aata-agents skill auth --json
+   aata skill auth --json
    ```
 
    If `ask-cli` is missing or unauthenticated, have the user install
@@ -106,7 +128,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
    skills first and note the Skill ID to pass to `--skill-id`:
 
    ```bash
-   npx aata-agents skill list --json
+   aata skill list --json
    ```
 
    Pass `--vendor-id <vendorId>` when the account has multiple Amazon developer
@@ -115,7 +137,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
 4. Deploy:
 
    ```bash
-   npx aata-agents skill deploy --endpoint-url <url> --ssl-cert <type> --yes --json
+   aata skill deploy --endpoint-url <url> --ssl-cert <type> --yes --json
    ```
 
    Add `--skill-id <skillId>` to update an existing development-stage skill
@@ -126,7 +148,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
 1. Configure the local package:
 
    ```bash
-   npx aata-agents skill configure --endpoint-url <url> --ssl-cert <type> --yes --json
+   aata skill configure --endpoint-url <url> --ssl-cert <type> --yes --json
    ```
 
 2. Give the user the exact generated `skill-package/` file paths to import in
@@ -134,7 +156,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
 3. Collect the Skill ID (`amzn1.ask.skill....`) from the user and save it:
 
    ```bash
-   npx aata-agents skill configure --skill-id <skillId> --yes --json
+   aata skill configure --skill-id <skillId> --yes --json
    ```
 
 ### Step 5 — 2-Step Pairing
@@ -147,7 +169,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
    the Alexa Developer Console simulator:
 
    ```bash
-   npx aata-agents setup pair --timeout 180 --json
+   aata setup pair --timeout 180 --json
    ```
 
 4. Show the captured `userId` (and optional `deviceId`) to the user and ask for
@@ -155,7 +177,7 @@ Choose an endpoint that forwards only the public webhook port `3456`:
 5. After confirmation, finalize setup:
 
    ```bash
-   npx aata-agents setup --resume --user-id <userId> --yes --json
+   aata setup --resume --user-id <userId> --yes --json
    ```
 
 ### Step 6 — Optional Echo Outbound (`alexacli`)
@@ -167,21 +189,21 @@ If the user wants proactive announcements or `aata echo`:
 2. List available Echo devices:
 
    ```bash
-   npx aata-agents echo devices --json
+   aata echo devices --json
    ```
 
 3. Configure a device or announce mode:
 
    ```bash
-   npx aata-agents echo setup --device "<name>" --proactive --yes --json
+   aata echo setup --device "<name>" --proactive --yes --json
    # or
-   npx aata-agents echo setup --announce --yes --json
+   aata echo setup --announce --yes --json
    ```
 
 4. If Step 5 captured a `deviceId`, bind it to an Echo:
 
    ```bash
-   npx aata-agents echo bind --ask-device-id <deviceId> --device "<name>" --yes --json
+   aata echo bind --ask-device-id <deviceId> --device "<name>" --yes --json
    ```
 
 ### Step 7 — Verify & Start
@@ -189,7 +211,7 @@ If the user wants proactive announcements or `aata echo`:
 1. Run diagnostics and resolve any warnings or failures:
 
    ```bash
-   npx aata-agents doctor --json
+   aata doctor --json
    ```
 
    Verify `status === "ready"` and `data.ok === true`, then inspect
@@ -199,7 +221,7 @@ If the user wants proactive announcements or `aata echo`:
 2. Give the user the exact start command:
 
    ```bash
-   npx aata-agents start
+   aata start
    ```
 
 3. Give the tunnel command (`tailscale funnel 3456` or the `cloudflared` URL)
@@ -216,22 +238,22 @@ If the user wants proactive announcements or `aata echo`:
 
 ## Day-2 Reconfiguration & Troubleshooting Cheatsheet
 
-Restart `npx aata-agents start` after configuration changes. Re-run
-`npx aata-agents setup status --json` when unsure which mode/state is active.
+Restart `aata start` after configuration changes. Re-run
+`aata setup status --json` when unsure which mode/state is active.
 
 | Request | Command(s) |
 | --- | --- |
-| Add an agent | `npx aata-agents agents add <driver> --yes --json` |
-| Add a workspace | `npx aata-agents workspaces add <id> --path <directory> --yes --json` |
-| Change the default agent | `npx aata-agents agents default <agentId> --yes --json` |
-| Change the default locale | `npx aata-agents locales default <locale> --yes --json` |
-| Change the invocation name | `npx aata-agents invocation set --locale <locale> "<name>" --yes --json` |
-| Change security mode or PIN | `npx aata-agents security mode --agent <id> --mode <mode> --yes --json`; `npx aata-agents security pin --pin <4-digits> --yes --json` |
-| Add another Alexa user | `npx aata-agents security users add <userId> --yes --json` |
-| Remove an Alexa user | `npx aata-agents security users remove <userId> --yes --json` |
-| List allowed Alexa users | `npx aata-agents security users list --json` |
-| Update endpoint, certificate, or Skill ID | `npx aata-agents skill configure --endpoint-url <url> --ssl-cert <type> --skill-id <id> --yes --json` |
-| List existing development-stage skills | `npx aata-agents skill list --json` |
+| Add an agent | `aata agents add <driver> --yes --json` |
+| Add a workspace | `aata workspaces add <id> --path <directory> --yes --json` |
+| Change the default agent | `aata agents default <agentId> --yes --json` |
+| Change the default locale | `aata locales default <locale> --yes --json` |
+| Change the invocation name | `aata invocation set --locale <locale> "<name>" --yes --json` |
+| Change security mode or PIN | `aata security mode --agent <id> --mode <mode> --yes --json`; `aata security pin --pin <4-digits> --yes --json` |
+| Add another Alexa user | `aata security users add <userId> --yes --json` |
+| Remove an Alexa user | `aata security users remove <userId> --yes --json` |
+| List allowed Alexa users | `aata security users list --json` |
+| Update endpoint, certificate, or Skill ID | `aata skill configure --endpoint-url <url> --ssl-cert <type> --skill-id <id> --yes --json` |
+| List existing development-stage skills | `aata skill list --json` |
 | Check remote skill drift | `npx aata-agents skill status --json` |
 | Enable Echo outbound later | `npx aata-agents echo devices --json`, then `npx aata-agents echo setup --device "<name>" --proactive --yes --json` |
 | Disable Echo outbound | `npx aata-agents echo setup --disable --yes --json` |
