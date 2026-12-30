@@ -60,6 +60,28 @@ export function writeHumanLines(io: CliIo, lines: readonly string[]): void {
   }
 }
 
+export function formatTable(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+): string[] {
+  const widths = headers.map((header, column) =>
+    Math.max(header.length, ...rows.map((row) => (row[column] ?? '').length)),
+  )
+  const render = (cells: readonly string[]): string => {
+    const line = headers
+      .map((_, column) => {
+        const cell = cells[column] ?? ''
+        if (column === headers.length - 1) {
+          return cell
+        }
+        return cell.padEnd(widths[column] ?? 0)
+      })
+      .join('  ')
+    return line.trimEnd()
+  }
+  return [render(headers), ...rows.map(render)]
+}
+
 export function writePlan(io: CliIo, lines: readonly string[]): void {
   for (const line of lines) {
     io.err(line)

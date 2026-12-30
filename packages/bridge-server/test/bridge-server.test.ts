@@ -434,11 +434,16 @@ describe('local admin listener', () => {
       url: '/api/jobs?status=bogus',
     })
     expect(badStatus.statusCode).toBe(400)
-    const badLimit = await harness.servers.localApp.inject({
-      method: 'GET',
-      url: '/api/jobs?limit=zero',
-    })
-    expect(badLimit.statusCode).toBe(400)
+    for (const limit of ['zero', '5abc', '0', '-1', '1.5']) {
+      const badLimit = await harness.servers.localApp.inject({
+        method: 'GET',
+        url: `/api/jobs?limit=${limit}`,
+      })
+      expect(badLimit.statusCode, limit).toBe(400)
+      expect((badLimit.json() as { error: string }).error, limit).toBe(
+        'invalid_limit',
+      )
+    }
   })
 
   it('reports outbound feature flags without secrets', async () => {

@@ -489,6 +489,284 @@ describe('AATA CLI program', () => {
     expect(setupHelp).toContain('--agent')
     const initHelp = commandAt(program, ['setup', 'init']).helpInformation()
     expect(initHelp).toContain('--agent')
+    for (const flag of [
+      '--resume',
+      '--application-id',
+      '--user-id',
+      '--deploy-skill',
+    ]) {
+      expect(initHelp, flag).not.toContain(flag)
+    }
+  })
+
+  it('emits a structured JSON error for Commander parse errors with --json', async () => {
+    const chunks: string[] = []
+    const errors: string[] = []
+    const stdoutSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: unknown) => {
+        errors.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      const code = await main([
+        'node',
+        'aata',
+        '--config',
+        '/tmp/aata-error/config.json',
+        'agents',
+        'list',
+        '--unknown-flag',
+        '--json',
+      ])
+      expect(code).toBe(1)
+      const payload = JSON.parse(chunks.join('')) as {
+        status: string
+        actions: unknown[]
+        changed: boolean
+        configPath: string
+        error: { code: string; message: string }
+      }
+      expect(payload).toMatchObject({
+        status: 'error',
+        actions: [],
+        changed: false,
+        configPath: '/tmp/aata-error/config.json',
+        error: { code: 'INVALID_ARGUMENT' },
+      })
+      expect(payload.error.message).toContain("unknown option '--unknown-flag'")
+      expect(payload.error.message.startsWith('error:')).toBe(false)
+      expect(errors.join('')).toBe('')
+    } finally {
+      process.exitCode = previousExitCode
+      stdoutSpy.mockRestore()
+      stderrSpy.mockRestore()
+    }
+  })
+
+  it('emits clean JSON errors for groups without a subcommand', async () => {
+    for (const args of [['--json'], ['agents', '--json']]) {
+      const chunks: string[] = []
+      const errors: string[] = []
+      const stdoutSpy = vi
+        .spyOn(process.stdout, 'write')
+        .mockImplementation((chunk: unknown) => {
+          chunks.push(String(chunk))
+          return true
+        })
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation((chunk: unknown) => {
+          errors.push(String(chunk))
+          return true
+        })
+      const previousExitCode = process.exitCode
+      try {
+        const code = await main(['node', 'aata', ...args])
+        expect(code, args.join(' ')).toBe(1)
+        const payload = JSON.parse(chunks.join('')) as {
+          status: string
+          error: { code: string; message: string }
+        }
+        expect(payload.status, args.join(' ')).toBe('error')
+        expect(payload.error.code, args.join(' ')).toBe('INVALID_ARGUMENT')
+        expect(payload.error.message, args.join(' ')).not.toContain(
+          'outputHelp',
+        )
+        expect(payload.error.message, args.join(' ')).toMatch(
+          /command|subcommand/i,
+        )
+        expect(errors.join(''), args.join(' ')).toBe('')
+      } finally {
+        process.exitCode = previousExitCode
+        stdoutSpy.mockRestore()
+        stderrSpy.mockRestore()
+      }
+    }
+  })
+
+  it('resolves attached config flags and ignores option-value collisions', async () => {
+    const runJsonError = async (
+      args: readonly string[],
+    ): Promise<{
+      code: number
+      payload: Record<string, unknown>
+      stderr: string
+    }> => {
+      const chunks: string[] = []
+      const errors: string[] = []
+      const stdoutSpy = vi
+        .spyOn(process.stdout, 'write')
+        .mockImplementation((chunk: unknown) => {
+          chunks.push(String(chunk))
+          return true
+        })
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation((chunk: unknown) => {
+          errors.push(String(chunk))
+          return true
+        })
+      const previousExitCode = process.exitCode
+      try {
+        const code = await main(['node', 'aata', ...args])
+        return {
+          code,
+          payload:
+            chunks.length > 0
+              ? (JSON.parse(chunks.join('')) as Record<string, unknown>)
+              : {},
+          stderr: errors.join(''),
+        }
+      } finally {
+        process.exitCode = previousExitCode
+        stdoutSpy.mockRestore()
+        stderrSpy.mockRestore()
+      }
+    }
+
+    const attachedShort = await runJsonError([
+      '-c/tmp/custom.json',
+      'agents',
+      'list',
+      '--unknown-flag',
+      '--json',
+    ])
+    expect(attachedShort.code).toBe(1)
+    expect(attachedShort.payload['configPath']).toBe('/tmp/custom.json')
+
+    const attachedLong = await runJsonError([
+      '--config=/tmp/eq.json',
+      'agents',
+      'list',
+      '--unknown-flag',
+      '--json',
+    ])
+    expect(attachedLong.code).toBe(1)
+    expect(attachedLong.payload['configPath']).toBe('/tmp/eq.json')
+
+    const spacedLong = await runJsonError([
+      '--config',
+      '/tmp/space.json',
+      'agents',
+      'list',
+      '--unknown-flag',
+      '--json',
+    ])
+    expect(spacedLong.code).toBe(1)
+    expect(spacedLong.payload['configPath']).toBe('/tmp/space.json')
+
+    const consumedJson = await runJsonError([
+      '--config',
+      '--json',
+      'agents',
+      'list',
+      '--unknown-flag',
+    ])
+    expect(consumedJson.code).toBe(1)
+    expect(consumedJson.payload).toEqual({})
+    expect(consumedJson.stderr).toContain("unknown option '--unknown-flag'")
+
+    const laterJson = await runJsonError([
+      '--config',
+      '--json',
+      'agents',
+      'list',
+      '--unknown-flag',
+      '--json',
+    ])
+    expect(laterJson.code).toBe(1)
+    expect(laterJson.payload['status']).toBe('error')
+    expect(String(laterJson.payload['configPath'])).not.toContain('--json')
+  })
+
+  it('keeps exit code 0 for --help and --version with --json', async () => {
+    const chunks: string[] = []
+    const stdoutSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk))
+        return true
+      })
+    const previousExitCode = process.exitCode
+    try {
+      expect(await main(['node', 'aata', '--version', '--json'])).toBe(0)
+      expect(chunks.join('')).toContain(CLI_VERSION)
+      chunks.length = 0
+      expect(
+        await main(['node', 'aata', 'agents', 'list', '--help', '--json']),
+      ).toBe(0)
+      expect(chunks.join('')).toContain('Usage: aata agents list')
+    } finally {
+      process.exitCode = previousExitCode
+      stdoutSpy.mockRestore()
+    }
+  })
+
+  it('fails fast on invalid start port flags before loading config', async () => {
+    const cases: Array<{ args: string[]; expected: string }> = [
+      {
+        args: ['start', '--port', '52688abc'],
+        expected:
+          'Invalid --port value "52688abc". Expected an integer between 1 and 65535.',
+      },
+      {
+        args: ['start', '--port', '-5'],
+        expected:
+          'Invalid --port value "-5". Expected an integer between 1 and 65535.',
+      },
+      {
+        args: ['start', '--port', '70000'],
+        expected:
+          'Invalid --port value "70000". Expected an integer between 1 and 65535.',
+      },
+      {
+        args: ['start', '--local-port', 'abc'],
+        expected:
+          'Invalid --local-port value "abc". Expected an integer between 1 and 65535.',
+      },
+    ]
+    const stdoutSpy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation(() => true)
+    const previousExitCode = process.exitCode
+    try {
+      for (const entry of cases) {
+        const errors: string[] = []
+        const stderrSpy = vi
+          .spyOn(process.stderr, 'write')
+          .mockImplementation((chunk: unknown) => {
+            errors.push(String(chunk))
+            return true
+          })
+        try {
+          const code = await main([
+            'node',
+            'aata',
+            ...entry.args,
+            '--config',
+            '/tmp/aata-missing-start-config.json',
+          ])
+          expect(code, entry.expected).toBe(1)
+          expect(errors.join(''), entry.expected).toContain(entry.expected)
+          expect(errors.join(''), entry.expected).not.toContain(
+            'Cannot load config',
+          )
+        } finally {
+          stderrSpy.mockRestore()
+        }
+      }
+    } finally {
+      process.exitCode = previousExitCode
+      stdoutSpy.mockRestore()
+    }
   })
 
   it('parses --json before and after subcommands', async () => {

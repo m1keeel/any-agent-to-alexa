@@ -136,7 +136,7 @@ export async function runSetupInit(
       applyPin(draft, options.pin)
     }
     applyInvocationFlags(draft, options.invocation)
-    applyEndpointFlag(draft, options.endpointUrl)
+    const endpointNotice = applyEndpointFlag(draft, options.endpointUrl)
     applySslCertFlag(draft, options.sslCert)
 
     ensureDefaultAgent(draft)
@@ -174,6 +174,7 @@ export async function runSetupInit(
     const planLines = [
       `Initialize setup draft at ${context.paths.setupStatePath}.`,
       'Local skill package will be generated from the selected locales and invocation names.',
+      ...(endpointNotice !== undefined ? [endpointNotice] : []),
       ...plan.actions.map((action) => `- ${describeAction(action)}`),
     ]
     const needsConfirmation = context.options.yes !== true
@@ -270,7 +271,10 @@ export async function runSetupInit(
       },
       {
         json: context.options.json === true,
-        humanLines: ['Setup draft initialized.'],
+        humanLines: [
+          'Setup draft initialized.',
+          ...(endpointNotice !== undefined ? [endpointNotice] : []),
+        ],
         nonInteractive: !context.interactive,
       },
     )

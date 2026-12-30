@@ -175,6 +175,101 @@ describe('aata setup status', () => {
     expect(payload.data.summary).toBeNull()
   })
 
+  it('prints Runtime and Tunnel lines in human output', async () => {
+    const dir = tempDir()
+    const capture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(join(dir, 'config.json'), capture.io, {
+          json: false,
+          detectTunnel: async () => ({
+            kind: 'none',
+            suggestedSslCertificateType: 'Wildcard',
+            cloudflareFallbackCommand:
+              'cloudflared tunnel --url http://127.0.0.1:3456',
+            tailscaleFallbackCommand: 'tailscale funnel 3456',
+            tailscaleInstalled: true,
+            tailscaleState: 'Stopped',
+          }),
+        }),
+      ),
+    ).toBe(0)
+    const text = capture.out.join('\n')
+    expect(text).toContain(`Runtime: Node.js ${process.versions.node}`)
+    expect(text).toContain('node:sqlite')
+    expect(text).toContain('Tunnel: none (tailscale: Stopped)')
+  })
+
+  it('reports Bun standalone runtime and an active Tailscale tunnel', async () => {
+    const dir = tempDir()
+    const inspectRuntime = async () => ({
+      ok: true,
+      runtime: 'bun' as const,
+      nodeVersion: '22.13.0',
+      bunVersion: '1.5.0',
+      standalone: true,
+      hasSqlite: true,
+      detail: 'Bun 1.5.0 (standalone binary) with node:sqlite',
+    })
+    const detectTunnel = async () => ({
+      ...tunnelSuggestion,
+      funnelActive: true,
+    })
+    const capture = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(join(dir, 'config.json'), capture.io, {
+          inspectRuntime,
+          detectTunnel,
+        }),
+      ),
+    ).toBe(0)
+    const payload = parseJson(capture.out) as {
+      data: {
+        runtime: {
+          ok: boolean
+          runtime: string
+          nodeVersion: string
+          bunVersion?: string
+          standalone: boolean
+          hasSqlite: boolean
+        }
+        tunnel: TunnelSuggestion
+      }
+    }
+    expect(payload.data.runtime).toEqual({
+      ok: true,
+      runtime: 'bun',
+      nodeVersion: '22.13.0',
+      bunVersion: '1.5.0',
+      standalone: true,
+      hasSqlite: true,
+    })
+    expect(payload.data.tunnel).toMatchObject({
+      kind: 'tailscale',
+      funnelActive: true,
+      suggestedEndpointUrl: 'https://host.ts.net/alexa',
+    })
+
+    const human = captureIo()
+    expect(
+      await runSetupStatus(
+        statusOptions(join(dir, 'config.json'), human.io, {
+          json: false,
+          inspectRuntime,
+          detectTunnel,
+        }),
+      ),
+    ).toBe(0)
+    const text = human.out.join('\n')
+    expect(text).toContain(
+      'Runtime: Bun 1.5.0 AOT standalone binary with node:sqlite',
+    )
+    expect(text).toContain(
+      'Tunnel: tailscale (https://host.ts.net/alexa, funnel active)',
+    )
+  })
+
   it('reports local_ready, console_ready, and ready summaries', async () => {
     const readyDir = tempDir()
     const readyConfig = writeCliConfig(readyDir, { serverPort: 4567 })
@@ -536,6 +631,51 @@ describe('aata setup status', () => {
 })
 
 describe('aata setup init', () => {
+  it('normalizes a trailing-slash endpoint URL and prints a notice', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        endpointUrl: 'https://example.com/alexa/',
+        yes: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(capture.out.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    const state = loadSetupState(join(dir, 'setup.json'))
+    expect(state?.draft).toMatchObject({
+      alexa: { endpointUrl: 'https://example.com/alexa' },
+    })
+  })
+
+  it('rejects loopback endpoint URLs with ENDPOINT_INVALID', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const capture = captureIo()
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        endpointUrl: 'https://localhost/alexa',
+        yes: true,
+        json: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: { code: 'ENDPOINT_INVALID' },
+    })
+  })
+
   it('requires explicit agent and locale scope', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

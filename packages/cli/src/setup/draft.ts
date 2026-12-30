@@ -9,6 +9,7 @@ import {
   defaultInvocationName,
   expandHome,
   hashPin,
+  normalizeAlexaEndpointUrl,
   normalizeInvocationName,
   type SecurityMode,
   type SupportedLocale,
@@ -23,6 +24,7 @@ import { agentTemplateFor, isAgentKind } from '../catalog/agents.js'
 import { isSupportedLocale } from '../catalog/locales.js'
 import {
   PLACEHOLDER_ENDPOINT_MESSAGE,
+  endpointNormalizationNotice,
   resolveSslCertificateType,
 } from './skill.js'
 import { cloneRecord, type JsonRecord } from './planner.js'
@@ -375,23 +377,25 @@ export function applyInvocationFlags(
 export function applyEndpointFlag(
   draft: JsonRecord,
   endpointUrl: string | undefined,
-): void {
+): string | undefined {
   if (endpointUrl === undefined) {
-    return
+    return undefined
   }
   if (isPlaceholderEndpointUrl(endpointUrl)) {
     throw new ConfigError('ENDPOINT_INVALID', PLACEHOLDER_ENDPOINT_MESSAGE)
   }
-  const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
+  const result = AlexaEndpointUrlSchema.safeParse(endpointUrl.trim())
   if (!result.success) {
     throw new ConfigError(
       'ENDPOINT_INVALID',
       result.error.issues[0]?.message ?? 'Invalid endpointUrl.',
     )
   }
+  const normalized = normalizeAlexaEndpointUrl(result.data)
   const alexa = record(draft['alexa'])
-  alexa['endpointUrl'] = result.data
+  alexa['endpointUrl'] = normalized
   draft['alexa'] = alexa
+  return endpointNormalizationNotice(endpointUrl, normalized)
 }
 
 export function applySslCertFlag(

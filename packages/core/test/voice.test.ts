@@ -4,6 +4,7 @@ import {
   DEFAULT_FALLBACK_LOCALE,
   VoiceFormatter,
   VoiceLocaleCatalogSchema,
+  dialogMessage,
   dialogStrings,
   formatterText,
   getRegisteredLocales,
@@ -497,8 +498,53 @@ describe('backward-compatible voice helpers', () => {
       'He generado un bloque de código. Consúltalo en el historial de tareas.',
     )
     expect(dialogStrings('es-ES').switchEmptyReprompt).toBe(
-      'Por ejemplo: cambia a Claude, o usa el proyecto backend.',
+      'Por ejemplo: cambia a {agent}, o usa el proyecto backend.',
     )
+  })
+
+  it('interpolates the agent without hardcoding Claude in runtime voice templates', () => {
+    for (const locale of ['en', 'es']) {
+      const catalog = resolveVoiceCatalog(locale)
+      expect(catalog.messages.agentNotSpecified).not.toContain('Claude')
+      expect(catalog.messages.agentNotSpecified).toContain('{agent}')
+      for (const key of [
+        'welcome',
+        'welcomeReprompt',
+        'askEmptyReprompt',
+        'switchEmptyReprompt',
+        'help',
+        'helpReprompt',
+        'fallback',
+        'fallbackReprompt',
+      ] as const) {
+        expect(catalog.dialog[key], `${locale}.${key}`).not.toContain('Claude')
+        expect(catalog.dialog[key], `${locale}.${key}`).toContain('{agent}')
+      }
+    }
+
+    const enFallback = message('en-US', 'genericAgent')
+    const esFallback = message('es-ES', 'genericAgent')
+    expect(enFallback).toBe('your agent')
+    expect(esFallback).toBe('tu agente')
+    expect(message('en-US', 'agentNotSpecified', { agent: enFallback })).toBe(
+      'Tell me which agent to use, for example: tell your agent to check the tests.',
+    )
+    const esAgentNotSpecified = message('es-ES', 'agentNotSpecified', {
+      agent: esFallback,
+    })
+    expect(esAgentNotSpecified).toBe(
+      'Dime qué agente usar, por ejemplo: dile a tu agente que revise los tests.',
+    )
+    expect(esAgentNotSpecified).not.toContain('a el')
+    expect(
+      dialogMessage('es-ES', 'switchEmptyReprompt', { agent: esFallback }),
+    ).toBe('Por ejemplo: cambia a tu agente, o usa el proyecto backend.')
+    expect(dialogMessage('en-US', 'welcome', { agent: 'Codex CLI' })).toContain(
+      'tell Codex CLI to check the tests',
+    )
+    expect(
+      dialogMessage('en-US', 'switchEmptyReprompt', { agent: 'Codex CLI' }),
+    ).toBe('For example: switch to Codex CLI, or use the backend project.')
   })
 
   it.each([

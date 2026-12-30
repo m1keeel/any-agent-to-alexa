@@ -240,8 +240,13 @@ function setupResult(
     error?: { code: string; message: string }
     skillPackagePath?: string
     backupPaths?: string[]
+    notices?: readonly string[]
   },
 ): number {
+  const notices = context.options.json === true ? [] : (options.notices ?? [])
+  for (const notice of notices) {
+    context.io.err(notice)
+  }
   const result: CommandResult = {
     status,
     actions,
@@ -260,8 +265,12 @@ function setupResult(
   }
   return emitResult(context.io, result, {
     json: context.options.json === true,
-    humanLines:
-      status === 'cancelled' ? ['Setup cancelled. No changes were made.'] : [],
+    humanLines: [
+      ...(status === 'cancelled'
+        ? ['Setup cancelled. No changes were made.']
+        : []),
+      ...notices,
+    ],
     nonInteractive: !context.interactive,
   })
 }
@@ -296,6 +305,7 @@ async function finalizeSetup(
     amazonMode?: 'manual' | 'deploy'
     deployResult?: DeploySkillResult
     extraNextSteps?: string[]
+    notices?: readonly string[]
   },
 ): Promise<number> {
   ensureExplicitLocales(draft)
@@ -420,6 +430,7 @@ async function finalizeSetup(
     skillPackagePath: context.paths.skillPackagePath,
     backupPaths: applied.backupPaths,
     nextSteps: [...instructions, ...doctorLines],
+    ...(options.notices !== undefined ? { notices: options.notices } : {}),
   })
 }
 
@@ -434,6 +445,7 @@ async function persistSetupState(
     stage?: SetupStage
     directoriesToCreate?: string[]
     amazonMode?: 'manual' | 'deploy' | 'optional'
+    notices?: readonly string[]
     afterPersisted?: (input: {
       draft: JsonRecord
       applicationId?: string
@@ -533,6 +545,7 @@ async function persistSetupState(
     skillPackagePath: context.paths.skillPackagePath,
     backupPaths: applied.backupPaths,
     nextSteps: instructions,
+    ...(options.notices !== undefined ? { notices: options.notices } : {}),
   })
 }
 
@@ -630,6 +643,7 @@ async function runNonInteractiveDeploySetup(
   existingState: SetupState | null,
   options: SetupCommandOptions,
   directoriesToCreate: readonly string[],
+  notices: readonly string[] = [],
 ): Promise<number> {
   const ui = skillUiFor(
     context.prompt,
@@ -709,6 +723,7 @@ async function runNonInteractiveDeploySetup(
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: 'deploy',
         deployResult: result,
+        notices,
       },
     )
   }
@@ -768,6 +783,7 @@ async function runNonInteractiveDeploySetup(
       `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
       `2. Run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
     ],
+    notices,
   })
 }
 
@@ -779,6 +795,7 @@ async function maybeDeployBeforeFinalize(
   existingState: SetupState | null,
   options: SetupCommandOptions,
   directoriesToCreate: readonly string[],
+  notices: readonly string[] = [],
 ): Promise<number> {
   const deployRequested = options.deploySkill === true
   const canPrompt =
@@ -796,6 +813,7 @@ async function maybeDeployBeforeFinalize(
         requireConfirmation: true,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: deployRequested ? 'deploy' : 'manual',
+        notices,
       },
     )
   }
@@ -810,6 +828,7 @@ async function maybeDeployBeforeFinalize(
         requireConfirmation: true,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: deployRequested ? 'deploy' : 'manual',
+        notices,
       },
     )
   }
@@ -824,6 +843,7 @@ async function maybeDeployBeforeFinalize(
         {
           requireConfirmation: true,
           directoriesToCreate: [...directoriesToCreate],
+          notices,
         },
       )
     }
@@ -843,6 +863,7 @@ async function maybeDeployBeforeFinalize(
           requireConfirmation: true,
           directoriesToCreate: [...directoriesToCreate],
           amazonMode: 'manual',
+          notices,
         },
       )
     }
@@ -859,6 +880,7 @@ async function maybeDeployBeforeFinalize(
         requireConfirmation: true,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: deployRequested ? 'deploy' : 'manual',
+        notices,
       },
     )
   }
@@ -929,6 +951,7 @@ async function maybeDeployBeforeFinalize(
         requireConfirmation: false,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: 'manual',
+        notices,
         extraNextSteps: [
           `Warning: automatic skill deployment did not finish: ${preflight.message}`,
           '',
@@ -958,6 +981,7 @@ async function maybeDeployBeforeFinalize(
         requireConfirmation: false,
         directoriesToCreate: [...directoriesToCreate],
         amazonMode: 'manual',
+        notices,
         extraNextSteps: [
           `Warning: automatic skill deployment did not finish: ${(error as Error).message}`,
           '',
@@ -979,6 +1003,7 @@ async function maybeDeployBeforeFinalize(
       directoriesToCreate: [...directoriesToCreate],
       amazonMode: 'deploy',
       deployResult: result,
+      notices,
     },
   )
 }
@@ -1096,7 +1121,8 @@ export async function runSetup(
       applyPin(draft, options.pin)
     }
     applyInvocationFlags(draft, options.invocation)
-    applyEndpointFlag(draft, options.endpointUrl)
+    const endpointNotice = applyEndpointFlag(draft, options.endpointUrl)
+    const endpointNotices = endpointNotice !== undefined ? [endpointNotice] : []
     applySslCertFlag(draft, options.sslCert)
 
     let identity = applyIdentityFlags(
@@ -1209,6 +1235,7 @@ export async function runSetup(
         existingState,
         options,
         directoriesToCreateForPlan,
+        endpointNotices,
       )
     }
 
@@ -1221,6 +1248,7 @@ export async function runSetup(
         existingState,
         options,
         directoriesToCreateForPlan,
+        endpointNotices,
       )
     }
     return await persistSetupState(
@@ -1232,6 +1260,7 @@ export async function runSetup(
       {
         requireConfirmation: true,
         directoriesToCreate: directoriesToCreateForPlan,
+        notices: endpointNotices,
         amazonMode:
           options.deploySkill === true
             ? 'deploy'
@@ -1299,6 +1328,7 @@ export async function runSetup(
                   requireConfirmation: false,
                   amazonMode: 'deploy',
                   deployResult: outcome.result,
+                  notices: endpointNotices,
                 },
               )
             }
@@ -1320,6 +1350,7 @@ export async function runSetup(
                   `1. Expose the bridge: tailscale funnel ${String(port)} (or cloudflared tunnel --url http://127.0.0.1:${String(port)}).`,
                   `2. Run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
                 ],
+                notices: endpointNotices,
               },
             )
           }
@@ -1366,6 +1397,7 @@ export async function runSetup(
               ...fallbackNote,
               `When you finish the Alexa Developer Console steps, run: ${formatAataCommand('setup --resume', context.paths.configPath)}`,
             ],
+            notices: endpointNotices,
           })
         },
       },
@@ -1443,14 +1475,19 @@ async function runSetupResume(
     .map((id) => id.trim())
     .filter(Boolean)
   const userIds = [...new Set([...state.allowedUserIds, ...explicitUserIds])]
+  const endpointNotices: string[] = []
   if (options.endpointUrl !== undefined) {
-    applyEndpointFlag(draft, options.endpointUrl)
+    const endpointNotice = applyEndpointFlag(draft, options.endpointUrl)
+    if (endpointNotice !== undefined) {
+      endpointNotices.push(endpointNotice)
+    }
   }
 
   if (userIds.length > 0) {
     return await finalizeSetup(context, draft, applicationId, userIds, state, {
       requireConfirmation: false,
       amazonMode,
+      notices: endpointNotices,
     })
   }
 
@@ -1508,6 +1545,9 @@ async function runSetupResume(
     throw new ConfigError(endpoint.code, endpoint.message)
   }
   applyEndpointFlag(draft, endpoint.endpointUrl)
+  if (endpoint.endpointNotice !== undefined) {
+    endpointNotices.push(endpoint.endpointNotice)
+  }
 
   await saveSetupStateOnly(
     context,
@@ -1578,5 +1618,6 @@ async function runSetupResume(
   return await finalizeSetup(context, draft, applicationId, confirmed, state, {
     requireConfirmation: false,
     amazonMode,
+    notices: endpointNotices,
   })
 }

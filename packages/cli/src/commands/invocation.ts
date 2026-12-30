@@ -14,6 +14,7 @@ import {
 import { isSupportedLocale, localeLabel } from '../catalog/locales.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { manualAlexaUpdateReminder } from '../setup/next-steps.js'
+import { formatTable } from '../ui/output.js'
 import {
   createCommandContext,
   emitResult,
@@ -97,10 +98,10 @@ export async function runInvocationShow(
       source: override !== undefined ? 'override' : 'default',
     }
   })
-  const human = [
-    'LOCALE\tINVOCATION\tSOURCE',
-    ...rows.map((row) => `${row.locale}\t${row.invocationName}\t${row.source}`),
-  ]
+  const human = formatTable(
+    ['LOCALE', 'INVOCATION', 'SOURCE'],
+    rows.map((row) => [row.locale, row.invocationName, row.source]),
+  )
   return emitResult(
     context.io,
     {

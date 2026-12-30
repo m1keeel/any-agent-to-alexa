@@ -994,6 +994,77 @@ describe('aata skill deploy', () => {
       error: { code: 'ENDPOINT_REQUIRED' },
     })
     expect(askCalls(env)).toEqual([])
+
+    const loopbackCapture = captureIo()
+    const loopbackCode = await runSkillDeploy({
+      configPath,
+      dryRun: true,
+      endpointUrl: 'https://localhost/alexa',
+      json: true,
+      io: loopbackCapture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(loopbackCode).toBe(1)
+    expect(parseJson(loopbackCapture.out)).toMatchObject({
+      error: { code: 'ENDPOINT_INVALID' },
+    })
+  })
+
+  it('rejects a loopback endpoint before ask-cli in non-dry-run mode', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      endpointUrl: 'https://localhost/alexa',
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    expect(parseJson(capture.out)).toMatchObject({
+      error: {
+        code: 'ENDPOINT_INVALID',
+        message:
+          'endpointUrl must be a publicly reachable HTTPS host, not a loopback address',
+      },
+    })
+    expect(askCalls(env)).toEqual([])
+  })
+
+  it('normalizes a trailing-slash endpoint in --dry-run human output', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir)
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.fake',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillDeploy({
+      configPath,
+      dryRun: true,
+      endpointUrl: 'https://voice.example.test/alexa/',
+      json: false,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://voice.example.test/alexa',
+    )
+    expect(capture.err.join('\n')).toContain(
+      'Endpoint: https://voice.example.test/alexa',
+    )
+    expect(askCalls(env)).toEqual([])
   })
 
   it('supports interactive plan confirmation and human output', async () => {
@@ -1448,6 +1519,67 @@ describe('aata skill status', () => {
       data: { inSync: true, enabledForTesting: true, failed: false },
     })
   })
+
+  it('maps a remote 404 to an actionable SKILL_NOT_FOUND error', async () => {
+    const dir = testDir()
+    const env = fakeAskEnv(dir, { scenario: 'status-404' })
+    const configPath = writeCliConfig(dir, {
+      applicationId: 'amzn1.ask.skill.missing',
+      endpointUrl: 'https://voice.example.test/alexa',
+      publishing: publishingFor(),
+    })
+    const capture = captureIo()
+    const code = await runSkillStatus({
+      configPath,
+      json: true,
+      io: capture.io,
+      interactive: false,
+      skillEnv: env,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      status: string
+      error: { code: string; message: string }
+    }
+    expect(payload.status).toBe('error')
+    expect(payload.error.code).toBe('SKILL_NOT_FOUND')
+    expect(payload.error.message).toBe(
+      'Alexa skill "amzn1.ask.skill.missing" was not found on your Amazon developer account (profile "default"). Run "aata skill list" to see available skills or "aata skill deploy" to create it.',
+    )
+  })
+
+  it.each([
+    'ASK_AUTH_REQUIRED',
+    'ASK_NOT_INSTALLED',
+    'AMAZON_TOS_REQUIRED',
+  ] as const)(
+    'does not map %s to SKILL_NOT_FOUND when the message mentions 404',
+    async (code) => {
+      const dir = testDir()
+      const configPath = writeCliConfig(dir, {
+        applicationId: 'amzn1.ask.skill.fake',
+        endpointUrl: 'https://voice.example.test/alexa',
+      })
+      const capture = captureIo()
+      const exitCode = await runSkillStatus({
+        configPath,
+        json: true,
+        io: capture.io,
+        interactive: false,
+        skillPublisherFactory: () =>
+          fakePublisher({
+            getSkillStatus: async () => {
+              throw new SkillPublisherError(code, '404 Not Found')
+            },
+          }),
+      })
+      expect(exitCode).toBe(1)
+      expect(parseJson(capture.out)).toMatchObject({
+        status: 'error',
+        error: { code },
+      })
+    },
+  )
 
   it('reports manifest-only status with confirmed remote models as built', async () => {
     const dir = testDir()
@@ -2008,6 +2140,38 @@ describe('endpoint validation', () => {
       ok: true,
       endpointUrl: 'https://voice.example.test/alexa',
     })
+  })
+
+  it('returns ENDPOINT_INVALID for loopback endpoints entered interactively', async () => {
+    for (const endpoint of [
+      'https://localhost/alexa',
+      'https://127.0.0.2/alexa',
+      'https://[::1]/alexa',
+    ]) {
+      let validationError: string | Error | undefined
+      const prompt = scriptedPrompt({
+        text: (options) => {
+          validationError = options.validate?.(endpoint)
+          return endpoint
+        },
+      })
+      const result = await ensureEndpointUrl({
+        publicPort: 3456,
+        prompt,
+        interactive: true,
+        yes: false,
+        detectTunnel: noTunnel,
+      })
+      expect(validationError, endpoint).toBe(
+        'endpointUrl must be a publicly reachable HTTPS host, not a loopback address',
+      )
+      expect(result, endpoint).toEqual({
+        ok: false,
+        code: 'ENDPOINT_INVALID',
+        message:
+          'endpointUrl must be a publicly reachable HTTPS host, not a loopback address',
+      })
+    }
   })
 
   it('rejects a placeholder returned by the prompt adapter', async () => {

@@ -16,6 +16,7 @@ export interface StartOptions {
   port?: number
   localPort?: number
   log?: (line: string) => void
+  errorLog?: (line: string) => void
   /** Disable SIGINT/SIGTERM registration (tests/embedding). */
   manageSignals?: boolean
   logger?: boolean
@@ -24,6 +25,17 @@ export interface StartOptions {
     runtime: BridgeRuntime
     servers: BridgeServers
   }) => void | Promise<void>
+}
+
+export function isValidPortNumber(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 65535
+}
+
+export function formatInvalidPortMessage(
+  flag: '--port' | '--local-port',
+  raw: string,
+): string {
+  return `Invalid ${flag} value "${raw}". Expected an integer between 1 and 65535.`
 }
 
 function applyOverrides(
@@ -49,6 +61,20 @@ function applyOverrides(
 
 export async function runStart(options: StartOptions = {}): Promise<number> {
   const log = options.log ?? ((line: string) => console.log(line))
+  const errorLog =
+    options.errorLog ??
+    (options.log !== undefined
+      ? options.log
+      : (line: string) => console.error(line))
+  for (const [flag, value] of [
+    ['--port', options.port],
+    ['--local-port', options.localPort],
+  ] as const) {
+    if (value !== undefined && !isValidPortNumber(value)) {
+      errorLog(formatInvalidPortMessage(flag, String(value)))
+      return 1
+    }
+  }
 
   let config: BridgeConfig
   try {
@@ -59,7 +85,7 @@ export async function runStart(options: StartOptions = {}): Promise<number> {
       options,
     )
   } catch (error) {
-    log(`Cannot load config: ${(error as Error).message}`)
+    errorLog(`Cannot load config: ${(error as Error).message}`)
     return 1
   }
 
@@ -113,7 +139,7 @@ export async function runStart(options: StartOptions = {}): Promise<number> {
     await options.onStarted?.({ runtime, servers })
     return 0
   } catch (error) {
-    log(`Failed to start bridge: ${(error as Error).message}`)
+    errorLog(`Failed to start bridge: ${(error as Error).message}`)
     store?.close()
     return 1
   }

@@ -136,7 +136,9 @@ function errorSpeech(locale: string, code: string): string {
     case 'AMBIGUOUS_MATCH':
       return message(locale, 'ambiguous')
     case 'AGENT_NOT_SPECIFIED':
-      return message(locale, 'agentNotSpecified')
+      return message(locale, 'agentNotSpecified', {
+        agent: message(locale, 'genericAgent'),
+      })
     case 'DRIVER_NOT_FOUND':
       return message(locale, 'driverNotFound')
     case 'DRIVER_START_FAILED':
@@ -1287,7 +1289,14 @@ export class JobManager implements BridgeGateway {
   }
 
   /** Preserves `lastJobId` so `ResultIntent` survives a re-opened skill. */
-  async startConversation(userId: string): Promise<ConversationResetResult> {
+  async startConversation(
+    userId: string,
+    deviceId?: string,
+  ): Promise<ConversationResetResult> {
+    const trimmedDeviceId = deviceId?.trim()
+    if (trimmedDeviceId !== undefined && trimmedDeviceId !== '') {
+      this.store.upsertUserContext(userId, { lastDeviceId: trimmedDeviceId })
+    }
     if (!this.config.sessions.resetOnLaunch) {
       return { sessionsCleared: 0, lastJobCleared: false }
     }

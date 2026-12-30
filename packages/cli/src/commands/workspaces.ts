@@ -15,6 +15,7 @@ import {
   type EditableState,
 } from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
+import { formatTable } from '../ui/output.js'
 import {
   createCommandContext,
   emitResult,
@@ -183,15 +184,17 @@ export async function runWorkspacesList(
       securityModeOverrides: workspace.securityModeOverrides,
     }),
   )
-  const human = [
-    'ID\tPATH\tDISPLAY NAME\tALIASES\tDEFAULT AGENT\tDEFAULT',
-    ...rows.map(
-      (row) =>
-        `${row.id}\t${row.path}\t${row.displayName}\t${row.aliases.join(', ')}\t${
-          row.defaultAgentId ?? '-'
-        }\t${String(row.default)}`,
-    ),
-  ]
+  const human = formatTable(
+    ['ID', 'PATH', 'DISPLAY NAME', 'ALIASES', 'DEFAULT AGENT', 'DEFAULT'],
+    rows.map((row) => [
+      row.id,
+      row.path,
+      row.displayName,
+      row.aliases.join(', '),
+      row.defaultAgentId ?? '-',
+      String(row.default),
+    ]),
+  )
   return emitResult(
     context.io,
     {
@@ -222,7 +225,8 @@ export async function runWorkspacesAdd(
     })
   }
   try {
-    let id = workspaceId ?? options.id
+    const explicitId = workspaceId ?? options.id
+    let id = explicitId
     let path = options.path
     let displayName = options.displayName
     let aliases = options.alias
@@ -367,6 +371,13 @@ export async function runWorkspacesAdd(
       )
     }
     id = slugifyId(id ?? basename(path))
+    if (
+      explicitId !== undefined &&
+      context.options.json !== true &&
+      slugifyId(explicitId) !== explicitId
+    ) {
+      context.io.err(`Normalized ID "${explicitId}" to "${id}".`)
+    }
     if (id in loaded.config.workspaces) {
       throw new ConfigError(
         'WORKSPACE_ID_EXISTS',

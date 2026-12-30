@@ -240,32 +240,177 @@ export const InvocationNamesSchema = z
   )
   .prefault({})
 
-export const AlexaEndpointUrlSchema = z.url().superRefine((value, ctx) => {
+function parseIpv4Octets(value: string): number[] | undefined {
+  const parts = value.split('.')
+  if (parts.length !== 4) {
+    return undefined
+  }
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return undefined
+    }
+    const octet = Number.parseInt(part, 10)
+    if (octet < 0 || octet > 255) {
+      return undefined
+    }
+    octets.push(octet)
+  }
+  return octets
+}
+
+function parseIpv6Groups(value: string): number[] | undefined {
+  let address = value.toLowerCase().split('%')[0] ?? value.toLowerCase()
+  const lastColon = address.lastIndexOf(':')
+  if (lastColon !== -1) {
+    const tail = address.slice(lastColon + 1)
+    if (tail.includes('.')) {
+      const octets = parseIpv4Octets(tail)
+      if (octets === undefined) {
+        return undefined
+      }
+      const high = ((octets[0] ?? 0) << 8) | (octets[1] ?? 0)
+      const low = ((octets[2] ?? 0) << 8) | (octets[3] ?? 0)
+      address = `${address.slice(0, lastColon + 1)}${high.toString(16)}:${low.toString(16)}`
+    }
+  }
+  const doubleColon = address.indexOf('::')
+  if (doubleColon !== -1 && address.indexOf('::', doubleColon + 1) !== -1) {
+    return undefined
+  }
+  const expand = (segment: string): number[] | undefined => {
+    if (segment === '') {
+      return []
+    }
+    const groups: number[] = []
+    for (const part of segment.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) {
+        return undefined
+      }
+      groups.push(Number.parseInt(part, 16))
+    }
+    return groups
+  }
+  if (doubleColon === -1) {
+    const groups = expand(address)
+    return groups !== undefined && groups.length === 8 ? groups : undefined
+  }
+  const left = expand(address.slice(0, doubleColon))
+  const right = expand(address.slice(doubleColon + 2))
+  if (left === undefined || right === undefined) {
+    return undefined
+  }
+  const missing = 8 - left.length - right.length
+  if (missing < 1) {
+    return undefined
+  }
+  return [...left, ...new Array<number>(missing).fill(0), ...right]
+}
+
+function isLoopbackEndpointHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/\.$/, '')
+  const unbracketed =
+    normalized.startsWith('[') && normalized.endsWith(']')
+      ? normalized.slice(1, -1)
+      : normalized
+  if (unbracketed === 'localhost' || unbracketed.endsWith('.localhost')) {
+    return true
+  }
+  const octets = parseIpv4Octets(unbracketed)
+  if (octets !== undefined) {
+    const [first, second, third, fourth] = octets
+    return (
+      first === 127 ||
+      (first === 0 && second === 0 && third === 0 && fourth === 0)
+    )
+  }
+  if (!unbracketed.includes(':')) {
+    return false
+  }
+  const groups = parseIpv6Groups(unbracketed)
+  if (groups === undefined) {
+    return false
+  }
+  if (groups.every((group) => group === 0)) {
+    return true
+  }
+  const loopback =
+    groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1
+  if (loopback) {
+    return true
+  }
+  const ipv4Mapped =
+    groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff
+  if (ipv4Mapped) {
+    const first = (groups[6] ?? 0) >> 8
+    const last32 = (((groups[6] ?? 0) << 16) | (groups[7] ?? 0)) >>> 0
+    if (first === 127 || last32 === 0) {
+      return true
+    }
+  }
+  const ipv4Compatible = groups.slice(0, 6).every((group) => group === 0)
+  if (ipv4Compatible) {
+    const first = (groups[6] ?? 0) >> 8
+    if (first === 127) {
+      return true
+    }
+  }
+  return false
+}
+
+export function normalizeAlexaEndpointUrl(value: string): string {
+  const trimmed = value.trim()
   let url: URL
   try {
-    url = new URL(value)
+    url = new URL(trimmed)
   } catch {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'endpointUrl must be a valid HTTPS URL ending in /alexa',
-    })
-    return
+    return trimmed
   }
-  if (
-    url.protocol !== 'https:' ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.pathname.replace(/\/$/, '') !== '/alexa'
-  ) {
-    ctx.addIssue({
-      code: 'custom',
-      message:
-        'endpointUrl must be an HTTPS URL ending in /alexa, without credentials, query, or fragment',
-    })
+  if (url.pathname === '/alexa/') {
+    url.pathname = '/alexa'
+    return url.toString()
   }
-})
+  return trimmed
+}
+
+export const AlexaEndpointUrlSchema = z
+  .string()
+  .superRefine((value, ctx) => {
+    let url: URL
+    try {
+      url = new URL(value)
+    } catch {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'endpointUrl must be an HTTPS URL ending in /alexa, without credentials, query, or fragment',
+      })
+      return
+    }
+    if (isLoopbackEndpointHost(url.hostname)) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'endpointUrl must be a publicly reachable HTTPS host, not a loopback address',
+      })
+      return
+    }
+    if (
+      url.protocol !== 'https:' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      url.search !== '' ||
+      url.hash !== '' ||
+      (url.pathname !== '/alexa' && url.pathname !== '/alexa/')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'endpointUrl must be an HTTPS URL ending in /alexa, without credentials, query, or fragment',
+      })
+    }
+  })
+  .transform((value) => normalizeAlexaEndpointUrl(value))
 
 export function defaultInvocationName(locale: SupportedLocale): string {
   return DEFAULT_INVOCATION_NAMES[locale]

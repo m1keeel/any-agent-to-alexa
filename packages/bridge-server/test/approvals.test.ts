@@ -169,14 +169,16 @@ describe('GET /api/approvals', () => {
     expect(badLimit.statusCode).toBe(400)
     expect((badLimit.json() as { error: string }).error).toBe('invalid_limit')
 
-    const partialLimit = await harness.servers.localApp.inject({
-      method: 'GET',
-      url: '/api/approvals?limit=10abc',
-    })
-    expect(partialLimit.statusCode).toBe(400)
-    expect((partialLimit.json() as { error: string }).error).toBe(
-      'invalid_limit',
-    )
+    for (const limit of ['10abc', '0', '-1', '1.5']) {
+      const badNumericLimit = await harness.servers.localApp.inject({
+        method: 'GET',
+        url: `/api/approvals?limit=${limit}`,
+      })
+      expect(badNumericLimit.statusCode, limit).toBe(400)
+      expect((badNumericLimit.json() as { error: string }).error, limit).toBe(
+        'invalid_limit',
+      )
+    }
   })
 
   it('is never exposed on the public listener', async () => {

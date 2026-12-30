@@ -52,6 +52,7 @@ import {
   runWorkspacesRemove,
 } from '../src/commands/workspaces.js'
 import { runSetup } from '../src/commands/setup.js'
+import { runSetupInit } from '../src/commands/setup-init.js'
 import { diagnose } from '../src/commands/doctor.js'
 import { runPairingFlow } from '../src/setup/pairing.js'
 import { runStart } from '../src/commands/start.js'
@@ -517,6 +518,52 @@ describe('agent management', () => {
     expect(JSON.stringify(envelope)).not.toContain('secret')
   })
 
+  it('warns when normalizing an explicit --id', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
+    const code = await runAgentsAdd({
+      configPath,
+      driver: 'generic-cli',
+      id: 'Bad Agent!',
+      command: process.execPath,
+      argsTemplate: JSON.stringify([
+        '-e',
+        'console.log(process.argv[1])',
+        '{{prompt}}',
+      ]),
+      yes: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).toContain(
+      'Normalized ID "Bad Agent!" to "bad-agent".',
+    )
+    const config = readConfig(configPath) as {
+      agents: Record<string, unknown>
+    }
+    expect(config.agents['bad-agent']).toBeDefined()
+  })
+
+  it('renders aligned human agent tables without tabs', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
+    expect(
+      await runAgentsList({
+        configPath,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const text = capture.out.join('\n')
+    expect(text).not.toContain('\t')
+    expect(capture.out[0]).toMatch(
+      /^ID\s+DRIVER\s+DISPLAY NAME\s+ALIASES\s+ENABLED\s+DEFAULT\s+SECURITY$/,
+    )
+  })
+
   it('adds, defaults and refuses to remove referenced agents', async () => {
     const dir = tempDir()
     const configPath = writeCliConfig(dir)
@@ -809,6 +856,60 @@ describe('workspace management', () => {
     expect(parseJson(removeCapture.out)).toMatchObject({
       error: { code: 'WORKSPACE_IS_DEFAULT' },
     })
+  })
+
+  it('warns when normalizing an explicit workspace id', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
+    const capture = captureIo()
+    expect(
+      await runWorkspacesAdd('Bad Workspace!', {
+        configPath,
+        path: workspacePath,
+        yes: true,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(capture.err.join('\n')).toContain(
+      'Normalized ID "Bad Workspace!" to "bad-workspace".',
+    )
+    const config = readConfig(configPath) as {
+      workspaces: Record<string, unknown>
+    }
+    expect(config.workspaces['bad-workspace']).toBeDefined()
+  })
+
+  it('renders aligned human workspace tables without tabs', async () => {
+    const dir = tempDir()
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
+    const configPath = writeCliConfig(dir)
+    const addCapture = captureIo()
+    expect(
+      await runWorkspacesAdd('repo', {
+        configPath,
+        path: workspacePath,
+        yes: true,
+        json: true,
+        io: addCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const capture = captureIo()
+    expect(
+      await runWorkspacesList({
+        configPath,
+        io: capture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(capture.out.join('\n')).not.toContain('\t')
+    expect(capture.out[0]).toMatch(
+      /^ID\s+PATH\s+DISPLAY NAME\s+ALIASES\s+DEFAULT AGENT\s+DEFAULT$/,
+    )
   })
 
   it('creates a missing workspace directory only when approved', async () => {
@@ -3216,6 +3317,385 @@ describe('setup', () => {
   )
 })
 
+describe('human table output', () => {
+  it('renders aligned human locale, invocation, and security tables', async () => {
+    const dir = tempDir()
+    const workspacePath = join(dir, 'repo')
+    mkdirSync(workspacePath)
+    const configPath = writeCliConfig(dir, {
+      enabledLocales: ['en-US', 'es-ES'],
+      defaultLocale: 'en-US',
+      workspaces: {
+        repo: {
+          path: workspacePath,
+          displayName: 'Repo',
+          aliases: ['repo'],
+          securityModeOverrides: {},
+        },
+      },
+    })
+
+    const localesCapture = captureIo()
+    expect(
+      await runLocalesList({
+        configPath,
+        io: localesCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(localesCapture.out.join('\n')).not.toContain('\t')
+    expect(localesCapture.out[0]).toMatch(
+      /^LOCALE\s+ENABLED\s+DEFAULT\s+LABEL$/,
+    )
+    expect(localesCapture.out[1]?.indexOf('true')).toBe(
+      localesCapture.out[0]?.indexOf('ENABLED'),
+    )
+
+    const invocationCapture = captureIo()
+    expect(
+      await runInvocationShow({
+        configPath,
+        io: invocationCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(invocationCapture.out.join('\n')).not.toContain('\t')
+    expect(invocationCapture.out[0]).toMatch(/^LOCALE\s+INVOCATION\s+SOURCE$/)
+    expect(invocationCapture.out[1]?.indexOf('my agent')).toBe(
+      invocationCapture.out[0]?.indexOf('INVOCATION'),
+    )
+
+    const securityCapture = captureIo()
+    expect(
+      await runSecurityShow({
+        configPath,
+        io: securityCapture.io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    expect(securityCapture.out.join('\n')).not.toContain('\t')
+    expect(securityCapture.out[0]).toMatch(
+      /^AGENT\s+WORKSPACE\s+MODE\s+SOURCE$/,
+    )
+    expect(securityCapture.out[1]?.indexOf('read-only')).toBe(
+      securityCapture.out[0]?.indexOf('MODE'),
+    )
+  })
+})
+
+describe('setup endpoint normalization notices', () => {
+  it('emits the setup notice only after applying the normalized endpoint', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const success = captureIo()
+    const code = await runSetup({
+      configPath,
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.test',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://example.com/alexa/',
+      yes: true,
+      io: success.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    expect(success.err.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    expect(success.out.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    expect(
+      (readConfig(configPath) as { alexa: { endpointUrl: string } }).alexa
+        .endpointUrl,
+    ).toBe('https://example.com/alexa')
+
+    const failed = captureIo()
+    const failedDir = tempDir()
+    expect(
+      await runSetup({
+        configPath: join(failedDir, 'config.json'),
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        applicationId: 'amzn1.ask.skill.test',
+        userId: ['amzn1.ask.account.test'],
+        endpointUrl: 'https://example.com/alexa/',
+        sslCert: 'not-a-cert',
+        yes: true,
+        io: failed.io,
+        interactive: false,
+      }),
+    ).toBe(1)
+    expect(failed.err.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(failed.out.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+  })
+
+  it('does not emit the setup notice when the plan is cancelled', async () => {
+    const dir = tempDir()
+    const env = fakeAskEnv(dir)
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath: join(dir, 'config.json'),
+      agent: ['generic-cli'],
+      locale: ['en-US'],
+      applicationId: 'amzn1.ask.skill.existing',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://example.com/alexa/',
+      deploySkill: true,
+      io: capture.io,
+      prompt: setupJourneyPrompt(true, { planAnswer: false }),
+      interactive: true,
+      tunnelDetector: noTunnel,
+      skillEnv: env,
+      skillIsAvailable: () => true,
+      skillPublisherFactory: () => fakeSkillPublisher(),
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(capture.out.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(existsSync(join(dir, 'config.json'))).toBe(false)
+  })
+
+  it('emits the resume notice only when resume writes the normalized endpoint', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const success = captureIo()
+    const code = await runSetup({
+      configPath,
+      resume: true,
+      applicationId: 'amzn1.ask.skill.test',
+      userId: ['amzn1.ask.account.test'],
+      endpointUrl: 'https://example.com/alexa/',
+      io: success.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    expect(success.err.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    expect(success.out.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    expect(
+      (readConfig(configPath) as { alexa: { endpointUrl: string } }).alexa
+        .endpointUrl,
+    ).toBe('https://example.com/alexa')
+
+    const cancelDir = tempDir()
+    const cancelConfig = join(cancelDir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath: cancelConfig,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const statePath = join(cancelDir, 'setup.json')
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
+      draft: { server: { port: number } }
+    }
+    state.draft.server.port = await freePort()
+    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`)
+
+    const cancelled = captureIo()
+    const cancelCode = await runSetup({
+      configPath: cancelConfig,
+      resume: true,
+      applicationId: 'amzn1.ask.skill.test',
+      endpointUrl: 'https://example.com/alexa/',
+      pairingTimeoutMs: 60,
+      io: cancelled.io,
+      prompt: scriptedPrompt({}),
+      interactive: true,
+    })
+    expect(cancelCode).toBe(0)
+    expect(cancelled.err.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(cancelled.out.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(loadSetupState(statePath)).not.toBeNull()
+  })
+
+  it('emits the notice for an interactively normalized resume endpoint', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    const port = await freePort()
+    const state = makeSetupState({
+      stage: 'console_ready',
+      applicationId: 'amzn1.ask.skill.existing',
+      allowedUserIds: [],
+      draft: {
+        version: 1,
+        server: { host: '127.0.0.1', port },
+        localApi: { enabled: true, host: '127.0.0.1', port: port + 1 },
+        alexa: {
+          defaultLocale: 'en-US',
+          enabledLocales: ['en-US'],
+          invocationNames: {},
+        },
+        storage: { dbPath: join(dir, 'bridge.db') },
+        defaults: { securityMode: 'read-only', jobTimeoutMs: 300000 },
+        agents: {
+          claude: {
+            driver: 'generic-cli',
+            displayName: 'Claude',
+            aliases: ['claude'],
+            enabled: true,
+            driverConfig: {
+              command: process.execPath,
+              argsTemplate: [
+                '-e',
+                'console.log(process.argv[1])',
+                '{{prompt}}',
+              ],
+            },
+          },
+        },
+        workspaces: {},
+      },
+    })
+    writeFileSync(join(dir, 'setup.json'), serializeSetupState(state))
+    const fixtureUrl = new URL(
+      '../../../tests/fixtures/alexa/es-ES.json',
+      import.meta.url,
+    )
+    const fixture = JSON.parse(
+      readFileSync(fixtureUrl, 'utf8').replaceAll(
+        'amzn1.ask.skill.test',
+        'amzn1.ask.skill.existing',
+      ),
+    ) as Record<string, Record<string, unknown>>
+    const envelope = fixture['askAgent']!
+    ;(
+      envelope['context'] as { System: { user: { userId: string } } }
+    ).System.user.userId = 'amzn1.ask.account.paired'
+    let listening = (): void => undefined
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    const textPrompts: string[] = []
+    const prompt = scriptedPrompt({
+      confirm: () => true,
+      text: (options) => {
+        textPrompts.push(options.message)
+        if (options.message.startsWith('Public HTTPS endpoint')) {
+          return 'https://example.com/alexa/'
+        }
+        return options.defaultValue ?? null
+      },
+    })
+    const capture = captureIo()
+    const flowPromise = runSetup({
+      configPath,
+      resume: true,
+      pairingTimeoutMs: 5000,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: noTunnel,
+      pairingSignatureVerifier: { verify: async () => undefined },
+      pairingTimestampVerifier: { verify: async () => undefined },
+      onPairingListening: listening,
+    })
+    await ready
+    const response = await fetch(`http://127.0.0.1:${String(port)}/alexa`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        signaturecertchainurl: 'https://speechlet.abslb-a-tf.example/cert.pem',
+        signature: 'mock-signature',
+      },
+      body: JSON.stringify(envelope),
+    })
+    expect(response.status).toBe(403)
+    expect(await flowPromise).toBe(0)
+    expect(textPrompts).toContain('Public HTTPS endpoint ending in /alexa')
+    const notice =
+      'Normalized endpoint URL trailing slash: https://example.com/alexa'
+    expect(capture.err.join('\n')).toContain(notice)
+    expect(capture.out.join('\n')).toContain(notice)
+    expect(capture.err.join('\n').split(notice)).toHaveLength(2)
+    expect(capture.out.join('\n').split(notice)).toHaveLength(2)
+    const config = readConfig(configPath) as {
+      alexa: { endpointUrl: string }
+    }
+    expect(config.alexa.endpointUrl).toBe('https://example.com/alexa')
+  })
+
+  it('suppresses the interactive resume notice when pairing is cancelled', async () => {
+    const dir = tempDir()
+    const configPath = join(dir, 'config.json')
+    expect(
+      await runSetupInit({
+        configPath,
+        agent: ['generic-cli'],
+        locale: ['en-US'],
+        yes: true,
+        json: true,
+        io: captureIo().io,
+        interactive: false,
+      }),
+    ).toBe(0)
+    const statePath = join(dir, 'setup.json')
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
+      draft: { server: { port: number } }
+    }
+    state.draft.server.port = await freePort()
+    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`)
+
+    const prompt = scriptedPrompt({
+      text: (options) =>
+        options.message.startsWith('Public HTTPS endpoint')
+          ? 'https://example.com/alexa/'
+          : null,
+    })
+    const capture = captureIo()
+    const code = await runSetup({
+      configPath,
+      resume: true,
+      applicationId: 'amzn1.ask.skill.existing',
+      pairingTimeoutMs: 60,
+      io: capture.io,
+      prompt,
+      interactive: true,
+      tunnelDetector: noTunnel,
+    })
+    expect(code).toBe(0)
+    expect(capture.err.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+    expect(capture.out.join('\n')).not.toContain(
+      'Normalized endpoint URL trailing slash',
+    )
+  })
+})
+
 describe('Antigravity CLI integration', () => {
   const antigravityFixture = fileURLToPath(
     new URL(
@@ -3668,6 +4148,58 @@ describe('start', () => {
         log: () => undefined,
       }),
     ).toBe(1)
+  })
+
+  it('validates port flags before loading config', async () => {
+    for (const [flag, value, expected] of [
+      ['port', Number.NaN, 'Invalid --port value "NaN".'],
+      ['port', 70000, 'Invalid --port value "70000".'],
+      ['localPort', 0, 'Invalid --local-port value "0".'],
+    ] as const) {
+      const lines: string[] = []
+      const code = await runStart({
+        configPath: join(tempDir(), 'missing.json'),
+        [flag]: value,
+        manageSignals: false,
+        logger: false,
+        errorLog: (line) => lines.push(line),
+      })
+      expect(code, expected).toBe(1)
+      expect(lines.join('\n'), expected).toContain(expected)
+      expect(lines.join('\n'), expected).not.toContain('Cannot load config')
+    }
+  })
+
+  it('writes startup errors to errorLog instead of stdout', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir, {
+      driver: 'http-agent',
+      driverConfig: { baseUrl: 'not-a-url' },
+    })
+    const stdoutLines: string[] = []
+    const stderrLines: string[] = []
+    const code = await runStart({
+      configPath,
+      manageSignals: false,
+      logger: false,
+      log: (line) => stdoutLines.push(line),
+      errorLog: (line) => stderrLines.push(line),
+    })
+    expect(code).toBe(1)
+    expect(stderrLines.join('\n')).toContain('Failed to start bridge:')
+    expect(stdoutLines.join('\n')).not.toContain('Failed to start bridge:')
+  })
+
+  it('falls back to the injected log for errors when errorLog is omitted', async () => {
+    const lines: string[] = []
+    const code = await runStart({
+      configPath: join(tempDir(), 'missing.json'),
+      manageSignals: false,
+      logger: false,
+      log: (line) => lines.push(line),
+    })
+    expect(code).toBe(1)
+    expect(lines.join('\n')).toContain('Cannot load config:')
   })
 })
 

@@ -14,6 +14,7 @@ import {
 } from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { promptPinTwice } from '../setup/prompts.js'
+import { formatTable } from '../ui/output.js'
 import {
   createCommandContext,
   emitResult,
@@ -143,13 +144,15 @@ export async function runSecurityShow(
     })
   }
   const rows = securityRows(loaded.config)
-  const human = [
-    'AGENT\tWORKSPACE\tMODE\tSOURCE',
-    ...rows.map(
-      (row) =>
-        `${row.agentId}\t${row.workspaceId ?? '(agent)'}\t${row.mode}\t${row.source}`,
-    ),
-  ]
+  const human = formatTable(
+    ['AGENT', 'WORKSPACE', 'MODE', 'SOURCE'],
+    rows.map((row) => [
+      row.agentId,
+      row.workspaceId ?? '(agent)',
+      row.mode,
+      row.source,
+    ]),
+  )
   return emitResult(
     context.io,
     {

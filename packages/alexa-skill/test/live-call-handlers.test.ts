@@ -212,8 +212,13 @@ describe.each(['en-US', 'es-ES'])('live-call handlers (%s)', (locale) => {
       dialogStyle: 'guided',
     })
     const guidedResponse = await guided.invoke(loadFixture(locale, 'launch'))
-    expect(speechOf(guidedResponse)).toBe(strings.welcome)
-    expect(repromptOf(guidedResponse)).toBe(strings.welcomeReprompt)
+    const generic = message(locale, 'genericAgent')
+    expect(speechOf(guidedResponse)).toBe(
+      dialogMessage(locale, 'welcome', { agent: generic }),
+    )
+    expect(repromptOf(guidedResponse)).toBe(
+      dialogMessage(locale, 'welcomeReprompt', { agent: generic }),
+    )
   })
 
   it('attaches a reprompt to every non-terminal response', async () => {

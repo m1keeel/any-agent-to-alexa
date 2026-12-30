@@ -137,6 +137,50 @@ describe('aata skill configure', () => {
     })
   })
 
+  it('normalizes a trailing-slash endpoint and prints a notice', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
+    const code = await runSkillConfigure({
+      configPath,
+      endpointUrl: 'https://example.com/alexa/',
+      yes: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(0)
+    expect(capture.out.join('\n')).toContain(
+      'Normalized endpoint URL trailing slash: https://example.com/alexa',
+    )
+    const config = readConfig(configPath) as {
+      alexa: { endpointUrl: string }
+    }
+    expect(config.alexa.endpointUrl).toBe('https://example.com/alexa')
+    expect(readSkillPackage(dir).apis.custom.endpoint.uri).toBe(
+      'https://example.com/alexa',
+    )
+  })
+
+  it('rejects loopback endpoints with ENDPOINT_INVALID', async () => {
+    const dir = tempDir()
+    const configPath = writeCliConfig(dir)
+    const capture = captureIo()
+    const code = await runSkillConfigure({
+      configPath,
+      endpointUrl: 'https://localhost/alexa',
+      yes: true,
+      json: true,
+      io: capture.io,
+      interactive: false,
+    })
+    expect(code).toBe(1)
+    const payload = parseJson(capture.out) as {
+      error: { code: string; message: string }
+    }
+    expect(payload.error.code).toBe('ENDPOINT_INVALID')
+    expect(payload.error.message).toContain('loopback')
+  })
+
   it('rejects no-op, placeholder, and non-HTTPS endpoint inputs', async () => {
     const dir = tempDir()
     const configPath = join(dir, 'config.json')

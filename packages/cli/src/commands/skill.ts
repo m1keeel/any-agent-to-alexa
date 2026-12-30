@@ -1,6 +1,7 @@
 import {
   AlexaEndpointUrlSchema,
   ConfigError,
+  normalizeAlexaEndpointUrl,
   type AlexaSslCertificateType,
 } from '@any-agent-alexa/core'
 import {
@@ -29,6 +30,7 @@ import {
   applyEndpointToRaw,
   applySslCertificateToRaw,
   defaultPublisherFactory,
+  endpointNormalizationNotice,
   ensureAskReady,
   ensureEndpointUrl,
   persistSkillDeployment,
@@ -106,6 +108,21 @@ const RE_PAIR_WARNING =
 
 function rePairNextStep(configPath: string): string {
   return `Re-pair your Alexa userId for the new skill: run "${formatAataCommand('setup pair --timeout 180', configPath)}" and add it with "${formatAataCommand('security users add <userId>', configPath)}".`
+}
+
+const SKILL_NOT_FOUND_PATTERN =
+  /\b404\b|not found|does not exist|no such (resource|model|skill|enablement)|enablement.{0,40}(not found|not enabled)/i
+
+function isSkillNotFoundError(error: unknown): boolean {
+  if (
+    error instanceof SkillPublisherError &&
+    (error.code === 'ASK_AUTH_REQUIRED' ||
+      error.code === 'ASK_NOT_INSTALLED' ||
+      error.code === 'AMAZON_TOS_REQUIRED')
+  ) {
+    return false
+  }
+  return SKILL_NOT_FOUND_PATTERN.test((error as Error).message ?? '')
 }
 
 function skillError(context: CommandContext, error: unknown): number {
@@ -482,6 +499,8 @@ export async function runSkillDeploy(
           : undefined
 
     if (context.options.dryRun === true) {
+      let dryRunEndpoint = providedEndpoint
+      let dryRunNotice: string | undefined
       if (providedEndpoint !== undefined && providedEndpoint.trim() !== '') {
         if (isPlaceholderEndpointUrl(providedEndpoint)) {
           return emitResult(
@@ -502,9 +521,13 @@ export async function runSkillDeploy(
             },
           )
         }
-        const endpointResult =
-          AlexaEndpointUrlSchema.safeParse(providedEndpoint)
+        const endpointResult = AlexaEndpointUrlSchema.safeParse(
+          providedEndpoint.trim(),
+        )
         if (!endpointResult.success) {
+          const message =
+            endpointResult.error.issues[0]?.message ??
+            'The endpoint must be an HTTPS URL ending in /alexa.'
           return emitResult(
             context.io,
             {
@@ -513,10 +536,10 @@ export async function runSkillDeploy(
               changed: false,
               configPath: context.paths.configPath,
               error: {
-                code: 'ENDPOINT_REQUIRED',
-                message:
-                  endpointResult.error.issues[0]?.message ??
-                  'The endpoint must be an HTTPS URL ending in /alexa.',
+                code: /loopback/i.test(message)
+                  ? 'ENDPOINT_INVALID'
+                  : 'ENDPOINT_REQUIRED',
+                message,
               },
             },
             {
@@ -525,26 +548,36 @@ export async function runSkillDeploy(
             },
           )
         }
+        dryRunEndpoint = normalizeAlexaEndpointUrl(endpointResult.data)
+        dryRunNotice = endpointNormalizationNotice(
+          providedEndpoint,
+          dryRunEndpoint,
+        )
       }
-      const planLines = deployPlanLines({
-        mode: state.mode,
-        action:
-          existingSkillId === undefined
-            ? 'create a new development-stage skill'
-            : `update skill ${existingSkillId}`,
-        ...(existingSkillId !== undefined ? { skillId: existingSkillId } : {}),
-        ...(configuredVendorId !== undefined
-          ? { vendorId: configuredVendorId }
-          : {}),
-        profile: runtime.profile,
-        ...(providedEndpoint !== undefined
-          ? { endpointUrl: providedEndpoint }
-          : {}),
-        sslCertificateType,
-        enabledLocales: rawSettings(candidate).enabledLocales,
-        configPath: context.paths.configPath,
-        skillPackagePath: context.paths.skillPackagePath,
-      })
+      const planLines = [
+        ...deployPlanLines({
+          mode: state.mode,
+          action:
+            existingSkillId === undefined
+              ? 'create a new development-stage skill'
+              : `update skill ${existingSkillId}`,
+          ...(existingSkillId !== undefined
+            ? { skillId: existingSkillId }
+            : {}),
+          ...(configuredVendorId !== undefined
+            ? { vendorId: configuredVendorId }
+            : {}),
+          profile: runtime.profile,
+          ...(dryRunEndpoint !== undefined
+            ? { endpointUrl: dryRunEndpoint }
+            : {}),
+          sslCertificateType,
+          enabledLocales: rawSettings(candidate).enabledLocales,
+          configPath: context.paths.configPath,
+          skillPackagePath: context.paths.skillPackagePath,
+        }),
+        ...(dryRunNotice !== undefined ? [dryRunNotice] : []),
+      ]
       if (context.options.json === true) {
         return emitResult(
           context.io,
@@ -564,8 +597,8 @@ export async function runSkillDeploy(
                 ? { vendorId: configuredVendorId }
                 : {}),
               profile: runtime.profile,
-              ...(providedEndpoint !== undefined
-                ? { endpointUrl: providedEndpoint }
+              ...(dryRunEndpoint !== undefined
+                ? { endpointUrl: dryRunEndpoint }
                 : {}),
               sslCertificateType,
               enabledLocales: rawSettings(candidate).enabledLocales,
@@ -625,26 +658,32 @@ export async function runSkillDeploy(
         },
       )
     }
+    const endpointNotice =
+      endpointNormalizationNotice(providedEndpoint, endpoint.endpointUrl) ??
+      endpoint.endpointNotice
     applyEndpointToRaw(candidate, endpoint.endpointUrl)
     applySslCertificateToRaw(candidate, sslCertificateType)
 
-    const planLines = deployPlanLines({
-      mode: state.mode,
-      action:
-        existingSkillId === undefined
-          ? 'create a new development-stage skill'
-          : `update skill ${existingSkillId}`,
-      ...(existingSkillId !== undefined ? { skillId: existingSkillId } : {}),
-      ...(configuredVendorId !== undefined
-        ? { vendorId: configuredVendorId }
-        : {}),
-      profile: runtime.profile,
-      endpointUrl: endpoint.endpointUrl,
-      sslCertificateType,
-      enabledLocales: rawSettings(candidate).enabledLocales,
-      configPath: context.paths.configPath,
-      skillPackagePath: context.paths.skillPackagePath,
-    })
+    const planLines = [
+      ...deployPlanLines({
+        mode: state.mode,
+        action:
+          existingSkillId === undefined
+            ? 'create a new development-stage skill'
+            : `update skill ${existingSkillId}`,
+        ...(existingSkillId !== undefined ? { skillId: existingSkillId } : {}),
+        ...(configuredVendorId !== undefined
+          ? { vendorId: configuredVendorId }
+          : {}),
+        profile: runtime.profile,
+        endpointUrl: endpoint.endpointUrl,
+        sslCertificateType,
+        enabledLocales: rawSettings(candidate).enabledLocales,
+        configPath: context.paths.configPath,
+        skillPackagePath: context.paths.skillPackagePath,
+      }),
+      ...(endpointNotice !== undefined ? [endpointNotice] : []),
+    ]
 
     if (context.interactive && context.options.yes !== true) {
       if (context.prompt === null) {
@@ -860,6 +899,7 @@ export async function runSkillDeploy(
         ? `Created Alexa skill ${result.skillId}.`
         : `Updated Alexa skill ${result.skillId}.`,
       `Endpoint: ${result.endpointUrl}`,
+      ...(endpointNotice !== undefined ? [endpointNotice] : []),
       `SSL certificate: ${result.sslCertificateType}`,
       `Locales: ${result.enabledLocales.join(', ')}`,
       'Testing: enabled (development stage)',
@@ -933,21 +973,29 @@ export async function runSkillConfigure(
         : [...state.allowedUserIds]
     const candidate = cloneRecord(state.raw)
     const planLines: string[] = []
+    let endpointNotice: string | undefined
     if (options.endpointUrl !== undefined) {
       if (isPlaceholderEndpointUrl(options.endpointUrl)) {
         throw new ConfigError('ENDPOINT_INVALID', PLACEHOLDER_ENDPOINT_MESSAGE)
       }
-      const parsed = AlexaEndpointUrlSchema.safeParse(
-        options.endpointUrl.trim(),
-      )
+      const rawEndpoint = options.endpointUrl.trim()
+      const parsed = AlexaEndpointUrlSchema.safeParse(rawEndpoint)
       if (!parsed.success) {
         throw new ConfigError(
           'ENDPOINT_INVALID',
           parsed.error.issues[0]?.message ?? 'Invalid endpointUrl.',
         )
       }
-      applyEndpointToRaw(candidate, parsed.data)
-      planLines.push(`Set Alexa endpoint URL to ${parsed.data}.`)
+      const normalizedEndpoint = normalizeAlexaEndpointUrl(parsed.data)
+      endpointNotice = endpointNormalizationNotice(
+        rawEndpoint,
+        normalizedEndpoint,
+      )
+      applyEndpointToRaw(candidate, normalizedEndpoint)
+      planLines.push(`Set Alexa endpoint URL to ${normalizedEndpoint}.`)
+      if (endpointNotice !== undefined) {
+        planLines.push(endpointNotice)
+      }
     }
     if (options.sslCert !== undefined) {
       const sslCertificateType = resolveSslCertificateType(options.sslCert)
@@ -1004,6 +1052,7 @@ export async function runSkillConfigure(
       planLines,
       humanLines: [
         'Skill configuration updated.',
+        ...(endpointNotice !== undefined ? [endpointNotice] : []),
         ...(rePairRecommended ? [RE_PAIR_WARNING] : []),
       ],
       nextSteps: [
@@ -1128,10 +1177,34 @@ export async function runSkillStatus(
     })
     const publisher = publisherFor(options, runtime)
     const settings = rawSettings(state.raw)
-    const report = await inspectSkillStatus(publisher, {
-      skillId: applicationId,
-      settings,
-    })
+    let report: SkillRemoteReport
+    try {
+      report = await inspectSkillStatus(publisher, {
+        skillId: applicationId,
+        settings,
+      })
+    } catch (error) {
+      if (isSkillNotFoundError(error)) {
+        return emitResult(
+          context.io,
+          {
+            status: 'error',
+            actions: [],
+            changed: false,
+            configPath: context.paths.configPath,
+            error: {
+              code: 'SKILL_NOT_FOUND',
+              message: `Alexa skill "${applicationId}" was not found on your Amazon developer account (profile "${runtime.profile}"). Run "aata skill list" to see available skills or "aata skill deploy" to create it.`,
+            },
+          },
+          {
+            json: context.options.json === true,
+            nonInteractive: !context.interactive,
+          },
+        )
+      }
+      throw error
+    }
     const failed =
       report.status.manifest.status === 'FAILED' ||
       Object.values(report.status.interactionModels).some(
