@@ -188,11 +188,6 @@ Full JSON configuration reference and delivery rules: [docs/echo-and-notificatio
 | [Development & Contributing](docs/development.md) | Monorepo layout, offline test suite, security invariants, adding locales, publishing |
 | [Architecture Rules (`AGENTS.md`)](AGENTS.md) | Authoritative engineering rules and invariants for contributors and coding agents |
 
-### Roadmap
-
-- **Phase 4:** optional WebSocket Relay + OAuth 2.0 account linking for a universal published Alexa skill, plus an optional `alexa-mcp` wrapper.
-- **Packaging:** Docker image for VPS deployments.
-
 ---
 
 ## Contributing
