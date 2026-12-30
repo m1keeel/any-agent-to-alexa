@@ -86,7 +86,7 @@ Each archive is verified against a deterministic `SHA256SUMS.txt` on [GitHub Rel
 
 ### Alternative: Node.js (`npx aata-agents`)
 
-Requires Node.js `>= 22.13`. Use this option on Intel macOS and other architectures without a prebuilt standalone binary. The standalone `aata` binary exposes the same commands as `npx aata-agents`; replace `npx aata-agents` with `aata` when using the binary.
+Requires Node.js `>= 22.13`. Use this option on Intel macOS and other architectures without a prebuilt standalone binary. The standalone `aata` binary and `npx aata-agents` expose the same commands; replace `aata` with `npx aata-agents` below if using Node.js without installing the binary.
 
 ### Option A: Set up with your AI coding agent (One-Prompt)
 
@@ -94,25 +94,26 @@ Requires Node.js `>= 22.13`. Use this option on Intel macOS and other architectu
 > Paste this prompt into Claude Code, Codex, OpenCode, or any skill-capable coding agent to run the safe, non-interactive `--json` onboarding workflow.
 
 ```text
-Help me set up Any Agent to Alexa (AATA) on this machine using `npx aata-agents`.
+Help me set up Any Agent to Alexa (AATA) on this machine.
 Read the setup skill at:
 https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/skills/aata-setup/SKILL.md
-(If you cannot fetch URLs, run `npx aata-agents setup status --json` and `npx aata-agents --help` instead.)
-Follow the non-interactive `--json` CLI workflow, ask me before changing my Amazon developer account or allowing a paired Alexa user ID, and never ask me to paste passwords, cookies, or tokens.
+Prefer the standalone `aata` binary if installed; otherwise ask me before installing it via https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.sh (macOS Apple Silicon / Linux) or https://raw.githubusercontent.com/m1keeel/any-agent-to-alexa/main/scripts/install.ps1 (Windows x64), or fall back to `npx aata-agents` if needed.
+(If you cannot fetch URLs, run `aata setup status --json` and `aata --help`, or `npx aata-agents ...` instead.)
+Follow the non-interactive `--json` CLI workflow, ask me before installing binaries, changing my Amazon developer account, or allowing a paired Alexa user ID, and never ask me to paste passwords, cookies, or tokens.
 ```
 
 ### Option B: Interactive CLI wizard
 
 ```bash
 # 1. Guided setup (writes ~/.any-agent-alexa/config.json and skill-package/)
-npx aata-agents setup
+aata setup
 
 # 2. Optional: deploy your private development-stage skill via official ask-cli
-npx aata-agents skill auth
-npx aata-agents skill deploy
+aata skill auth
+aata skill deploy
 
 # 3. Start the bridge daemon
-npx aata-agents start --config ~/.any-agent-alexa/config.json
+aata start --config ~/.any-agent-alexa/config.json
 ```
 
 Expose **only** the public webhook on port `3456`:
@@ -126,8 +127,8 @@ cloudflared tunnel --url http://127.0.0.1:3456
 Finish pairing your Alexa `userId` and run diagnostics:
 
 ```bash
-npx aata-agents setup --resume
-npx aata-agents doctor
+aata setup --resume
+aata doctor
 ```
 
 > [!IMPORTANT]
