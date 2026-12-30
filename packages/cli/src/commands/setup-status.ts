@@ -25,7 +25,7 @@ import {
   type CommandContext,
   type CommandOptions,
 } from './common.js'
-import { inspectRuntime } from '../runtime.js'
+import { inspectRuntime, type RuntimeInspection } from '../runtime.js'
 
 export type SetupOnboardingState =
   | 'unconfigured'
@@ -41,6 +41,7 @@ export interface SetupStatusOptions extends CommandOptions {
   detectTunnel?: TunnelDetector
   isAvailable?: (binary: string, env: NodeJS.ProcessEnv) => boolean
   env?: NodeJS.ProcessEnv
+  inspectRuntime?: () => Promise<RuntimeInspection>
 }
 
 interface RuntimeStatus {
@@ -52,8 +53,10 @@ interface RuntimeStatus {
   hasSqlite: boolean
 }
 
-async function checkRuntime(): Promise<RuntimeStatus> {
-  const runtime = await inspectRuntime()
+async function checkRuntime(
+  inspect: () => Promise<RuntimeInspection> = inspectRuntime,
+): Promise<RuntimeStatus> {
+  const runtime = await inspect()
   return {
     ok: runtime.ok,
     runtime: runtime.runtime,
@@ -260,6 +263,29 @@ function nextStepsForState(
   }
 }
 
+function runtimeSummaryLine(runtime: RuntimeStatus): string {
+  const sqlite = runtime.hasSqlite ? 'with node:sqlite' : 'without node:sqlite'
+  if (runtime.runtime === 'bun') {
+    const version = runtime.bunVersion ?? 'unknown'
+    return runtime.standalone
+      ? `Runtime: Bun ${version} AOT standalone binary ${sqlite}`
+      : `Runtime: Bun ${version} ${sqlite}`
+  }
+  return `Runtime: Node.js ${runtime.nodeVersion} ${sqlite}`
+}
+
+function tunnelSummaryLine(tunnel: TunnelSuggestion): string {
+  if (tunnel.kind === 'tailscale') {
+    return tunnel.funnelActive
+      ? `Tunnel: tailscale (${tunnel.suggestedEndpointUrl}, funnel active)`
+      : `Tunnel: tailscale (${tunnel.suggestedEndpointUrl})`
+  }
+  if (tunnel.tailscaleInstalled) {
+    return `Tunnel: none (tailscale: ${tunnel.tailscaleState ?? 'installed'})`
+  }
+  return 'Tunnel: none'
+}
+
 export async function runSetupStatus(
   options: SetupStatusOptions = {},
 ): Promise<number> {
@@ -269,7 +295,7 @@ export async function runSetupStatus(
   const detectTunnel = options.detectTunnel ?? detectTunnelSuggestion
   const detectAgents = options.detectAgents ?? (() => detectAgentKinds(env))
 
-  const runtime = await checkRuntime()
+  const runtime = await checkRuntime(options.inspectRuntime)
   const resolved = resolveOnboardingState(context)
   const config = resolved.editable?.config
   const publicPort = config?.server.port ?? 3456
@@ -359,6 +385,8 @@ export async function runSetupStatus(
       json: context.options.json === true,
       humanLines: [
         `State: ${resolved.state}`,
+        runtimeSummaryLine(runtime),
+        tunnelSummaryLine(tunnel),
         `Detected agents: ${
           detectedAgents.length > 0 ? detectedAgents.join(', ') : '(none)'
         }`,

@@ -213,6 +213,29 @@ function deviceIdOf(input: HandlerInput): string | undefined {
     : undefined
 }
 
+async function activeAgentName(
+  gateway: BridgeGateway,
+  userId: string,
+): Promise<string | undefined> {
+  try {
+    const active = await gateway.getActiveContext(userId)
+    const name = active.agentDisplayName?.trim() || active.agentId?.trim()
+    return name !== undefined && name !== '' ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function spokenAgentName(
+  gateway: BridgeGateway,
+  userId: string,
+  locale: string,
+): Promise<string> {
+  return (
+    (await activeAgentName(gateway, userId)) ?? message(locale, 'genericAgent')
+  )
+}
+
 function sessionAttributesOf(input: HandlerInput): Record<string, unknown> {
   return input.attributesManager.getSessionAttributes() as Record<
     string,
@@ -438,14 +461,24 @@ async function presentSwitchSelector(
   const strings = stringsForLocale(locale)
   if (typeof gateway.listSwitchOptions !== 'function') {
     setPendingAction(input, undefined)
-    return respond(input, strings.switchEmpty, strings.switchEmptyReprompt)
+    const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+    return respond(
+      input,
+      strings.switchEmpty,
+      dialogMessage(locale, 'switchEmptyReprompt', { agent }),
+    )
   }
   let snapshot
   try {
     snapshot = await gateway.listSwitchOptions(userIdOf(input))
   } catch {
     setPendingAction(input, undefined)
-    return respond(input, strings.switchEmpty, strings.switchEmptyReprompt)
+    const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+    return respond(
+      input,
+      strings.switchEmpty,
+      dialogMessage(locale, 'switchEmptyReprompt', { agent }),
+    )
   }
 
   let resolvedKind: 'agent' | 'workspace'
@@ -800,7 +833,12 @@ async function executeAsk(
   const strings = stringsForLocale(locale)
   const parsed = gateway.parseAgentPrompt(query, locale)
   if (parsed.prompt.trim() === '') {
-    return respond(input, strings.askEmpty, strings.askEmptyReprompt)
+    const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+    return respond(
+      input,
+      strings.askEmpty,
+      dialogMessage(locale, 'askEmptyReprompt', { agent }),
+    )
   }
   setPendingAction(input, undefined)
 
@@ -1204,7 +1242,8 @@ export function createSkillHandlers(
       const strings = stringsForLocale(locale)
       const userId = userIdOf(input)
       const directive = await switchOptionsDirectives(gateway, userId)
-      await gateway.startConversation(userId)
+      const deviceId = deviceIdOf(input)
+      await gateway.startConversation(userId, deviceId)
       const status = await gateway.getStatus(userId, locale)
       if (
         status.found &&
@@ -1241,17 +1280,17 @@ export function createSkillHandlers(
 
       setPendingAction(input, undefined)
       if (dialogStyle === 'guided') {
+        const agent = await spokenAgentName(gateway, userId, locale)
         return respond(
           input,
-          strings.welcome,
-          strings.welcomeReprompt,
+          dialogMessage(locale, 'welcome', { agent }),
+          dialogMessage(locale, 'welcomeReprompt', { agent }),
           false,
           directive,
         )
       }
-      const active = await gateway.getActiveContext(userId)
-      const agentName = active.agentDisplayName ?? active.agentId
-      if (agentName !== undefined && agentName.trim() !== '') {
+      const agentName = await activeAgentName(gateway, userId)
+      if (agentName !== undefined) {
         return respond(
           input,
           dialogMessage(locale, 'welcomeLiveAgent', { agent: agentName }),
@@ -1277,8 +1316,14 @@ export function createSkillHandlers(
     async handle(input): Promise<Response> {
       const query = slotValue(input, 'query')
       if (query === undefined) {
-        const strings = stringsForLocale(localeOf(input, defaultLocale))
-        return respond(input, strings.askEmpty, strings.askEmptyReprompt)
+        const locale = localeOf(input, defaultLocale)
+        const strings = stringsForLocale(locale)
+        const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+        return respond(
+          input,
+          strings.askEmpty,
+          dialogMessage(locale, 'askEmptyReprompt', { agent }),
+        )
       }
       if (typeof gateway.classifyAskCommand === 'function') {
         const locale = localeOf(input, defaultLocale)
@@ -1310,7 +1355,12 @@ export function createSkillHandlers(
       const strings = stringsForLocale(locale)
       const targetHint = slotValue(input, 'target')
       if (targetHint === undefined) {
-        return respond(input, strings.switchEmpty, strings.switchEmptyReprompt)
+        const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+        return respond(
+          input,
+          strings.switchEmpty,
+          dialogMessage(locale, 'switchEmptyReprompt', { agent }),
+        )
       }
       const result = await gateway.switchContext({
         userId: userIdOf(input),
@@ -1469,10 +1519,11 @@ export function createSkillHandlers(
       if (action !== undefined) {
         setPendingAction(input, action)
       }
+      const agent = await spokenAgentName(gateway, userId, locale)
       return respond(
         input,
         dialogMessage(locale, 'fallbackContextHint'),
-        strings.fallbackReprompt,
+        dialogMessage(locale, 'fallbackReprompt', { agent }),
       )
     },
   }
@@ -1598,9 +1649,14 @@ export function createSkillHandlers(
     canHandle(input): boolean {
       return intentName(input) === 'AMAZON.HelpIntent'
     },
-    handle(input): Response {
-      const strings = stringsForLocale(localeOf(input, defaultLocale))
-      return respond(input, strings.help, strings.helpReprompt)
+    async handle(input): Promise<Response> {
+      const locale = localeOf(input, defaultLocale)
+      const agent = await spokenAgentName(gateway, userIdOf(input), locale)
+      return respond(
+        input,
+        dialogMessage(locale, 'help', { agent }),
+        dialogMessage(locale, 'helpReprompt', { agent }),
+      )
     },
   }
 
@@ -1667,10 +1723,11 @@ export function createSkillHandlers(
           strings.waitingReprompt,
         )
       }
+      const agent = await spokenAgentName(gateway, userId, locale)
       return respond(
         input,
         dialogMessage(locale, 'fallbackContextHint'),
-        strings.fallbackReprompt,
+        dialogMessage(locale, 'fallbackReprompt', { agent }),
       )
     },
   }

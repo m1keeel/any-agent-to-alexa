@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { Command } from 'commander'
+import { Command, CommanderError } from 'commander'
 import type * as AgentsCommands from './commands/agents.js'
 import type * as WorkspacesCommands from './commands/workspaces.js'
 import type * as LocalesCommands from './commands/locales.js'
@@ -56,14 +56,6 @@ interface InvocationCliOptions {
 
 function collect(value: string, previous: string[]): string[] {
   return [...previous, value]
-}
-
-function parseIntOption(value: string | undefined): number | undefined {
-  if (value === undefined) {
-    return undefined
-  }
-  const parsed = Number.parseInt(value, 10)
-  return Number.isFinite(parsed) ? parsed : Number.NaN
 }
 
 function parseStrictIntOption(value: string | undefined): number | undefined {
@@ -214,9 +206,11 @@ export function buildProgram(): Command {
     process.exitCode = await runSetupStatus(globalOptions(program))
   })
 
-  setup
-    .command('init')
-    .description('Initialize a resumable setup draft without prompts')
+  setupLeafHelp(
+    setup
+      .command('init')
+      .description('Initialize a resumable setup draft without prompts'),
+  )
     .option(
       '--agent <driver>',
       'agent driver to enable (repeatable)',
@@ -318,9 +312,23 @@ export function buildProgram(): Command {
     .option('--port <n>', 'public webhook port')
     .option('--local-port <n>', 'local admin API port')
     .action(async (options: StartCliOptions) => {
-      const { runStart } = await import('./commands/start.js')
-      const port = parseIntOption(options.port)
-      const localPort = parseIntOption(options.localPort)
+      const { formatInvalidPortMessage, isValidPortNumber, runStart } =
+        await import('./commands/start.js')
+      const port = parseStrictIntOption(options.port)
+      const localPort = parseStrictIntOption(options.localPort)
+      for (const [flag, raw, parsed] of [
+        ['--port', options.port, port],
+        ['--local-port', options.localPort, localPort],
+      ] as const) {
+        if (
+          raw !== undefined &&
+          (parsed === undefined || !isValidPortNumber(parsed))
+        ) {
+          process.stderr.write(`${formatInvalidPortMessage(flag, raw)}\n`)
+          process.exitCode = 1
+          return
+        }
+      }
       const global = globalOptions(program)
       process.exitCode = await runStart({
         ...(global.config !== undefined ? { configPath: global.config } : {}),
@@ -817,12 +825,162 @@ export function buildProgram(): Command {
   return program
 }
 
+function collectValueOptionNames(program: Command): Set<string> {
+  const names = new Set<string>()
+  const visit = (command: Command): void => {
+    for (const option of command.options) {
+      if (option.required || option.optional) {
+        if (option.long !== undefined) {
+          names.add(option.long)
+        }
+        if (option.short !== undefined) {
+          names.add(option.short)
+        }
+      }
+    }
+    for (const subcommand of command.commands) {
+      visit(subcommand)
+    }
+  }
+  visit(program)
+  return names
+}
+
+interface ParsedArgvFlags {
+  json: boolean
+  configPath?: string
+}
+
+function parseArgvFlags(
+  argv: readonly string[],
+  valueOptions: ReadonlySet<string>,
+): ParsedArgvFlags {
+  let json = false
+  let configPath: string | undefined
+  for (let index = 2; index < argv.length; index += 1) {
+    const token = argv[index]
+    if (token === undefined) {
+      continue
+    }
+    if (token === '--') {
+      break
+    }
+    if (token === '--json') {
+      json = true
+      continue
+    }
+    if (token === '--config' || token === '-c') {
+      const next = argv[index + 1]
+      index += 1
+      if (next !== undefined && next !== '' && !next.startsWith('-')) {
+        configPath = next
+      }
+      continue
+    }
+    if (token.startsWith('--config=')) {
+      const value = token.slice('--config='.length)
+      if (value !== '') {
+        configPath = value
+      }
+      continue
+    }
+    if (token.startsWith('-c') && token.length > 2) {
+      const value = token.slice(2)
+      if (value !== '') {
+        configPath = value
+      }
+      continue
+    }
+    if (token.startsWith('--')) {
+      const equals = token.indexOf('=')
+      const name = equals === -1 ? token : token.slice(0, equals)
+      if (equals === -1 && valueOptions.has(name)) {
+        index += 1
+      }
+      continue
+    }
+    if (token.startsWith('-') && token.length > 1 && valueOptions.has(token)) {
+      index += 1
+    }
+  }
+  return {
+    json,
+    ...(configPath !== undefined ? { configPath } : {}),
+  }
+}
+
+function applyCommanderErrorHandling(
+  program: Command,
+  jsonMode: boolean,
+): void {
+  program.exitOverride()
+  if (jsonMode) {
+    program.configureOutput({
+      outputError: () => undefined,
+      writeErr: () => undefined,
+    })
+  }
+  for (const subcommand of program.commands) {
+    applyCommanderErrorHandling(subcommand, jsonMode)
+  }
+}
+
+async function resolveErrorConfigPath(
+  explicit: string | undefined,
+): Promise<string> {
+  const [{ resolve }, { resolveConfigPath }] = await Promise.all([
+    import('node:path'),
+    import('@any-agent-alexa/core'),
+  ])
+  return resolve(resolveConfigPath(explicit))
+}
+
+function cleanedCommanderMessage(error: CommanderError): string {
+  if (error.code === 'commander.help' || error.message === '(outputHelp)') {
+    return 'missing required command or subcommand'
+  }
+  const cleaned = error.message.replace(/^error:\s*/i, '').trim()
+  return cleaned === '' ? 'Invalid command line arguments.' : cleaned
+}
+
 export async function main(
   argv: readonly string[] = process.argv,
 ): Promise<number> {
   const program = buildProgram()
-  await program.parseAsync([...argv], { from: 'node' })
-  return typeof process.exitCode === 'number' ? process.exitCode : 0
+  const argvFlags = parseArgvFlags(argv, collectValueOptionNames(program))
+  const jsonMode = argvFlags.json
+  applyCommanderErrorHandling(program, jsonMode)
+  try {
+    await program.parseAsync([...argv], { from: 'node' })
+    return typeof process.exitCode === 'number' ? process.exitCode : 0
+  } catch (error) {
+    if (!(error instanceof CommanderError)) {
+      throw error
+    }
+    if (error.exitCode === 0) {
+      process.exitCode = 0
+      return 0
+    }
+    if (jsonMode) {
+      const configPath = await resolveErrorConfigPath(argvFlags.configPath)
+      const { defaultCliIo, writeJsonResult } = await import('./ui/output.js')
+      writeJsonResult(defaultCliIo, {
+        status: 'error',
+        actions: [],
+        changed: false,
+        configPath,
+        error: {
+          code: 'INVALID_ARGUMENT',
+          message: cleanedCommanderMessage(error),
+        },
+      })
+      process.exitCode = 1
+      return 1
+    }
+    const exitCode = error.exitCode > 0 ? error.exitCode : 1
+    process.exitCode = exitCode
+    return exitCode
+  }
 }
 
 export interface DirectInvocationOptions {

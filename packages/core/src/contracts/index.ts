@@ -271,9 +271,13 @@ export interface BridgeGateway {
   /**
    * Called on `LaunchRequest`. Clears the user's agent sessions when
    * `sessions.resetOnLaunch` is enabled, preserving `lastJobId` and never
-   * clearing sessions while a job is active or awaiting approval.
+   * clearing sessions while a job is active or awaiting approval. Records
+   * the observed Echo `deviceId` when provided.
    */
-  startConversation(userId: string): Promise<ConversationResetResult>
+  startConversation(
+    userId: string,
+    deviceId?: string,
+  ): Promise<ConversationResetResult>
   /**
    * Called on `NewConversationIntent`. Clears the user's agent sessions and
    * `lastJobId` without deleting jobs or stored results.

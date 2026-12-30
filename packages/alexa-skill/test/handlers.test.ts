@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  dialogStrings,
+  dialogMessage,
   extractAgentHint,
   type AgentHintParseResult,
   type AskBridgeInput,
@@ -350,9 +350,27 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
 
       expect(spies.startConversation).toHaveBeenCalledWith(
         'amzn1.ask.account.test',
+        'amzn1.ask.device.test',
       )
       expect(spies.newConversation).not.toHaveBeenCalled()
       expect(endSession(response)).toBe(false)
+    })
+
+    it('passes undefined deviceId on LaunchRequest when Alexa omits it', async () => {
+      const spies = createGateway(locale)
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      const envelope = structuredClone(fixtures['launch']!)
+      const context = envelope['context'] as {
+        System: { device?: unknown }
+      }
+      delete context.System.device
+
+      await skill.invoke(envelope)
+
+      expect(spies.startConversation).toHaveBeenCalledWith(
+        'amzn1.ask.account.test',
+        undefined,
+      )
     })
 
     it('returns the live status on LaunchRequest when a job is running', async () => {
@@ -408,10 +426,101 @@ describe.each(['es-ES', 'es-MX', 'es-US', 'en-US'])(
 
         const response = await skill.invoke(fixtures['launch']!)
 
-        expect(speechOf(response)).toBe(dialogStrings(locale).welcome)
+        expect(speechOf(response)).toBe(
+          dialogMessage(locale, 'welcome', { agent: 'Claude Code' }),
+        )
         expect(endSession(response)).toBe(false)
       },
     )
+
+    it('interpolates the active agent into help, fallback and empty-slot prompts', async () => {
+      const spies = createGateway(locale)
+      spies.getActiveContext.mockResolvedValue({
+        agentId: 'codex',
+        agentDisplayName: 'Codex CLI',
+      })
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+
+      const helpResponse = await skill.invoke(fixtures['help']!)
+      expect(speechOf(helpResponse)).toBe(
+        dialogMessage(locale, 'help', { agent: 'Codex CLI' }),
+      )
+      expect(speechOf(helpResponse)).not.toContain('Claude')
+
+      const helpReprompt = (
+        helpResponse['response'] as {
+          reprompt?: { outputSpeech?: { ssml?: string } }
+        }
+      ).reprompt?.outputSpeech?.ssml
+      expect(helpReprompt).toContain(
+        dialogMessage(locale, 'helpReprompt', { agent: 'Codex CLI' }),
+      )
+
+      spies.getStatus.mockResolvedValueOnce({ found: false, speechText: '' })
+      const fallbackResponse = await skill.invoke(fixtures['fallback']!)
+      const fallbackBody = fallbackResponse['response'] as {
+        outputSpeech?: { ssml?: string }
+        reprompt?: { outputSpeech?: { ssml?: string } }
+      }
+      expect(fallbackBody.outputSpeech?.ssml).not.toContain('Claude')
+      expect(fallbackBody.reprompt?.outputSpeech?.ssml).toContain(
+        dialogMessage(locale, 'fallbackReprompt', { agent: 'Codex CLI' }),
+      )
+
+      const emptyAsk = structuredClone(fixtures['askAgent']!)
+      const askRequest = emptyAsk['request'] as {
+        intent: { slots?: Record<string, unknown> }
+      }
+      if (askRequest.intent.slots !== undefined) {
+        delete askRequest.intent.slots['query']
+      }
+      const emptyAskResponse = await skill.invoke(emptyAsk)
+      const emptyAskBody = emptyAskResponse['response'] as {
+        reprompt?: { outputSpeech?: { ssml?: string } }
+      }
+      expect(emptyAskBody.reprompt?.outputSpeech?.ssml).toContain(
+        dialogMessage(locale, 'askEmptyReprompt', { agent: 'Codex CLI' }),
+      )
+
+      const emptySwitch = structuredClone(fixtures['switchContext']!)
+      const switchRequest = emptySwitch['request'] as {
+        intent: { slots: Record<string, { value: string }> }
+      }
+      switchRequest.intent.slots['target']!.value = '   '
+      const emptySwitchResponse = await skill.invoke(emptySwitch)
+      const emptySwitchBody = emptySwitchResponse['response'] as {
+        reprompt?: { outputSpeech?: { ssml?: string } }
+      }
+      expect(emptySwitchBody.reprompt?.outputSpeech?.ssml).toContain(
+        dialogMessage(locale, 'switchEmptyReprompt', { agent: 'Codex CLI' }),
+      )
+    })
+
+    it('falls back to a grammatical generic phrase when no agent is available', async () => {
+      const spies = createGateway(locale)
+      spies.getActiveContext.mockRejectedValue(new Error('context unavailable'))
+      const skill = createBridgeSkill(spies.gateway, { defaultLocale: locale })
+      const generic = locale === 'en-US' ? 'your agent' : 'tu agente'
+
+      const guided = createBridgeSkill(spies.gateway, {
+        defaultLocale: locale,
+        dialogStyle: 'guided',
+      })
+      spies.getStatus.mockResolvedValueOnce({ found: false, speechText: '' })
+      const guidedResponse = await guided.invoke(fixtures['launch']!)
+      expect(speechOf(guidedResponse)).toBe(
+        dialogMessage(locale, 'welcome', { agent: generic }),
+      )
+
+      const helpResponse = await skill.invoke(fixtures['help']!)
+      expect(speechOf(helpResponse)).toBe(
+        dialogMessage(locale, 'help', { agent: generic }),
+      )
+      expect(speechOf(helpResponse)).not.toContain('Claude')
+      if (locale.startsWith('es')) {
+        expect(speechOf(helpResponse)).not.toContain('a el')
+      }
+    })
 
     it('starts an explicit new conversation and keeps the Alexa session open', async () => {
       const spies = createGateway(locale)

@@ -65,6 +65,16 @@ const APPROVAL_STATUSES: readonly ApprovalStatus[] = [
   'cancelled',
 ]
 
+function parsePositiveIntQuery(
+  raw: string | undefined,
+  defaultValue: number,
+): number {
+  if (raw === undefined) {
+    return defaultValue
+  }
+  return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN
+}
+
 function safeTokenEquals(provided: string, expected: string): boolean {
   const providedBuffer = Buffer.from(provided, 'utf8')
   const expectedBuffer = Buffer.from(expected, 'utf8')
@@ -242,8 +252,7 @@ export function createBridgeServers(
   localApp.get<{ Querystring: { limit?: string; status?: string } }>(
     '/api/jobs',
     async (request, reply) => {
-      const rawLimit = request.query.limit
-      const limit = rawLimit === undefined ? 20 : Number.parseInt(rawLimit, 10)
+      const limit = parsePositiveIntQuery(request.query.limit, 20)
       if (!Number.isFinite(limit) || limit < 1) {
         return reply.code(400).send({ error: 'invalid_limit' })
       }
@@ -286,13 +295,7 @@ export function createBridgeServers(
   localApp.get<{ Querystring: { status?: string; limit?: string } }>(
     '/api/approvals',
     async (request, reply) => {
-      const rawLimit = request.query.limit
-      const limit =
-        rawLimit === undefined
-          ? 20
-          : /^\d+$/.test(rawLimit)
-            ? Number.parseInt(rawLimit, 10)
-            : Number.NaN
+      const limit = parsePositiveIntQuery(request.query.limit, 20)
       if (!Number.isFinite(limit) || limit < 1) {
         return reply.code(400).send({ error: 'invalid_limit' })
       }

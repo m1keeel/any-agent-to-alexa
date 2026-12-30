@@ -520,6 +520,25 @@ describe('AskCliSkillPublisher + deploySkillPackage', () => {
     expect(calls(env)).toEqual([])
   })
 
+  it('rejects loopback or invalid endpoint URLs with ENDPOINT_INVALID before calling SMAPI', async () => {
+    const dir = tempDir()
+    const env = fakeEnv(dir)
+    for (const endpointUrl of [
+      'https://localhost/alexa',
+      'https://127.0.0.2/alexa',
+      'http://insecure.example.test/alexa',
+    ]) {
+      await expectPublisherError(
+        deploySkillPackage(publisherFor(env), {
+          settings: settings({ endpointUrl }),
+          ...deployOptions(),
+        }),
+        'ENDPOINT_INVALID',
+      )
+    }
+    expect(calls(env)).toEqual([])
+  })
+
   it('maps manifest create failures', async () => {
     const dir = tempDir()
     const env = fakeEnv(dir, {

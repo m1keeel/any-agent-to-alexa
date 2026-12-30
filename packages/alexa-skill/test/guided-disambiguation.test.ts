@@ -1153,7 +1153,9 @@ describe('SelectOptionIntent', () => {
     expect(speechOf(response)).toBe(
       dialogMessage(locale, 'fallbackContextHint'),
     )
-    expect(repromptOf(response)).toBe(strings.fallbackReprompt)
+    expect(repromptOf(response)).toBe(
+      dialogMessage(locale, 'fallbackReprompt', { agent: 'Claude Code' }),
+    )
   })
 })
 
@@ -1654,6 +1656,8 @@ describe('Yes/No and FallbackIntent state handling', () => {
       intentEnvelope(locale, 'AMAZON.FallbackIntent'),
     )
     expect(speechOf(idle)).toBe(dialogMessage(locale, 'fallbackContextHint'))
-    expect(repromptOf(idle)).toBe(strings.fallbackReprompt)
+    expect(repromptOf(idle)).toBe(
+      dialogMessage(locale, 'fallbackReprompt', { agent: 'Claude Code' }),
+    )
   })
 })

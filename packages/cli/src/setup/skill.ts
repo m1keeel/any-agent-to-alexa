@@ -372,19 +372,73 @@ export interface EnsureEndpointOptions {
 }
 
 export type EnsureEndpointResult =
-  | { ok: true; endpointUrl: string; tunnel?: TunnelSuggestion }
-  | { ok: false; code: 'ENDPOINT_REQUIRED'; message: string }
+  | {
+      ok: true
+      endpointUrl: string
+      tunnel?: TunnelSuggestion
+      endpointNotice?: string
+    }
+  | {
+      ok: false
+      code: 'ENDPOINT_REQUIRED' | 'ENDPOINT_INVALID'
+      message: string
+    }
   | { ok: false; cancelled: true }
 
 export const PLACEHOLDER_ENDPOINT_MESSAGE =
   'Replace the placeholder endpoint with your public HTTPS URL ending in /alexa.'
 
-function parseEndpoint(value: string): string | undefined {
-  if (isPlaceholderEndpointUrl(value)) {
+export function endpointNormalizationNotice(
+  original: string | undefined,
+  normalized: string,
+): string | undefined {
+  if (original === undefined) {
     return undefined
   }
+  return original.trim() !== normalized
+    ? `Normalized endpoint URL trailing slash: ${normalized}`
+    : undefined
+}
+
+function endpointInvalidMessage(message: string | undefined): string {
+  return /loopback/i.test(message ?? '')
+    ? (message ??
+        'endpointUrl must be a publicly reachable HTTPS host, not a loopback address')
+    : 'The endpoint must be an HTTPS URL ending in /alexa, without credentials, query, or fragment.'
+}
+
+function isLoopbackEndpointMessage(message: string | undefined): boolean {
+  return /loopback/i.test(message ?? '')
+}
+
+type EndpointParseResult =
+  | { ok: true; endpointUrl: string }
+  | {
+      ok: false
+      code: 'ENDPOINT_REQUIRED' | 'ENDPOINT_INVALID'
+      message: string
+    }
+
+function parseEndpoint(value: string): EndpointParseResult {
+  if (isPlaceholderEndpointUrl(value)) {
+    return {
+      ok: false,
+      code: 'ENDPOINT_REQUIRED',
+      message: PLACEHOLDER_ENDPOINT_MESSAGE,
+    }
+  }
   const result = AlexaEndpointUrlSchema.safeParse(value.trim())
-  return result.success ? result.data : undefined
+  if (!result.success) {
+    const message = result.error.issues[0]?.message
+    return {
+      ok: false,
+      code: isLoopbackEndpointMessage(message)
+        ? 'ENDPOINT_INVALID'
+        : 'ENDPOINT_REQUIRED',
+      message: endpointInvalidMessage(message),
+    }
+  }
+  return { ok: true, endpointUrl: result.data }
 }
 
 export async function ensureEndpointUrl(
@@ -395,16 +449,11 @@ export async function ensureEndpointUrl(
     options.endpointUrl.trim() !== '' &&
     !isPlaceholderEndpointUrl(options.endpointUrl)
   ) {
-    const endpointUrl = parseEndpoint(options.endpointUrl)
-    if (endpointUrl === undefined) {
-      return {
-        ok: false,
-        code: 'ENDPOINT_REQUIRED',
-        message:
-          'The endpoint must be an HTTPS URL ending in /alexa, without credentials, query, or fragment.',
-      }
+    const result = parseEndpoint(options.endpointUrl)
+    if (!result.ok) {
+      return result
     }
-    return { ok: true, endpointUrl }
+    return { ok: true, endpointUrl: result.endpointUrl }
   }
 
   const env = options.env ?? process.env
@@ -466,9 +515,8 @@ export async function ensureEndpointUrl(
       if (isPlaceholderEndpointUrl(effective)) {
         return PLACEHOLDER_ENDPOINT_MESSAGE
       }
-      return parseEndpoint(effective) === undefined
-        ? 'Enter an HTTPS URL ending in /alexa, without credentials, query, or fragment.'
-        : undefined
+      const parsed = parseEndpoint(effective)
+      return parsed.ok ? undefined : parsed.message
     },
   })
   if (answer === null) {
@@ -483,16 +531,20 @@ export async function ensureEndpointUrl(
       message: PLACEHOLDER_ENDPOINT_MESSAGE,
     }
   }
-  const endpointUrl = parseEndpoint(resolvedAnswer)
-  if (endpointUrl === undefined) {
-    return {
-      ok: false,
-      code: 'ENDPOINT_REQUIRED',
-      message:
-        'The endpoint must be an HTTPS URL ending in /alexa, without credentials, query, or fragment.',
-    }
+  const parsed = parseEndpoint(resolvedAnswer)
+  if (!parsed.ok) {
+    return parsed
   }
-  return { ok: true, endpointUrl, tunnel }
+  const endpointNotice = endpointNormalizationNotice(
+    resolvedAnswer,
+    parsed.endpointUrl,
+  )
+  return {
+    ok: true,
+    endpointUrl: parsed.endpointUrl,
+    tunnel,
+    ...(endpointNotice !== undefined ? { endpointNotice } : {}),
+  }
 }
 
 export interface ResolveVendorOptions {

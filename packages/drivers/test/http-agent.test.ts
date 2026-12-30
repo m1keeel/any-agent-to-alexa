@@ -267,6 +267,168 @@ describe('HttpAgentDriver webhook', () => {
       detail: 'GET /health -> 200',
     })
   })
+
+  it('formats common network failures cleanly for healthchecks', async () => {
+    const causeError = (message: string, code: string): TypeError => {
+      const error = new TypeError(message)
+      ;(error as TypeError & { cause?: unknown }).cause = Object.assign(
+        new Error(message),
+        { code },
+      )
+      return error
+    }
+    const cases: Array<{
+      label: string
+      error: unknown
+      expected: string
+    }> = [
+      {
+        label: 'cause ECONNREFUSED',
+        error: causeError('fetch failed', 'ECONNREFUSED'),
+        expected:
+          'GET /health failed: connection refused (is the agent server running?)',
+      },
+      {
+        label: 'Bun message ECONNREFUSED',
+        error: new Error(
+          'ECONNREFUSED: Unable to connect. Is the computer able to access the url?',
+        ),
+        expected:
+          'GET /health failed: connection refused (is the agent server running?)',
+      },
+      {
+        label: 'cause ENOTFOUND',
+        error: causeError('fetch failed', 'ENOTFOUND'),
+        expected: 'GET /health failed: DNS lookup failed for host',
+      },
+      {
+        label: 'cause EAI_AGAIN',
+        error: causeError('fetch failed', 'EAI_AGAIN'),
+        expected: 'GET /health failed: DNS lookup failed for host',
+      },
+      {
+        label: 'Bun message EPERM',
+        error: new Error('EPERM: Was there a typo in the url or port?'),
+        expected: 'GET /health failed: network access denied (EPERM/EACCES)',
+      },
+      {
+        label: 'cause EACCES',
+        error: causeError('fetch failed', 'EACCES'),
+        expected: 'GET /health failed: network access denied (EPERM/EACCES)',
+      },
+      {
+        label: 'AbortError',
+        error: Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+        }),
+        expected: 'GET /health failed: request timed out',
+      },
+      {
+        label: 'AbortError with arbitrary string code',
+        error: Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+          code: 'ABORT_ERR',
+        }),
+        expected: 'GET /health failed: request timed out',
+      },
+      {
+        label: 'network code in cause beats unknown outer code',
+        error: (() => {
+          const error = Object.assign(new TypeError('fetch failed'), {
+            code: 'ERR_CUSTOM',
+          })
+          ;(error as TypeError & { cause?: unknown }).cause = Object.assign(
+            new Error('connect ECONNREFUSED'),
+            { code: 'ECONNREFUSED' },
+          )
+          return error
+        })(),
+        expected:
+          'GET /health failed: connection refused (is the agent server running?)',
+      },
+      {
+        label: 'explicit network code beats AbortError name',
+        error: Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+          code: 'EPERM',
+        }),
+        expected: 'GET /health failed: network access denied (EPERM/EACCES)',
+      },
+      {
+        label: 'timeout message',
+        error: new Error('Request timed out after 3000 ms'),
+        expected: 'GET /health failed: request timed out',
+      },
+      {
+        label: 'ECONNREFUSED beats timeout wording',
+        error: (() => {
+          const error = new TypeError('request aborted after timeout')
+          ;(error as TypeError & { cause?: unknown }).cause = Object.assign(
+            new Error('connect failed'),
+            { code: 'ECONNREFUSED' },
+          )
+          return error
+        })(),
+        expected:
+          'GET /health failed: connection refused (is the agent server running?)',
+      },
+      {
+        label: 'EPERM beats aborted wording',
+        error: (() => {
+          const error = new TypeError('timeout aborted')
+          ;(error as TypeError & { cause?: unknown }).cause = Object.assign(
+            new Error('denied'),
+            { code: 'EPERM' },
+          )
+          return error
+        })(),
+        expected: 'GET /health failed: network access denied (EPERM/EACCES)',
+      },
+      {
+        label: 'explicit ETIMEDOUT code',
+        error: Object.assign(new Error('socket failed'), { code: 'ETIMEDOUT' }),
+        expected: 'GET /health failed: request timed out',
+      },
+      {
+        label: 'aborted TLS message is not a timeout',
+        error: new Error('TLS handshake aborted'),
+        expected: 'GET /health failed: TLS handshake aborted',
+      },
+      {
+        label: 'unknown failure',
+        error: new Error('socket hang up'),
+        expected: 'GET /health failed: socket hang up',
+      },
+    ]
+    for (const entry of cases) {
+      const driver = new HttpAgentDriver({
+        fetchImpl: (async () => {
+          throw entry.error
+        }) as unknown as typeof fetch,
+      })
+      expect(
+        await driver.healthcheck({ baseUrl: 'https://agent.example.test' }),
+        entry.label,
+      ).toEqual({ ok: false, detail: entry.expected })
+    }
+  })
+
+  it('preserves the configured health path in network failure details', async () => {
+    const driver = new HttpAgentDriver({
+      fetchImpl: (async () => {
+        throw new Error('EPERM: Was there a typo in the url or port?')
+      }) as unknown as typeof fetch,
+    })
+    expect(
+      await driver.healthcheck({
+        baseUrl: 'https://agent.example.test',
+        healthPath: '/ready',
+      }),
+    ).toEqual({
+      ok: false,
+      detail: 'GET /ready failed: network access denied (EPERM/EACCES)',
+    })
+  })
 })
 
 describe('HttpAgentDriver runs mode', () => {
@@ -334,6 +496,98 @@ describe('HttpAgentDriver runs mode', () => {
     await waitFor(() => server.state.cancels === 1)
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(events.some(settled)).toBe(false)
+  })
+})
+
+describe('HttpAgentDriver network failure formatting', () => {
+  const jsonResponse = (payload: unknown): Response =>
+    new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+
+  it('formats webhook request failures with the POST path', async () => {
+    const events: NormalizedEvent[] = []
+    const driver = new HttpAgentDriver({
+      fetchImpl: (async () => {
+        throw new Error('EPERM: Was there a typo in the url or port?')
+      }) as unknown as typeof fetch,
+    })
+    await driver.startRun(
+      input(),
+      {
+        baseUrl: 'https://agent.example.test',
+        mode: 'webhook',
+        requestPath: '/custom/ask',
+      },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'HTTP_AGENT_REQUEST_FAILED',
+      message: 'POST /custom/ask failed: network access denied (EPERM/EACCES)',
+    })
+  })
+
+  it('formats runs poll failures with the GET poll path after creation', async () => {
+    let calls = 0
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+    })
+    const fetchError = new TypeError('fetch failed')
+    ;(fetchError as TypeError & { cause?: unknown }).cause = cause
+    const events: NormalizedEvent[] = []
+    const driver = new HttpAgentDriver({
+      fetchImpl: (async () => {
+        calls += 1
+        if (calls === 1) {
+          return jsonResponse({ runId: 'run-1', status: 'running' })
+        }
+        throw fetchError
+      }) as unknown as typeof fetch,
+    })
+    await driver.startRun(
+      input(),
+      {
+        baseUrl: 'https://agent.example.test',
+        mode: 'runs',
+        runsPath: '/v1/runs',
+        pollIntervalMs: 50,
+      },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'HTTP_AGENT_REQUEST_FAILED',
+      message:
+        'GET /v1/runs/run-1 failed: connection refused (is the agent server running?)',
+    })
+    expect(calls).toBe(2)
+  })
+
+  it('formats openai-chat request failures with the POST chat path', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+    })
+    const fetchError = new TypeError('fetch failed')
+    ;(fetchError as TypeError & { cause?: unknown }).cause = cause
+    const events: NormalizedEvent[] = []
+    const driver = new HttpAgentDriver({
+      fetchImpl: (async () => {
+        throw fetchError
+      }) as unknown as typeof fetch,
+    })
+    await driver.startRun(
+      input(),
+      { baseUrl: 'https://agent.example.test', mode: 'openai-chat' },
+      (event) => events.push(event),
+    )
+    await waitFor(() => events.some(settled))
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      code: 'HTTP_AGENT_REQUEST_FAILED',
+      message:
+        'POST /chat/completions failed: connection refused (is the agent server running?)',
+    })
   })
 })
 

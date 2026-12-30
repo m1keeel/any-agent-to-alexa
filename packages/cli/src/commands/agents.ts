@@ -23,6 +23,7 @@ import {
 } from '../config/editable-state.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { promptAgentConfiguration } from '../setup/prompts.js'
+import { formatTable } from '../ui/output.js'
 import {
   emitResult,
   createCommandContext,
@@ -291,15 +292,26 @@ export async function runAgentsList(
     default: loaded.config.defaults.agentId === id,
     securityMode: agent.securityMode ?? loaded.config.defaults.securityMode,
   }))
-  const human = [
-    'ID\tDRIVER\tDISPLAY NAME\tALIASES\tENABLED\tDEFAULT\tSECURITY',
-    ...rows.map(
-      (row) =>
-        `${row.id}\t${row.driver}\t${row.displayName}\t${row.aliases.join(', ')}\t${String(
-          row.enabled,
-        )}\t${String(row.default)}\t${row.securityMode}`,
-    ),
-  ]
+  const human = formatTable(
+    [
+      'ID',
+      'DRIVER',
+      'DISPLAY NAME',
+      'ALIASES',
+      'ENABLED',
+      'DEFAULT',
+      'SECURITY',
+    ],
+    rows.map((row) => [
+      row.id,
+      row.driver,
+      row.displayName,
+      row.aliases.join(', '),
+      String(row.enabled),
+      String(row.default),
+      row.securityMode,
+    ]),
+  )
   return emitResult(
     context.io,
     {
@@ -448,14 +460,22 @@ export async function runAgentsAdd(
       }
       identity = prompted
     } else {
+      const normalizedId = slugifyId(options.id ?? template.defaultId)
       identity = {
-        id: slugifyId(options.id ?? template.defaultId),
+        id: normalizedId,
         displayName: options.displayName?.trim() || template.displayName,
         aliases: normalizeAliases(
           options.alias !== undefined && options.alias.length > 0
             ? options.alias
             : template.defaultAliases,
         ),
+      }
+      if (
+        options.id !== undefined &&
+        normalizedId !== options.id &&
+        context.options.json !== true
+      ) {
+        context.io.err(`Normalized ID "${options.id}" to "${normalizedId}".`)
       }
     }
     if (identity.id in record(loaded.raw['agents'])) {

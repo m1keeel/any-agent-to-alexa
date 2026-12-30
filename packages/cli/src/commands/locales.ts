@@ -12,6 +12,7 @@ import {
 import { localeLabel, isSupportedLocale } from '../catalog/locales.js'
 import { cloneRecord, type JsonRecord } from '../setup/planner.js'
 import { manualAlexaUpdateReminder } from '../setup/next-steps.js'
+import { formatTable } from '../ui/output.js'
 import {
   createCommandContext,
   emitResult,
@@ -107,13 +108,15 @@ export async function runLocalesList(
     enabled: enabled.includes(locale),
     default: defaultLocale === locale,
   }))
-  const human = [
-    'LOCALE\tENABLED\tDEFAULT\tLABEL',
-    ...rows.map(
-      (row) =>
-        `${row.locale}\t${String(row.enabled)}\t${String(row.default)}\t${row.label}`,
-    ),
-  ]
+  const human = formatTable(
+    ['LOCALE', 'ENABLED', 'DEFAULT', 'LABEL'],
+    rows.map((row) => [
+      row.locale,
+      String(row.enabled),
+      String(row.default),
+      row.label,
+    ]),
+  )
   return emitResult(
     context.io,
     {

@@ -245,6 +245,9 @@ switch (command) {
     break
   }
   case 'get-skill-status': {
+    if (scenario === 'status-404') {
+      fail('404 Not Found')
+    }
     if (scenario === 'invalid-status-json') {
       process.stdout.write('not json\n')
       process.exit(0)

@@ -374,12 +374,12 @@ function validateEndpointUrl(endpointUrl: string | undefined): string {
   const result = AlexaEndpointUrlSchema.safeParse(endpointUrl)
   if (!result.success) {
     throw new SkillPublisherError(
-      'ENDPOINT_REQUIRED',
+      'ENDPOINT_INVALID',
       result.error.issues[0]?.message ??
         'The endpoint must be an HTTPS URL ending in /alexa.',
     )
   }
-  return endpointUrl
+  return result.data
 }
 
 function resolveVendorId(

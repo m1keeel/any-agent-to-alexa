@@ -25,6 +25,7 @@ export {
   defaultInvocationName,
   enabledLocalesOf,
   invocationNameOf,
+  normalizeAlexaEndpointUrl,
   normalizeInvocationName,
   validateInvocationName,
   validateInvocationNameForLocale,

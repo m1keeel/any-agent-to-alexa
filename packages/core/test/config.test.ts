@@ -16,6 +16,7 @@ import {
   enabledLocalesOf,
   invocationNameOf,
   loadConfig,
+  normalizeAlexaEndpointUrl,
   parseConfig,
   resolveConfigPath,
   SESSIONS_TTL_MAX_MS,
@@ -412,13 +413,16 @@ describe('BridgeConfigSchema', () => {
     expect(InvocationNameSchema.parse('  MI   Agente  ')).toBe('mi agente')
   })
 
-  it('accepts only HTTPS /alexa endpoint URLs', () => {
-    expect(
-      AlexaEndpointUrlSchema.safeParse('https://example.test/alexa').success,
-    ).toBe(true)
-    expect(
-      AlexaEndpointUrlSchema.safeParse('https://example.test/alexa/').success,
-    ).toBe(true)
+  it('accepts only public HTTPS /alexa endpoint URLs and normalizes a trailing slash', () => {
+    expect(AlexaEndpointUrlSchema.parse('https://example.test/alexa')).toBe(
+      'https://example.test/alexa',
+    )
+    expect(AlexaEndpointUrlSchema.parse('https://example.test/alexa/')).toBe(
+      'https://example.test/alexa',
+    )
+    expect(normalizeAlexaEndpointUrl('https://example.com/alexa/')).toBe(
+      'https://example.com/alexa',
+    )
     for (const value of [
       'http://example.test/alexa',
       'https://user:pass@example.test/alexa',
@@ -428,6 +432,33 @@ describe('BridgeConfigSchema', () => {
     ]) {
       expect(AlexaEndpointUrlSchema.safeParse(value).success, value).toBe(false)
     }
+    for (const value of [
+      'https://localhost/alexa',
+      'https://LOCALHOST/alexa',
+      'https://127.0.0.1/alexa',
+      'https://127.0.0.2/alexa',
+      'https://127.255.255.255/alexa',
+      'https://0.0.0.0/alexa',
+      'https://[::1]/alexa',
+      'https://[0:0:0:0:0:0:0:1]/alexa',
+      'https://[::]/alexa',
+      'https://[0:0:0:0:0:0:0:0]/alexa',
+      'https://[::ffff:127.0.0.1]/alexa',
+      'https://[::ffff:7f00:2]/alexa',
+      'https://[::ffff:0.0.0.0]/alexa',
+      'https://foo.localhost/alexa',
+    ]) {
+      const result = AlexaEndpointUrlSchema.safeParse(value)
+      expect(result.success, value).toBe(false)
+      if (!result.success) {
+        expect(result.error.issues[0]?.message).toBe(
+          'endpointUrl must be a publicly reachable HTTPS host, not a loopback address',
+        )
+      }
+    }
+    expect(AlexaEndpointUrlSchema.safeParse('https://::1/alexa').success).toBe(
+      false,
+    )
   })
 })
 

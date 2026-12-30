@@ -57,6 +57,99 @@ function joinUrl(baseUrl: string, path: string): string {
   return `${base}${suffix}`
 }
 
+const NETWORK_ERROR_CODE_PATTERN =
+  /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPERM|EACCES|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)\b/
+
+function errorCodeOf(error: unknown): string | undefined {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (
+    current !== null &&
+    typeof current === 'object' &&
+    !seen.has(current)
+  ) {
+    seen.add(current)
+    const record = current as {
+      code?: unknown
+      message?: unknown
+      cause?: unknown
+    }
+    if (typeof record.code === 'string' && record.code !== '') {
+      const match = NETWORK_ERROR_CODE_PATTERN.exec(record.code)
+      if (match?.[1] !== undefined) {
+        return match[1]
+      }
+    }
+    if (typeof record.message === 'string') {
+      const match = NETWORK_ERROR_CODE_PATTERN.exec(record.message)
+      if (match?.[1] !== undefined) {
+        return match[1]
+      }
+    }
+    current = record.cause
+  }
+  return undefined
+}
+
+function isTimeoutError(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (
+    current !== null &&
+    typeof current === 'object' &&
+    !seen.has(current)
+  ) {
+    seen.add(current)
+    const record = current as {
+      name?: unknown
+      message?: unknown
+      cause?: unknown
+    }
+    if (record.name === 'AbortError' || record.name === 'TimeoutError') {
+      return true
+    }
+    if (
+      typeof record.message === 'string' &&
+      /\btimed out\b/i.test(record.message)
+    ) {
+      return true
+    }
+    current = record.cause
+  }
+  return false
+}
+
+function formatHttpFailure(
+  method: string,
+  path: string,
+  error: unknown,
+): string {
+  const prefix = `${method} ${path} failed`
+  const code = errorCodeOf(error)
+  switch (code) {
+    case 'ETIMEDOUT':
+    case 'UND_ERR_CONNECT_TIMEOUT':
+    case 'UND_ERR_HEADERS_TIMEOUT':
+    case 'UND_ERR_BODY_TIMEOUT':
+      return `${prefix}: request timed out`
+    case 'ECONNREFUSED':
+      return `${prefix}: connection refused (is the agent server running?)`
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return `${prefix}: DNS lookup failed for host`
+    case 'EPERM':
+    case 'EACCES':
+      return `${prefix}: network access denied (EPERM/EACCES)`
+    default:
+      break
+  }
+  if (code === undefined && isTimeoutError(error)) {
+    return `${prefix}: request timed out`
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return message === '' ? prefix : `${prefix}: ${message}`
+}
+
 function payloadText(value: unknown): string {
   if (typeof value === 'string') {
     return value
@@ -167,7 +260,7 @@ export class HttpAgentDriver implements AgentDriver {
     } catch (error) {
       return {
         ok: false,
-        detail: `GET ${http.healthPath} failed: ${(error as Error).message}`,
+        detail: formatHttpFailure('GET', http.healthPath, error),
       }
     }
   }
@@ -270,7 +363,10 @@ export class HttpAgentDriver implements AgentDriver {
           record['message']
         emitOnce({ type: 'completed', rawText: payloadText(result) })
       } catch (error) {
-        fail('HTTP_AGENT_REQUEST_FAILED', (error as Error).message)
+        fail(
+          'HTTP_AGENT_REQUEST_FAILED',
+          formatHttpFailure('POST', config.requestPath, error),
+        )
       }
     })()
 
@@ -292,6 +388,7 @@ export class HttpAgentDriver implements AgentDriver {
     let remoteRunId: string | undefined
     let wakePoll: (() => void) | undefined
     let pollTimer: NodeJS.Timeout | undefined
+    let lastRequest = { method: 'POST', path: config.runsPath }
     const controllers = new Set<AbortController>()
 
     const emitOnce = (event: NormalizedEvent): void => {
@@ -423,13 +520,12 @@ export class HttpAgentDriver implements AgentDriver {
             return
           }
 
-          const polled = await requestJson(
-            joinUrl(
-              config.baseUrl,
-              `${config.runsPath}/${encodeURIComponent(remoteRunId)}`,
-            ),
-            { method: 'GET', headers: this.headers(config) },
-          )
+          const pollPath = `${config.runsPath}/${encodeURIComponent(remoteRunId)}`
+          lastRequest = { method: 'GET', path: pollPath }
+          const polled = await requestJson(joinUrl(config.baseUrl, pollPath), {
+            method: 'GET',
+            headers: this.headers(config),
+          })
           if (
             polled.response.status === 401 ||
             polled.response.status === 403
@@ -490,7 +586,10 @@ export class HttpAgentDriver implements AgentDriver {
           }
         }
       } catch (error) {
-        fail('HTTP_AGENT_REQUEST_FAILED', (error as Error).message)
+        fail(
+          'HTTP_AGENT_REQUEST_FAILED',
+          formatHttpFailure(lastRequest.method, lastRequest.path, error),
+        )
       }
     })()
 
@@ -597,7 +696,10 @@ export class HttpAgentDriver implements AgentDriver {
         }
         emitOnce({ type: 'completed', rawText: content })
       } catch (error) {
-        fail('HTTP_AGENT_REQUEST_FAILED', (error as Error).message)
+        fail(
+          'HTTP_AGENT_REQUEST_FAILED',
+          formatHttpFailure('POST', path, error),
+        )
       }
     })()
 

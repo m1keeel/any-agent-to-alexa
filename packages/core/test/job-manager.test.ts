@@ -840,6 +840,72 @@ describe('JobManager', () => {
     expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
   })
 
+  it('records the observed deviceId even when resetOnLaunch is false', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: false },
+    })
+    store.upsertSession('u1', 'claude', '', 'kept-session')
+
+    const reset = await manager.startConversation(
+      'u1',
+      '  amzn1.ask.device.echo  ',
+    )
+    expect(reset.sessionsCleared).toBe(0)
+    expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
+    expect(store.getUserContext('u1')?.lastDeviceId).toBe(
+      'amzn1.ask.device.echo',
+    )
+    expect(store.getLastObservedDevice()).toMatchObject({
+      userId: 'u1',
+      deviceId: 'amzn1.ask.device.echo',
+    })
+  })
+
+  it('records the observed deviceId even while an active job blocks session reset', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({
+      driver,
+      sessions: { resetOnLaunch: true },
+    })
+    store.upsertSession('u1', 'claude', '', 'kept-session')
+    insertJob(store, 'running')
+
+    const reset = await manager.startConversation(
+      'u1',
+      'amzn1.ask.device.active',
+    )
+    expect(reset.sessionsCleared).toBe(0)
+    expect(store.getSession('u1', 'claude', '')).toBe('kept-session')
+    expect(store.getUserContext('u1')?.lastDeviceId).toBe(
+      'amzn1.ask.device.active',
+    )
+  })
+
+  it('ignores blank deviceId values on startConversation', async () => {
+    const driver = fakeDriver(async (_input, emit) => {
+      emit({ type: 'completed', rawText: 'ok' })
+      return handle()
+    })
+    const { manager, store } = setup({ driver })
+    store.upsertUserContext('u1', { lastDeviceId: 'previous-device' })
+
+    await manager.startConversation('u1', '   ')
+    expect(store.getUserContext('u1')?.lastDeviceId).toBe('previous-device')
+
+    const fresh = setup({ driver })
+    await fresh.manager.startConversation('u1', '')
+    expect(fresh.store.getUserContext('u1')?.lastDeviceId ?? null).toBeNull()
+    expect(fresh.store.getLastObservedDevice()).toBeNull()
+  })
+
   it.each(['running', 'needs_approval'] as const)(
     'preserves sessions when resetOnLaunch=true and a %s job is active',
     async (status) => {

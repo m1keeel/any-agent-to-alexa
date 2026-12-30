@@ -19,8 +19,8 @@ afterEach(() => {
 
 const ES: SpeechStrings = {
   welcome:
-    'Hola, soy tu puente de agentes. Puedes decir: dile a Claude que revise los tests, o pregunta cuál es el estado.',
-  welcomeReprompt: 'Di: dile a Claude que revise los tests.',
+    'Hola, soy tu puente de agentes. Puedes decir: dile a {agent} que revise los tests, o pregunta cuál es el estado.',
+  welcomeReprompt: 'Di: dile a {agent} que revise los tests.',
   welcomeLiveAgent: '{agent} en línea. Te escucho.',
   welcomeLiveNoAgent: '¿Con qué agente quieres hablar?',
   welcomeLiveNoAgentReprompt: 'Dime con qué agente quieres hablar.',
@@ -41,20 +41,20 @@ const ES: SpeechStrings = {
   askEmpty:
     'No he entendido la petición. Dime qué quieres preguntarle al agente.',
   askEmptyReprompt:
-    'Por ejemplo: dile a Claude que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
+    'Por ejemplo: dile a {agent} que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
   switchEmpty: 'Dime a qué agente o proyecto quieres cambiar.',
   switchEmptyReprompt:
-    'Por ejemplo: cambia a Claude, o usa el proyecto backend.',
+    'Por ejemplo: cambia a {agent}, o usa el proyecto backend.',
   newConversation:
     'He empezado una conversación nueva y he olvidado la tarea anterior. ¿Qué quieres preguntar?',
-  help: 'Puedes decir: dile a Claude que revise los tests, dime qué archivos hay, o ahora crea una lista de tareas. También puedes cambiar de agente, iniciar una conversación nueva, preguntar cómo va, pedir el resultado, cancelar la tarea, o di salir para cerrar.',
+  help: 'Puedes decir: dile a {agent} que revise los tests, dime qué archivos hay, o ahora crea una lista de tareas. También puedes cambiar de agente, iniciar una conversación nueva, preguntar cómo va, pedir el resultado, cancelar la tarea, o di salir para cerrar.',
   helpReprompt:
-    'Prueba con: dile a Claude que revise los tests, o dime qué archivos hay.',
+    'Prueba con: dile a {agent} que revise los tests, o dime qué archivos hay.',
   goodbye: 'Hasta luego.',
   fallback:
-    'No te he entendido. Empieza con una frase como: dile a Claude que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
+    'No te he entendido. Empieza con una frase como: dile a {agent} que revise los tests, o dime qué archivos hay. Di salir para cerrar.',
   fallbackReprompt:
-    'Por ejemplo: dile a Claude que revise los tests, o dime qué archivos hay.',
+    'Por ejemplo: dile a {agent} que revise los tests, o dime qué archivos hay.',
   confirmPinEmpty:
     'No he entendido el PIN. Di: confirmo con pin, seguido de tu código de cuatro dígitos.',
   confirmPinReprompt: 'Por ejemplo: confirmo con pin uno dos tres cuatro.',
@@ -99,8 +99,8 @@ const ES: SpeechStrings = {
 
 const EN: SpeechStrings = {
   welcome:
-    'Hi, I am your agent bridge. You can say: tell Claude to check the tests, or ask what the status is.',
-  welcomeReprompt: 'Say: tell Claude to check the tests.',
+    'Hi, I am your agent bridge. You can say: tell {agent} to check the tests, or ask what the status is.',
+  welcomeReprompt: 'Say: tell {agent} to check the tests.',
   welcomeLiveAgent: '{agent} is on the line. Go ahead.',
   welcomeLiveNoAgent: 'Which agent would you like to talk to?',
   welcomeLiveNoAgentReprompt: 'Tell me which agent you would like to talk to.',
@@ -120,20 +120,20 @@ const EN: SpeechStrings = {
   noUtterance: 'No',
   askEmpty: 'I did not catch the request. Tell me what to ask the agent.',
   askEmptyReprompt:
-    'For example: tell Claude to check the tests, or tell me what files exist. Say stop or close to end the call.',
+    'For example: tell {agent} to check the tests, or tell me what files exist. Say stop or close to end the call.',
   switchEmpty: 'Tell me which agent or project to switch to.',
   switchEmptyReprompt:
-    'For example: switch to Claude, or use the backend project.',
+    'For example: switch to {agent}, or use the backend project.',
   newConversation:
     'I started a new conversation and forgot the previous task. What would you like to ask?',
-  help: 'You can say: tell Claude to check the tests, tell me what files exist, or now create a task list. You can also switch agents, start a new conversation, ask how it is going, read the result, cancel the task, or say stop or close to end the call.',
+  help: 'You can say: tell {agent} to check the tests, tell me what files exist, or now create a task list. You can also switch agents, start a new conversation, ask how it is going, read the result, cancel the task, or say stop or close to end the call.',
   helpReprompt:
-    'Try: tell Claude to check the tests, or tell me what files exist.',
+    'Try: tell {agent} to check the tests, or tell me what files exist.',
   goodbye: 'Goodbye.',
   fallback:
-    'I did not understand. Start with a phrase like: tell Claude to check the tests, or tell me what files exist. Say stop or close to end the call.',
+    'I did not understand. Start with a phrase like: tell {agent} to check the tests, or tell me what files exist. Say stop or close to end the call.',
   fallbackReprompt:
-    'For example: tell Claude to check the tests, or tell me what files exist.',
+    'For example: tell {agent} to check the tests, or tell me what files exist.',
   confirmPinEmpty:
     'I did not catch the PIN. Say: confirm with pin, followed by your four digit code.',
   confirmPinReprompt: 'For example: confirm with pin one two three four.',
