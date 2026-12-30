@@ -843,10 +843,13 @@ export function isDirectInvocation(
     typeof versions.bun === 'string' && versions.bun.length > 0
       ? versions.bun
       : undefined
+  if (bunVersion !== undefined && options.isBunMain === true) {
+    return true
+  }
   if (
     isStandaloneBunBinary(
       bunVersion !== undefined ? { bun: bunVersion } : undefined,
-      moduleUrl,
+      options.moduleUrl,
     )
   ) {
     return argv1 !== undefined || options.isBunMain === true
@@ -865,7 +868,6 @@ export function isDirectInvocation(
 function invokedDirectly(): boolean {
   return isDirectInvocation({
     argv1: process.argv[1],
-    moduleUrl: import.meta.url,
     isBunMain: (import.meta as ImportMeta & { main?: boolean }).main === true,
     versions: { bun: process.versions.bun },
   })

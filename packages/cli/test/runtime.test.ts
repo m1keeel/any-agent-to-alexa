@@ -35,6 +35,30 @@ describe('isStandaloneBunBinary', () => {
     expect(
       isStandaloneBunBinary(
         { bun: '1.5.0' },
+        'file:///B:/%7EBUN/root/packages/cli/src/index.ts',
+      ),
+    ).toBe(true)
+    expect(
+      isStandaloneBunBinary(
+        { bun: '1.5.0' },
+        'file:///B:%5C~BUN%5Croot%5Cpackages%5Ccli%5Csrc%5Cindex.ts',
+      ),
+    ).toBe(true)
+    expect(
+      isStandaloneBunBinary(
+        { bun: '1.5.0' },
+        'B:\\~BUN\\root\\packages\\cli\\src\\index.ts',
+      ),
+    ).toBe(true)
+    expect(
+      isStandaloneBunBinary(
+        { bun: '1.5.0' },
+        'file:///%24bunfs/root/packages/cli/src/index.ts',
+      ),
+    ).toBe(true)
+    expect(
+      isStandaloneBunBinary(
+        { bun: '1.5.0' },
         'file:///repo/packages/cli/src/runtime.ts',
       ),
     ).toBe(false)
