@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 400" width="980" height="400" fill="none" role="img" aria-labelledby="lifecycle-light-title lifecycle-light-desc">
+  <title id="lifecycle-light-title">Wait-with-Budget and Live-Call Request Lifecycle</title>
+  <desc id="lifecycle-light-desc">Spoken requests verify policy and run within a 5 second sync budget; fast replies speak immediately while longer runs stream progressive responses and resolve via voice check-ins or async Echo alerts.</desc>
+
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4A5568" />
+    </marker>
+    <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0077A8" />
+    </marker>
+    <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2E5AA8" />
+    </marker>
+    <style>
+      .eyebrow { font-family: 'Geist Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; font-size: 8px; font-weight: 500; letter-spacing: 0.14em; }
+      .node-name { font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #141923; }
+      .sublabel { font-family: 'Geist Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; font-size: 9.5px; font-weight: 400; fill: #4A5568; }
+      .row-sub { font-family: 'Geist Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; font-size: 9px; font-weight: 400; fill: #525E70; }
+      .arrow-label { font-family: 'Geist Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; font-size: 8px; font-weight: 500; letter-spacing: 0.08em; }
+      .legend-text { font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 400; fill: #4A5568; }
+    </style>
+  </defs>
+
+  <!-- Flat paper background (zero rounded corners) -->
+  <rect x="0" y="0" width="980" height="400" fill="#F6F7F9" />
+
+  <!-- Editorial top header -->
+  <text x="32" y="28" class="eyebrow" fill="#525E70">LIFECYCLE · WAIT-WITH-BUDGET &amp; LIVE-CALL</text>
+  <text x="948" y="28" text-anchor="end" class="eyebrow" fill="#525E70">ALEXA TURN LIMIT ~8S · SYNCBUDGETMS = 5000</text>
+  <line x1="32" y1="36" x2="948" y2="36" stroke="#D4DAE3" stroke-width="1" />
+
+  <!-- Connectors (drawn before nodes, 100% sharp orthogonal) -->
+  <line x1="196" y1="184" x2="244" y2="184" stroke="#2E5AA8" stroke-width="1.4" marker-end="url(#arrow-link)" />
+  <line x1="408" y1="184" x2="436" y2="184" stroke="#4A5568" stroke-width="1.2" marker-end="url(#arrow)" />
+
+  <path d="M 496,132 V 100 H 584" stroke="#0077A8" stroke-width="1.4" marker-end="url(#arrow-accent)" />
+  <rect x="504" y="78" width="72" height="12" fill="#F6F7F9" />
+  <text x="540" y="87" text-anchor="middle" class="arrow-label" fill="#0077A8">YES &lt;= 5S</text>
+
+  <path d="M 496,236 V 256 H 584" stroke="#4A5568" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)" />
+  <rect x="508" y="234" width="64" height="12" fill="#F6F7F9" />
+  <text x="540" y="243" text-anchor="middle" class="arrow-label" fill="#4A5568">NO &gt; 5S</text>
+
+  <path d="M 740,236 H 764 V 204 H 788" stroke="#4A5568" stroke-width="1.2" marker-end="url(#arrow)" />
+  <path d="M 740,276 H 764 V 292 H 788" stroke="#4A5568" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)" />
+
+  <!-- NODE 1: Voice Request -->
+  <rect x="32" y="140" width="164" height="88" fill="#F6F7F9" />
+  <rect x="32" y="140" width="164" height="88" fill="#FFFFFF" stroke="#2E5AA8" stroke-width="1.2" />
+  <rect x="44" y="152" width="48" height="14" fill="#F6F7F9" stroke="#2E5AA8" stroke-width="0.8" />
+  <text x="68" y="162" text-anchor="middle" class="eyebrow" fill="#2E5AA8">INPUT</text>
+  <text x="44" y="188" class="node-name">Voice Request</text>
+  <text x="44" y="206" class="sublabel">"Tell Claude to</text>
+  <text x="44" y="219" class="sublabel">check the tests"</text>
+
+  <!-- NODE 2: Verify & Run -->
+  <rect x="244" y="140" width="164" height="88" fill="#F6F7F9" />
+  <rect x="244" y="140" width="164" height="88" fill="#FFFFFF" stroke="#141923" stroke-width="1.2" />
+  <rect x="256" y="152" width="44" height="14" fill="#F6F7F9" stroke="#94A3B8" stroke-width="0.8" />
+  <text x="278" y="162" text-anchor="middle" class="eyebrow" fill="#525E70">STEP</text>
+  <text x="256" y="188" class="node-name">Verify &amp; Run</text>
+  <text x="256" y="206" class="sublabel">auth · policy · route</text>
+  <text x="256" y="219" class="row-sub">wait(syncBudgetMs)</text>
+
+  <!-- NODE 3 (FOCAL #1): Sharp Decision Diamond -->
+  <polygon points="496,132 556,184 496,236 436,184" fill="#E6F5FC" stroke="#0077A8" stroke-width="1.5" />
+  <text x="496" y="182" text-anchor="middle" class="node-name" font-size="12">Done &lt;= 5s?</text>
+  <text x="496" y="198" text-anchor="middle" class="row-sub" fill="#0077A8">budget gate</text>
+
+  <!-- NODE 4 (FOCAL #2): Sync Immediate Answer -->
+  <rect x="584" y="60" width="364" height="84" fill="#F6F7F9" />
+  <rect x="584" y="60" width="364" height="84" fill="#E6F5FC" stroke="#0077A8" stroke-width="1.5" />
+  <rect x="596" y="72" width="76" height="14" fill="#FFFFFF" stroke="#0077A8" stroke-width="0.9" />
+  <text x="634" y="82" text-anchor="middle" class="eyebrow" fill="#0077A8">SYNC TURN</text>
+  <text x="596" y="108" class="node-name">Immediate Spoken Reply</text>
+  <text x="596" y="126" class="sublabel">VoiceFormatter cleans markdown/code · mic stays open</text>
+
+  <!-- NODE 5: Progressive Response & Reprompt -->
+  <rect x="584" y="212" width="156" height="88" fill="#F6F7F9" />
+  <rect x="584" y="212" width="156" height="88" fill="#FFFFFF" stroke="#141923" stroke-width="1.2" />
+  <rect x="596" y="224" width="60" height="14" fill="#F6F7F9" stroke="#94A3B8" stroke-width="0.8" />
+  <text x="626" y="234" text-anchor="middle" class="eyebrow" fill="#525E70">STREAM</text>
+  <text x="596" y="258" class="node-name">Progressive UX</text>
+  <text x="596" y="275" class="sublabel">&lt;= 2 phase updates</text>
+  <text x="596" y="289" class="row-sub">sanitized · reprompt</text>
+
+  <!-- NODE 6: Wait-on-Check -->
+  <rect x="788" y="172" width="160" height="64" fill="#F6F7F9" />
+  <rect x="788" y="172" width="160" height="64" fill="#FFFFFF" stroke="#141923" stroke-width="1.2" />
+  <rect x="800" y="180" width="48" height="12" fill="#F6F7F9" stroke="#94A3B8" stroke-width="0.8" />
+  <text x="824" y="189" text-anchor="middle" class="eyebrow" fill="#525E70">VOICE</text>
+  <text x="800" y="209" class="node-name">Wait-on-Check</text>
+  <text x="800" y="225" class="sublabel">"Yes" / "Status"</text>
+
+  <!-- NODE 7: Background Alerts & PIN -->
+  <rect x="788" y="260" width="160" height="64" fill="#F6F7F9" />
+  <rect x="788" y="260" width="160" height="64" fill="#FFFFFF" stroke="#64748B" stroke-width="1" stroke-dasharray="4,3" />
+  <rect x="800" y="268" width="56" height="12" fill="#F6F7F9" stroke="#94A3B8" stroke-width="0.8" />
+  <text x="828" y="277" text-anchor="middle" class="eyebrow" fill="#525E70">ASYNC</text>
+  <text x="800" y="297" class="node-name">Echo &amp; PIN Gate</text>
+  <text x="800" y="313" class="sublabel">alexacli · 4-digit PIN</text>
+
+  <!-- Bottom horizontal legend strip -->
+  <line x1="32" y1="348" x2="948" y2="348" stroke="#D4DAE3" stroke-width="1" />
+  <text x="32" y="376" class="eyebrow" fill="#525E70">LEGEND</text>
+
+  <rect x="112" y="366" width="12" height="12" fill="#E6F5FC" stroke="#0077A8" stroke-width="1.2" />
+  <text x="132" y="376" class="legend-text">Fast sync path (&lt;= 5 s)</text>
+
+  <polygon points="310,365 318,372 310,379 302,372" fill="#E6F5FC" stroke="#0077A8" stroke-width="1.2" />
+  <text x="328" y="376" class="legend-text">Budget decision gate</text>
+
+  <line x1="492" y1="372" x2="520" y2="372" stroke="#4A5568" stroke-width="1.2" marker-end="url(#arrow)" />
+  <text x="530" y="376" class="legend-text">Synchronous handoff</text>
+
+  <line x1="692" y1="372" x2="720" y2="372" stroke="#4A5568" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)" />
+  <text x="730" y="376" class="legend-text">Async / background continuation</text>
+</svg>

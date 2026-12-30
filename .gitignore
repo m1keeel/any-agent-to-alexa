@@ -31,9 +31,15 @@ pnpm-debug.log*
 .vscode/
 .idea/
 
-# Local documentation (keep SPEC-*.md tracked)
+# Local documentation (keep SPEC-*.md, public guides, and assets tracked)
 docs/*
 !docs/SPEC-*.md
+!docs/setup-and-alexa.md
+!docs/voice-and-drivers.md
+!docs/echo-and-notifications.md
+!docs/development.md
+!docs/assets/
+!docs/assets/**
 
 # Local agent skills (installed via `pnpm dlx skills add`)
 .agents/

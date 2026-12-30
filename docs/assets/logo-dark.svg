@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 184" width="256" height="184" fill="none" role="img" aria-labelledby="logo-dark-title logo-dark-desc">
+  <title id="logo-dark-title">Any Agent to Alexa Logo</title>
+  <desc id="logo-dark-desc">Minimalist flat Echo speaker dome with a cyan base ring and two rounded four-point sparks.</desc>
+
+  <!-- Echo Dot dome (flat solid fill, zero gradients) -->
+  <path
+    d="M32 132 C32 80 64 46 110 46 C156 46 188 80 188 132 C188 138 183 142 177 142 L43 142 C37 142 32 138 32 132 Z"
+    fill="#242E3D"
+    stroke="#64748B"
+    stroke-width="2.5"
+  />
+
+  <!-- Flat solid Alexa cyan base ring -->
+  <path
+    d="M48 153 C48 151.3 49.3 150 51 150 L169 150 C170.7 150 172 151.3 172 153 L170.6 157 C169.6 159.8 167 162 164 162 L56 162 C53 162 50.4 159.8 49.4 157 Z"
+    fill="#1EC8F5"
+  />
+
+  <!-- Primary rounded 4-point AI spark (flat fill + generous round stroke join for soft tips) -->
+  <path
+    d="M196 36 C198 48 202 52 214 54 C202 56 198 60 196 72 C194 60 190 56 178 54 C190 52 194 48 196 36 Z"
+    fill="#1EC8F5"
+    stroke="#1EC8F5"
+    stroke-width="6.5"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+
+  <!-- Secondary smaller rounded 4-point AI spark -->
+  <path
+    d="M226 18 C227.2 24.8 229.6 27.2 236.4 28.4 C229.6 29.6 227.2 32 226 38.8 C224.8 32 222.4 29.6 215.6 28.4 C222.4 27.2 224.8 24.8 226 18 Z"
+    fill="#1EC8F5"
+    stroke="#1EC8F5"
+    stroke-width="4.5"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+</svg>
