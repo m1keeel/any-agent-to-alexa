@@ -1,6 +1,6 @@
 {
   "name": "@any-agent-alexa/bridge-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fastify bridge server (public Alexa webhook + loopback admin API) for any-agent-to-alexa",
   "author": "Miguel Alvarez",
   "license": "MIT",
