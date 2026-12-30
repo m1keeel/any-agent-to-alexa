@@ -161,6 +161,28 @@ describe('direct invocation detection', () => {
         isBunMain: true,
       }),
     ).toBe(true)
+    expect(
+      isDirectInvocation({
+        argv1: 'C:\\aata\\aata.exe',
+        moduleUrl: 'file:///C:/virtual/index.ts',
+        versions: { bun: '1.5.0' },
+        isBunMain: true,
+        resolveRealpath: () => {
+          throw new Error('ENOENT')
+        },
+      }),
+    ).toBe(true)
+  })
+
+  it('returns false when imported under Bun with isBunMain false and non-matching argv1', () => {
+    expect(
+      isDirectInvocation({
+        argv1: '/repo/node_modules/vitest/vitest.mjs',
+        moduleUrl: 'file:///repo/packages/cli/src/index.ts',
+        versions: { bun: '1.5.0' },
+        isBunMain: false,
+      }),
+    ).toBe(false)
   })
 
   it('returns false when imported as a library under Node', () => {

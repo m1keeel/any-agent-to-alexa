@@ -14,8 +14,10 @@ export interface InspectRuntimeDeps {
   loadSqlite?: (() => Promise<{ DatabaseSync?: unknown }>) | undefined
 }
 
+declare const __AATA_STANDALONE_BINARY__: boolean | undefined
+
 const STANDALONE_BUN_URL_PATTERN =
-  /(?:^file:\/\/\/?\$bunfs\/|\/\$bunfs\/|\/~BUN\/)/i
+  /(?:[/\\]|%5C)(?:\$bunfs|%24bunfs|~BUN|%7EBUN)(?:[/\\]|%5C)/i
 
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -35,7 +37,16 @@ export function isStandaloneBunBinary(
   if (typeof bun !== 'string' || bun.length === 0) {
     return false
   }
-  return STANDALONE_BUN_URL_PATTERN.test(moduleUrl ?? import.meta.url)
+  if (moduleUrl !== undefined) {
+    return STANDALONE_BUN_URL_PATTERN.test(moduleUrl)
+  }
+  if (
+    typeof __AATA_STANDALONE_BINARY__ === 'boolean' &&
+    __AATA_STANDALONE_BINARY__
+  ) {
+    return true
+  }
+  return STANDALONE_BUN_URL_PATTERN.test(import.meta.url)
 }
 
 function parseVersion(version: string): ParsedVersion | undefined {

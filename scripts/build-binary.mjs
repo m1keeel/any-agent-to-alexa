@@ -172,6 +172,8 @@ function runBunBuild(bunBin, outfile, trim) {
     'build',
     '--compile',
     '--aot',
+    '--define',
+    '__AATA_STANDALONE_BINARY__=true',
     '--no-compile-autoload-dotenv',
     '--no-compile-autoload-bunfig',
     ...(trim ? ['--trim'] : []),

@@ -256,6 +256,8 @@ describe('standalone Bun binaries', () => {
     expect(buildScript).toContain('--no-compile-autoload-dotenv')
     expect(buildScript).toContain('--no-compile-autoload-bunfig')
     expect(buildScript).toContain('--aot')
+    expect(buildScript).toContain('--define')
+    expect(buildScript).toContain('__AATA_STANDALONE_BINARY__=true')
 
     const verifyScript = readRootFile('scripts/verify-binary.mjs')
     expect(verifyScript).toContain('ANY_AGENT_ALEXA_CONFIG')

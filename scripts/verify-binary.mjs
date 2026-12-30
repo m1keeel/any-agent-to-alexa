@@ -569,7 +569,12 @@ async function verifyBinary(binaryPath) {
 
     await verifyLiveDaemon(binaryPath, tempRoot, env, expectedVersion)
   } finally {
-    rmSync(tempRoot, { recursive: true, force: true })
+    rmSync(tempRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    })
   }
 }
 
